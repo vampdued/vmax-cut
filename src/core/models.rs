@@ -1,0 +1,243 @@
+//! Pure-Rust domain models using exact `f64` PTS seconds (VFR-safe, never truncated integer frames).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Monotonic generation tag used to discard stale background probe/thumbnail/waveform messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MediaGenerationId(pub u64);
+
+impl MediaGenerationId {
+    pub fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExportMode {
+    #[default]
+    Copy,
+    SmartCut,
+    ReEncode,
+    Ffv1,
+}
+
+impl ExportMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "Lossless Copy (Stream Copy)",
+            Self::SmartCut => "Smart Cut (Frame-Accurate)",
+            Self::ReEncode => "Re-encode (H.264)",
+            Self::Ffv1 => "Archival Lossless (FFV1 MKV)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CutMode {
+    #[default]
+    Keep,
+    Cut,
+}
+
+/// Hardware or software H.264 encoder for Re-encode mode (Audit Fix #9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VideoEncoder {
+    #[default]
+    Libx264,
+    H264Nvenc,
+    H264Qsv,
+    H264Vaapi,
+    H264VideoToolbox,
+}
+
+impl VideoEncoder {
+    pub const ALL: [Self; 5] = [
+        Self::Libx264,
+        Self::H264Nvenc,
+        Self::H264Qsv,
+        Self::H264Vaapi,
+        Self::H264VideoToolbox,
+    ];
+
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Libx264 => "libx264",
+            Self::H264Nvenc => "h264_nvenc",
+            Self::H264Qsv => "h264_qsv",
+            Self::H264Vaapi => "h264_vaapi",
+            Self::H264VideoToolbox => "h264_videotoolbox",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Libx264 => "CPU (libx264)",
+            Self::H264Nvenc => "NVIDIA NVENC (h264_nvenc)",
+            Self::H264Qsv => "Intel QuickSync (h264_qsv)",
+            Self::H264Vaapi => "Linux VA-API (h264_vaapi)",
+            Self::H264VideoToolbox => "Apple VideoToolbox (h264_videotoolbox)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackInfo {
+    pub stream_index: usize,
+    pub track_id: usize,
+    pub codec_type: String, // "video" | "audio" | "subtitle"
+    pub codec_name: String,
+    pub language: String,
+    pub title: String,
+    pub profile: String,
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaInfo {
+    pub path: PathBuf,
+    pub duration: f64,
+    pub avg_fps: f64,
+    pub r_fps: f64,
+    pub is_vfr: bool,
+    pub width: u32,
+    pub height: u32,
+    pub video_codec: String,
+    pub video_profile: String,
+    pub tracks: Vec<TrackInfo>,
+    /// Keyframe PTS timestamps cached once on load (Audit Fix #4: never re-probed on export).
+    pub keyframes: Vec<f64>,
+}
+
+impl MediaInfo {
+    pub fn resolution(&self) -> String {
+        format!("{}x{}", self.width, self.height)
+    }
+
+    pub fn smart_cut_supported(&self) -> bool {
+        if self.video_codec.eq_ignore_ascii_case("vp9")
+            && matches!(self.video_profile.as_str(), "Profile 2" | "Profile 3")
+        {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub uid: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub color: String,
+    pub name: String,
+}
+
+impl Segment {
+    pub fn new(start_sec: f64, end_sec: f64, color: impl Into<String>, name: impl Into<String>) -> Self {
+        let start = start_sec.max(0.0);
+        let end = end_sec.max(start);
+        let raw_name = name.into();
+        let final_name = if raw_name.trim().is_empty() {
+            format!("Clip {start:.2}s\u{2013}{end:.2}s")
+        } else {
+            raw_name
+        };
+        let uid = Uuid::new_v4().simple().to_string()[..10].to_string();
+        Self {
+            uid,
+            start_sec: start,
+            end_sec: end,
+            color: color.into(),
+            name: final_name,
+        }
+    }
+
+    pub fn duration(&self) -> f64 {
+        (self.end_sec - self.start_sec).max(0.0)
+    }
+
+    pub fn to_record(&self) -> SegmentRecord {
+        SegmentRecord {
+            uid: Some(self.uid.clone()),
+            start_sec: Some((self.start_sec * 1_000_000.0).round() / 1_000_000.0),
+            end_sec: Some((self.end_sec * 1_000_000.0).round() / 1_000_000.0),
+            start_frame: None,
+            end_frame: None,
+            color: Some(self.color.clone()),
+            name: Some(self.name.clone()),
+        }
+    }
+
+    /// Load v2 PTS segments or transparently migrate legacy v1 frame-based records.
+    pub fn from_record(rec: &SegmentRecord, fallback_fps: f64) -> Result<Self, String> {
+        let (start_sec, end_sec) = if let (Some(s), Some(e)) = (rec.start_sec, rec.end_sec) {
+            (s, e)
+        } else if let (Some(sf), Some(ef)) = (rec.start_frame, rec.end_frame) {
+            if fallback_fps <= 0.0 {
+                return Err("Legacy v1 frame segment requires a positive fallback_fps.".to_string());
+            }
+            (sf as f64 / fallback_fps, ef as f64 / fallback_fps)
+        } else {
+            return Err(
+                "Segment record must contain start_sec/end_sec (or start_frame/end_frame with valid FPS)."
+                    .to_string(),
+            );
+        };
+
+        let mut seg = Self::new(
+            start_sec,
+            end_sec,
+            rec.color.clone().unwrap_or_else(|| "#2F5BFF".to_string()),
+            rec.name.clone().unwrap_or_default(),
+        );
+        if let Some(uid) = &rec.uid
+            && !uid.trim().is_empty()
+        {
+            seg.uid = uid.clone();
+        }
+        Ok(seg)
+    }
+}
+
+/// JSON-serializable representation compatible with VMAX Cut v2.1.x & legacy v1.x project files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_frame: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_frame: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Fully validated export job passed to `export_runner` (holds `Arc<MediaInfo>` to prevent double-probing).
+#[derive(Debug, Clone)]
+pub struct ExportJobConfig {
+    pub media: Arc<MediaInfo>,
+    pub segments: Vec<(f64, f64)>,
+    pub video_mode: ExportMode,
+    pub video_encoder: VideoEncoder,
+    pub crf: u8,
+    pub merge: bool,
+    pub autocrop: bool,
+    pub output_template: String,
+    pub output_file: Option<PathBuf>,
+    pub output_dir: Option<PathBuf>,
+    pub selected_track_ids: Vec<usize>,
+    pub lang_priority: Vec<String>,
+    pub snap_to_keyframes: bool,
+}

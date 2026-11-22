@@ -1,0 +1,40 @@
+[package]
+name = "vmax-cut"
+version = "3.0.0"
+edition = "2024"
+description = "VMAX Cut — Native, PTS-accurate segment video trimmer built with egui (glow), libmpv2, and FFmpeg."
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+egui = "0.31"
+egui_glow = "0.31"
+egui-phosphor = "0.9"
+glow = "0.16"
+libmpv2 = { version = "4", features = ["render"] }
+libmpv2-sys = "4"
+# Native FFmpeg C library bindings (defaults to FFmpeg 8.*; for FFmpeg 7.* use default-features = false, features = ["ffmpeg7"]).
+rsmpeg = "0.18"
+num-rational = "0.4"
+rfd = "0.15"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+crossbeam-channel = "0.5"
+uuid = { version = "1", features = ["v4"] }
+open = "5"
+
+# Keep `cargo run` smooth at 60-144 fps while keeping incremental dev compiles fast.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 12
+strip = "symbols"

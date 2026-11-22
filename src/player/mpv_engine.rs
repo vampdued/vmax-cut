@@ -1,0 +1,579 @@
+//! Zero-blocking `libmpv2` playback controller:
+//! - Event-driven `mpv_observe_property` (zero synchronous `mpv_get_property` calls on the UI thread)
+//! - Non-blocking `mpv_command_async` & `mpv_set_property_async` (zero UI-thread mutex stalls)
+//! - Single-flight latest-seek-wins scrubbing + Python v3.2.0-grade demuxer/decoder cache tuning.
+
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use libmpv2::Mpv;
+
+use crate::config::resolve_tool;
+
+const TAG_SCRUB_SEEK: u64 = 1001;
+const TAG_EXACT_SEEK: u64 = 1002;
+
+const PROP_TIME_POS: u64 = 1;
+const PROP_PAUSE: u64 = 2;
+const PROP_DURATION: u64 = 3;
+const PROP_DWIDTH: u64 = 4;
+const PROP_DHEIGHT: u64 = 5;
+const PROP_FPS: u64 = 6;
+const PROP_EOF: u64 = 7;
+const PROP_VOLUME: u64 = 8;
+const PROP_MUTE: u64 = 9;
+
+#[derive(Debug, Clone)]
+pub struct PlaybackSnapshot {
+    pub time_pos: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub video_width: u32,
+    pub video_height: u32,
+    pub fps: f64,
+    pub speed: f64,
+    pub last_error: Option<String>,
+}
+
+impl Default for PlaybackSnapshot {
+    fn default() -> Self {
+        Self {
+            time_pos: 0.0,
+            duration: 0.0,
+            paused: true,
+            volume: 100.0,
+            muted: false,
+            video_width: 0,
+            video_height: 0,
+            fps: 0.0,
+            speed: 1.0,
+            last_error: None,
+        }
+    }
+}
+
+pub struct MpvEngine {
+    mpv: Mpv,
+    pending_scrub_target: Option<f64>,
+    pending_exact_target: Option<f64>,
+    pending_back_steps: u32,
+    seek_in_flight: bool,
+    last_seek_sent: Instant,
+    last_error: Option<String>,
+    cached_time_pos: f64,
+    cached_dwidth: u32,
+    cached_dheight: u32,
+    cached_duration: f64,
+    cached_fps: f64,
+    cached_volume: f64,
+    cached_muted: bool,
+    cached_paused: bool,
+    cached_eof: bool,
+    cached_speed: f64,
+}
+
+impl MpvEngine {
+    pub fn new() -> Result<Self, String> {
+        let mpv = Mpv::with_initializer(|init| {
+            init.set_option("vo", "libmpv")?;
+            let _ = init.set_option("hwdec", "auto-safe");
+            let _ = init.set_option("vd-lavc-threads", "0");
+            let _ = init.set_option("keepaspect", "yes");
+            let _ = init.set_option("input-default-bindings", "no");
+            let _ = init.set_option("osc", "no");
+            let _ = init.set_option("keep-open", "yes");
+            // High-res frame-dropping exact seeks + large 128 MiB backward RAM cache for 4K HEVC
+            let _ = init.set_option("hr-seek", "yes");
+            let _ = init.set_option("hr-seek-framedrop", "yes");
+            let _ = init.set_option("cache", "yes");
+            let _ = init.set_option("demuxer-readahead-secs", "20");
+            let _ = init.set_option("demuxer-max-bytes", "128MiB");
+            let _ = init.set_option("demuxer-max-back-bytes", "128MiB");
+            // Low-latency audio & zero render-thread sleep
+            let _ = init.set_option("audio-buffer", "0.05");
+            let _ = init.set_option("audio-pitch-correction", "yes");
+            let _ = init.set_option("video-latency-hacks", "yes");
+            let _ = init.set_option("video-timing-offset", "0");
+            let _ = init.set_option("load-scripts", "no");
+            let _ = init.set_option("idle", "yes");
+            let _ = init.set_option("terminal", "no");
+            Ok(())
+        })
+        .map_err(|e| format!("Failed to initialize libmpv2: {e:?}"))?;
+
+        unsafe {
+            let ctx = mpv.ctx.as_ptr();
+            // Warnings/errors only (never verbose `-v` disk logging on the UI thread!)
+            let _ = libmpv2_sys::mpv_request_log_messages(ctx, c"warn".as_ptr());
+
+            // Event-driven property observers — eliminates all synchronous mpv_get_property FFI locks.
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_TIME_POS, c"time-pos".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_PAUSE, c"pause".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DURATION, c"duration".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DWIDTH, c"dwidth".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_INT64);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DHEIGHT, c"dheight".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_INT64);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_FPS, c"container-fps".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_EOF, c"eof-reached".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_VOLUME, c"volume".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
+            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_MUTE, c"mute".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
+        }
+
+        Ok(Self {
+            mpv,
+            pending_scrub_target: None,
+            pending_exact_target: None,
+            pending_back_steps: 0,
+            seek_in_flight: false,
+            last_seek_sent: Instant::now(),
+            last_error: None,
+            cached_time_pos: 0.0,
+            cached_dwidth: 0,
+            cached_dheight: 0,
+            cached_duration: 0.0,
+            cached_fps: 0.0,
+            cached_volume: 100.0,
+            cached_muted: false,
+            cached_paused: true,
+            cached_eof: false,
+            cached_speed: 1.0,
+        })
+    }
+
+    pub fn mpv_mut(&mut self) -> &mut Mpv {
+        &mut self.mpv
+    }
+
+    fn exec_cmd_async_tagged(&self, reply_userdata: u64, args: &[&str]) -> Result<(), String> {
+        let c_args: Vec<CString> = args
+            .iter()
+            .map(|s| CString::new(*s).map_err(|e| format!("Invalid NUL in mpv arg: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ptrs: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let status = unsafe {
+            libmpv2_sys::mpv_command_async(self.mpv.ctx.as_ptr(), reply_userdata, ptrs.as_mut_ptr())
+        };
+        if status < 0 {
+            let msg = format!(
+                "mpv_command_async({:?}) failed: {}",
+                args.first(),
+                mpv_error_str(status)
+            );
+            eprintln!("[VMAX Cut] {msg}");
+            return Err(msg);
+        }
+        Ok(())
+    }
+
+    fn exec_cmd_async(&self, args: &[&str]) -> Result<(), String> {
+        self.exec_cmd_async_tagged(0, args)
+    }
+
+    fn set_flag_async(&self, name: &CStr, value: bool) {
+        let mut v: c_int = i32::from(value);
+        unsafe {
+            let _ = libmpv2_sys::mpv_set_property_async(
+                self.mpv.ctx.as_ptr(),
+                0,
+                name.as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_FLAG,
+                (&mut v as *mut c_int).cast::<c_void>(),
+            );
+        }
+    }
+
+    fn set_double_async(&self, name: &CStr, mut value: f64) {
+        unsafe {
+            let _ = libmpv2_sys::mpv_set_property_async(
+                self.mpv.ctx.as_ptr(),
+                0,
+                name.as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+                (&mut value as *mut f64).cast::<c_void>(),
+            );
+        }
+    }
+
+    fn set_i64_async(&self, name: &CStr, mut value: i64) {
+        unsafe {
+            let _ = libmpv2_sys::mpv_set_property_async(
+                self.mpv.ctx.as_ptr(),
+                0,
+                name.as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_INT64,
+                (&mut value as *mut i64).cast::<c_void>(),
+            );
+        }
+    }
+
+    fn set_str_async(&self, name: &CStr, value: &CStr) {
+        let mut ptr: *const c_char = value.as_ptr();
+        unsafe {
+            let _ = libmpv2_sys::mpv_set_property_async(
+                self.mpv.ctx.as_ptr(),
+                0,
+                name.as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_STRING,
+                (&mut ptr as *mut *const c_char).cast::<c_void>(),
+            );
+        }
+    }
+
+    /// Drain all pending libmpv events & property-change notifications without blocking.
+    pub fn drain_events(&mut self) {
+        unsafe {
+            for _ in 0..128 {
+                let ev = libmpv2_sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0);
+                if ev.is_null() || (*ev).event_id == libmpv2_sys::mpv_event_id_MPV_EVENT_NONE {
+                    break;
+                }
+                match (*ev).event_id {
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
+                        let prop = (*ev).data as *const libmpv2_sys::mpv_event_property;
+                        if prop.is_null() || (*prop).data.is_null() {
+                            continue;
+                        }
+                        match (*ev).reply_userdata {
+                            PROP_TIME_POS
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
+                            {
+                                let v = *((*prop).data as *const f64);
+                                if v.is_finite() {
+                                    self.cached_time_pos = v.max(0.0);
+                                }
+                            }
+                            PROP_PAUSE
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_FLAG =>
+                            {
+                                self.cached_paused = *((*prop).data as *const c_int) != 0;
+                            }
+                            PROP_DURATION
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
+                            {
+                                let v = *((*prop).data as *const f64);
+                                if v.is_finite() && v > 0.0 {
+                                    self.cached_duration = v;
+                                }
+                            }
+                            PROP_DWIDTH
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_INT64 =>
+                            {
+                                let v = *((*prop).data as *const i64);
+                                if v > 0 {
+                                    self.cached_dwidth = v as u32;
+                                }
+                            }
+                            PROP_DHEIGHT
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_INT64 =>
+                            {
+                                let v = *((*prop).data as *const i64);
+                                if v > 0 {
+                                    self.cached_dheight = v as u32;
+                                }
+                            }
+                            PROP_FPS
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
+                            {
+                                let v = *((*prop).data as *const f64);
+                                if v.is_finite() && v > 0.0 {
+                                    self.cached_fps = v;
+                                }
+                            }
+                            PROP_EOF
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_FLAG =>
+                            {
+                                self.cached_eof = *((*prop).data as *const c_int) != 0;
+                            }
+                            PROP_VOLUME
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
+                            {
+                                let v = *((*prop).data as *const f64);
+                                if v.is_finite() {
+                                    self.cached_volume = v.clamp(0.0, 150.0);
+                                }
+                            }
+                            PROP_MUTE
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_FLAG =>
+                            {
+                                self.cached_muted = *((*prop).data as *const c_int) != 0;
+                            }
+                            _ => {}
+                        }
+                    }
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_LOG_MESSAGE => {
+                        let log = (*ev).data as *const libmpv2_sys::mpv_event_log_message;
+                        if !log.is_null() && !(*log).text.is_null() {
+                            let prefix = if (*log).prefix.is_null() {
+                                "mpv"
+                            } else {
+                                CStr::from_ptr((*log).prefix).to_str().unwrap_or("mpv")
+                            };
+                            let text = CStr::from_ptr((*log).text).to_string_lossy();
+                            eprint!("[mpv/{prefix}] {text}");
+                        }
+                    }
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_FILE_LOADED => {
+                        self.last_error = None;
+                    }
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_END_FILE => {
+                        let ef = (*ev).data as *const libmpv2_sys::mpv_event_end_file;
+                        if !ef.is_null()
+                            && (*ef).reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
+                        {
+                            let err = format!("mpv failed to load/play file: {}", mpv_error_str((*ef).error));
+                            eprintln!("[VMAX Cut] {err}");
+                            self.last_error = Some(err);
+                        }
+                    }
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY => {
+                        let tag = (*ev).reply_userdata;
+                        if tag == TAG_SCRUB_SEEK || tag == TAG_EXACT_SEEK {
+                            self.seek_in_flight = false;
+                            self.dispatch_next_pending();
+                        }
+                        if (*ev).error < 0 {
+                            let err = format!("mpv async command error: {}", mpv_error_str((*ev).error));
+                            eprintln!("[VMAX Cut] {err}");
+                            self.last_error = Some(err);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
+        let path_str = path.to_string_lossy();
+        self.pending_scrub_target = None;
+        self.pending_exact_target = None;
+        self.pending_back_steps = 0;
+        self.seek_in_flight = false;
+        self.last_error = None;
+        self.cached_time_pos = 0.0;
+        self.cached_dwidth = 0;
+        self.cached_dheight = 0;
+        self.cached_duration = 0.0;
+        self.cached_fps = 0.0;
+        self.cached_paused = true;
+        self.cached_eof = false;
+        self.cached_speed = 1.0;
+        self.set_double_async(c"speed", 1.0);
+        self.set_flag_async(c"pause", true);
+        self.exec_cmd_async(&["loadfile", path_str.as_ref(), "replace"])?;
+        Ok(())
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if self.cached_paused {
+            if self.cached_eof {
+                self.seek_exact(0.0);
+                self.cached_eof = false;
+            }
+            self.cached_paused = false;
+            self.set_flag_async(c"pause", false);
+        } else {
+            self.cached_paused = true;
+            self.set_flag_async(c"pause", true);
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.cached_paused != paused {
+            self.cached_paused = paused;
+            self.set_flag_async(c"pause", paused);
+        }
+    }
+
+    /// Frame step forward (instant decoder-queue pop) or backward (single-flight coalesced to prevent GOP pileup).
+    pub fn frame_step(&mut self, forward: bool) {
+        if forward {
+            self.pending_back_steps = 0;
+            let _ = self.exec_cmd_async(&["frame-step"]);
+            return;
+        }
+        self.pending_scrub_target = None;
+        if !self.seek_in_flight {
+            self.dispatch_back_step();
+        } else {
+            self.pending_back_steps = self.pending_back_steps.saturating_add(1);
+        }
+    }
+
+    /// Coalesced relative seek: rapid taps accumulate into one single-flight exact seek (no backward lag tail).
+    pub fn seek_relative(&mut self, delta_sec: f64) -> f64 {
+        self.pending_back_steps = 0;
+        let base = self.pending_exact_target.unwrap_or(self.cached_time_pos);
+        let max_d = if self.cached_duration > 0.0 {
+            self.cached_duration
+        } else {
+            f64::MAX
+        };
+        let target = (base + delta_sec).clamp(0.0, max_d);
+        self.seek_exact(target);
+        target
+    }
+
+    fn dispatch_back_step(&mut self) {
+        self.seek_in_flight = true;
+        self.last_seek_sent = Instant::now();
+        let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["frame-back-step"]);
+    }
+
+    fn dispatch_next_pending(&mut self) {
+        if let Some(exact_t) = self.pending_exact_target.take() {
+            self.pending_back_steps = 0;
+            self.dispatch_exact_seek(exact_t);
+        } else if self.pending_back_steps > 0 {
+            let steps = std::mem::take(&mut self.pending_back_steps);
+            if steps == 1 {
+                self.dispatch_back_step();
+            } else {
+                let fps = if self.cached_fps > 1.0 { self.cached_fps } else { 24.0 };
+                let target = (self.cached_time_pos - (f64::from(steps) / fps)).max(0.0);
+                self.dispatch_exact_seek(target);
+            }
+        } else if let Some(scrub_t) = self.pending_scrub_target.take() {
+            self.dispatch_scrub_seek(scrub_t);
+        }
+    }
+
+    fn dispatch_scrub_seek(&mut self, target_sec: f64) {
+        self.seek_in_flight = true;
+        self.last_seek_sent = Instant::now();
+        let arg = format!("{:.6}", target_sec.max(0.0));
+        let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+keyframes"]);
+    }
+
+    fn dispatch_exact_seek(&mut self, target_sec: f64) {
+        self.seek_in_flight = true;
+        self.last_seek_sent = Instant::now();
+        let arg = format!("{:.6}", target_sec.max(0.0));
+        let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["seek", &arg, "absolute+exact"]);
+    }
+
+    /// Single-flight latest-seek-wins keyframe scrub: zero command queue buildup.
+    pub fn seek_scrub_throttled(&mut self, target_sec: f64) {
+        let t = target_sec.max(0.0);
+        if !self.seek_in_flight || self.last_seek_sent.elapsed() > Duration::from_millis(120) {
+            self.pending_scrub_target = None;
+            self.dispatch_scrub_seek(t);
+        } else {
+            self.pending_scrub_target = Some(t);
+        }
+    }
+
+    /// Flush any pending scrub or exact seek when in-flight seek clears or times out.
+    pub fn flush_pending_scrub(&mut self) {
+        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(120) {
+            self.seek_in_flight = false;
+        }
+        if !self.seek_in_flight {
+            self.dispatch_next_pending();
+        }
+    }
+
+    /// Exact seek fired on mouse release or explicit timecode/inspector jump.
+    pub fn seek_exact(&mut self, target_sec: f64) {
+        let t = target_sec.max(0.0);
+        self.pending_scrub_target = None;
+        self.pending_back_steps = 0;
+        if self.seek_in_flight {
+            self.pending_exact_target = Some(t);
+        } else {
+            self.pending_exact_target = None;
+            self.dispatch_exact_seek(t);
+        }
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        let clamped = speed.clamp(0.25, 4.0);
+        self.cached_speed = clamped;
+        self.set_double_async(c"speed", clamped);
+    }
+
+    pub fn set_volume(&mut self, volume: f64) {
+        let vol = volume.clamp(0.0, 150.0);
+        self.cached_volume = vol;
+        self.set_double_async(c"volume", vol);
+        if vol > 0.0 && self.cached_muted {
+            self.cached_muted = false;
+            self.set_flag_async(c"mute", false);
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let muted = !self.cached_muted;
+        self.cached_muted = muted;
+        self.set_flag_async(c"mute", muted);
+    }
+
+    pub fn set_track(&self, prop: &str, track_id: Option<i64>) {
+        let Ok(c_prop) = CString::new(prop) else {
+            return;
+        };
+        match track_id {
+            Some(id) => self.set_i64_async(&c_prop, id),
+            None => self.set_str_async(&c_prop, c"no"),
+        }
+    }
+
+    pub fn save_snapshot(&self, output_path: &Path) -> Result<(), String> {
+        let path_str = output_path.to_string_lossy();
+        self.exec_cmd_async(&["screenshot-to-file", path_str.as_ref(), "video"])
+    }
+
+    /// Zero-blocking snapshot read: drains async property-change events and returns cached state.
+    pub fn poll_snapshot(&mut self) -> PlaybackSnapshot {
+        self.drain_events();
+        PlaybackSnapshot {
+            time_pos: self.cached_time_pos,
+            duration: self.cached_duration,
+            paused: self.cached_paused,
+            volume: self.cached_volume,
+            muted: self.cached_muted,
+            video_width: self.cached_dwidth,
+            video_height: self.cached_dheight,
+            fps: self.cached_fps,
+            speed: self.cached_speed,
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    /// Launch external `mpv edl://...` preview for all export ranges.
+    pub fn launch_external_edl(video_path: &Path, ranges: &[(f64, f64)]) -> Result<(), String> {
+        if ranges.is_empty() {
+            return Err("No export ranges available for EDL preview.".to_string());
+        }
+        let path_str = video_path.to_string_lossy();
+        let parts: Vec<String> = ranges
+            .iter()
+            .map(|(s, e)| {
+                let dur = (e - s).max(0.01);
+                format!("%{}%{},{s:.6},{dur:.6}", path_str.len(), path_str)
+            })
+            .collect();
+        let edl_uri = format!("edl://{}", parts.join(";"));
+        Command::new(resolve_tool("mpv"))
+            .arg(edl_uri)
+            .spawn()
+            .map_err(|e| format!("Failed to launch external mpv: {e}"))?;
+        Ok(())
+    }
+}
+
+fn mpv_error_str(code: i32) -> String {
+    unsafe {
+        let ptr = libmpv2_sys::mpv_error_string(code);
+        if ptr.is_null() {
+            format!("code {code}")
+        } else {
+            CStr::from_ptr(ptr).to_string_lossy().into_owned()
+        }
+    }
+}

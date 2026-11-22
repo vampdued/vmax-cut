@@ -1,0 +1,150 @@
+//! Focus-safe keyboard shortcut dispatcher (yields whenever `ctx.wants_keyboard_input()` is true).
+
+use egui::Key;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    TogglePlay,
+    StepBackward,
+    StepForward,
+    SeekRelative(i32),
+    JumpStart,
+    JumpEnd,
+    PrevBoundary,
+    NextBoundary,
+    MarkIn,
+    MarkOut,
+    CancelIn,
+    SplitAtPlayhead,
+    MergeSelected,
+    DeleteSelected,
+    PlaySelectedClip,
+    PreviewAll,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Undo,
+    Redo,
+    SaveProject,
+    OpenExport,
+    QuickSnapshot,
+    ToggleSidebar,
+    ToggleSnap,
+}
+
+/// Poll keyboard input and return a single editing action if no text input holds keyboard focus.
+pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
+    if ctx.wants_keyboard_input() {
+        // Pressing Esc inside a text input clears focus instead of canceling the In point.
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::NULL));
+        }
+        return None;
+    }
+
+    ctx.input(|i| {
+        let ctrl = i.modifiers.command || i.modifiers.ctrl;
+        let shift = i.modifiers.shift;
+
+        if ctrl && i.key_pressed(Key::Z) {
+            return Some(if shift {
+                ShortcutAction::Redo
+            } else {
+                ShortcutAction::Undo
+            });
+        }
+        if ctrl && i.key_pressed(Key::Y) {
+            return Some(ShortcutAction::Redo);
+        }
+        if ctrl && i.key_pressed(Key::S) {
+            return Some(ShortcutAction::SaveProject);
+        }
+        if ctrl && i.key_pressed(Key::E) {
+            return Some(ShortcutAction::OpenExport);
+        }
+        if ctrl && i.key_pressed(Key::B) {
+            return Some(ShortcutAction::ToggleSidebar);
+        }
+        if ctrl && i.key_pressed(Key::ArrowLeft) {
+            return Some(ShortcutAction::PrevBoundary);
+        }
+        if ctrl && i.key_pressed(Key::ArrowRight) {
+            return Some(ShortcutAction::NextBoundary);
+        }
+        if ctrl && i.key_pressed(Key::Enter) {
+            return Some(ShortcutAction::PreviewAll);
+        }
+        if ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+            return Some(ShortcutAction::ZoomIn);
+        }
+        if ctrl && i.key_pressed(Key::Minus) {
+            return Some(ShortcutAction::ZoomOut);
+        }
+        if ctrl && i.key_pressed(Key::Num0) {
+            return Some(ShortcutAction::ZoomReset);
+        }
+
+        if ctrl {
+            return None;
+        }
+
+        if i.key_pressed(Key::Space) {
+            return Some(ShortcutAction::TogglePlay);
+        }
+        if i.key_pressed(Key::Comma) {
+            return Some(ShortcutAction::StepBackward);
+        }
+        if i.key_pressed(Key::Period) {
+            return Some(ShortcutAction::StepForward);
+        }
+        if i.key_pressed(Key::ArrowLeft) {
+            return Some(ShortcutAction::SeekRelative(-5));
+        }
+        if i.key_pressed(Key::ArrowRight) {
+            return Some(ShortcutAction::SeekRelative(5));
+        }
+        if i.key_pressed(Key::ArrowUp) {
+            return Some(ShortcutAction::SeekRelative(60));
+        }
+        if i.key_pressed(Key::ArrowDown) {
+            return Some(ShortcutAction::SeekRelative(-60));
+        }
+        if i.key_pressed(Key::Home) {
+            return Some(ShortcutAction::JumpStart);
+        }
+        if i.key_pressed(Key::End) {
+            return Some(ShortcutAction::JumpEnd);
+        }
+        if i.key_pressed(Key::I) {
+            return Some(ShortcutAction::MarkIn);
+        }
+        if i.key_pressed(Key::O) {
+            return Some(ShortcutAction::MarkOut);
+        }
+        if i.key_pressed(Key::Escape) {
+            return Some(ShortcutAction::CancelIn);
+        }
+        if i.key_pressed(Key::S) {
+            return Some(ShortcutAction::SplitAtPlayhead);
+        }
+        if i.key_pressed(Key::M) {
+            return Some(ShortcutAction::MergeSelected);
+        }
+        if i.key_pressed(Key::K) {
+            return Some(ShortcutAction::ToggleSnap);
+        }
+        if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+            return Some(ShortcutAction::DeleteSelected);
+        }
+        if i.key_pressed(Key::Enter) {
+            return Some(ShortcutAction::PlaySelectedClip);
+        }
+        if i.key_pressed(Key::F5) {
+            return Some(ShortcutAction::PreviewAll);
+        }
+        if i.key_pressed(Key::F12) {
+            return Some(ShortcutAction::QuickSnapshot);
+        }
+        None
+    })
+}

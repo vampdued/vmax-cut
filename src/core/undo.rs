@@ -1,0 +1,267 @@
+//! Pure-Rust undo/redo stack with atomic `Batch` transactions (Audit Fix #10).
+
+use crate::core::models::Segment;
+use crate::core::segment_store::SegmentStore;
+
+#[derive(Debug, Clone)]
+pub enum UndoCommand {
+    Add {
+        segment: Segment,
+        index: Option<usize>,
+    },
+    Delete {
+        uids: Vec<String>,
+        removed: Vec<(usize, Segment)>,
+    },
+    Update {
+        uid: String,
+        new_segment: Segment,
+        old_segment: Option<Segment>,
+    },
+    Split {
+        uid: String,
+        left: Segment,
+        right: Segment,
+        removed: Vec<(usize, Segment)>,
+    },
+    Merge {
+        uids: Vec<String>,
+        merged: Segment,
+        removed: Vec<(usize, Segment)>,
+    },
+    Replace {
+        label: String,
+        new_segments: Vec<Segment>,
+        old_segments: Vec<Segment>,
+    },
+    /// Executes/reverses multiple commands atomically in a single undo/redo step (fixes N-entry multi-color undo).
+    Batch {
+        label: String,
+        commands: Vec<UndoCommand>,
+    },
+}
+
+impl UndoCommand {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Add { .. } => "Add Segment",
+            Self::Delete { .. } => "Delete Segment(s)",
+            Self::Update { .. } => "Update Segment",
+            Self::Split { .. } => "Split Segment",
+            Self::Merge { .. } => "Merge Segments",
+            Self::Replace { label, .. } => label,
+            Self::Batch { label, .. } => label,
+        }
+    }
+
+    pub fn redo(&mut self, store: &mut SegmentStore) -> Result<(), String> {
+        match self {
+            Self::Add { segment, index } => {
+                store.add(segment.clone(), *index)?;
+            }
+            Self::Delete { uids, removed } => {
+                *removed = store.remove_by_uids(uids);
+            }
+            Self::Update {
+                uid,
+                new_segment,
+                old_segment,
+            } => {
+                *old_segment = store.update(uid, new_segment.clone())?;
+            }
+            Self::Split {
+                uid,
+                left,
+                right,
+                removed,
+            } => {
+                *removed = store.remove_by_uids(&[uid.clone()]);
+                let insert_idx = removed.first().map(|(i, _)| *i);
+                if let Some(idx) = insert_idx {
+                    store.add(left.clone(), Some(idx))?;
+                    store.add(right.clone(), Some(idx + 1))?;
+                } else {
+                    store.add(left.clone(), None)?;
+                    store.add(right.clone(), None)?;
+                }
+            }
+            Self::Merge {
+                uids,
+                merged,
+                removed,
+            } => {
+                *removed = store.remove_by_uids(uids);
+                let insert_idx = removed.iter().map(|(i, _)| *i).min();
+                store.add(merged.clone(), insert_idx)?;
+            }
+            Self::Replace {
+                new_segments,
+                old_segments,
+                ..
+            } => {
+                *old_segments = store.replace_all(new_segments.clone());
+            }
+            Self::Batch { commands, .. } => {
+                for cmd in commands.iter_mut() {
+                    cmd.redo(store)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn undo(&mut self, store: &mut SegmentStore) -> Result<(), String> {
+        match self {
+            Self::Add { segment, .. } => {
+                store.remove_by_uids(&[segment.uid.clone()]);
+            }
+            Self::Delete { removed, .. } => {
+                store.restore_removed(removed.clone());
+            }
+            Self::Update {
+                uid,
+                old_segment,
+                ..
+            } => {
+                if let Some(old) = old_segment {
+                    store.update(uid, old.clone())?;
+                }
+            }
+            Self::Split {
+                left,
+                right,
+                removed,
+                ..
+            } => {
+                store.remove_by_uids(&[left.uid.clone(), right.uid.clone()]);
+                store.restore_removed(removed.clone());
+            }
+            Self::Merge {
+                merged,
+                removed,
+                ..
+            } => {
+                store.remove_by_uids(&[merged.uid.clone()]);
+                store.restore_removed(removed.clone());
+            }
+            Self::Replace { old_segments, .. } => {
+                store.replace_all(old_segments.clone());
+            }
+            Self::Batch { commands, .. } => {
+                for cmd in commands.iter_mut().rev() {
+                    cmd.undo(store)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct UndoStack {
+    commands: Vec<UndoCommand>,
+    cursor: usize,
+    clean_cursor: usize,
+}
+
+impl UndoStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, mut cmd: UndoCommand, store: &mut SegmentStore) -> Result<(), String> {
+        cmd.redo(store)?;
+        self.commands.truncate(self.cursor);
+        self.commands.push(cmd);
+        self.cursor = self.commands.len();
+        Ok(())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.cursor < self.commands.len()
+    }
+
+    pub fn undo(&mut self, store: &mut SegmentStore) -> Result<Option<String>, String> {
+        if !self.can_undo() {
+            return Ok(None);
+        }
+        self.cursor -= 1;
+        self.commands[self.cursor].undo(store)?;
+        Ok(Some(self.commands[self.cursor].label().to_string()))
+    }
+
+    pub fn redo(&mut self, store: &mut SegmentStore) -> Result<Option<String>, String> {
+        if !self.can_redo() {
+            return Ok(None);
+        }
+        self.commands[self.cursor].redo(store)?;
+        let label = self.commands[self.cursor].label().to_string();
+        self.cursor += 1;
+        Ok(Some(label))
+    }
+
+    pub fn mark_clean(&mut self) {
+        self.clean_cursor = self.cursor;
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.cursor != self.clean_cursor
+    }
+
+    pub fn clear(&mut self) {
+        self.commands.clear();
+        self.cursor = 0;
+        self.clean_cursor = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_batch_multi_color_undoes_in_single_step() {
+        let mut store = SegmentStore::new();
+        let mut stack = UndoStack::new();
+        let s1 = Segment::new(0.0, 5.0, "#2F5BFF", "One");
+        let s2 = Segment::new(6.0, 12.0, "#00B4D8", "Two");
+        let uid1 = s1.uid.clone();
+        let uid2 = s2.uid.clone();
+        store.add(s1.clone(), None).unwrap();
+        store.add(s2.clone(), None).unwrap();
+
+        let mut u1 = s1;
+        u1.color = "#EC4899".to_string();
+        let mut u2 = s2;
+        u2.color = "#EC4899".to_string();
+
+        let batch = UndoCommand::Batch {
+            label: "Recolor 2 Segments".to_string(),
+            commands: vec![
+                UndoCommand::Update {
+                    uid: uid1,
+                    new_segment: u1,
+                    old_segment: None,
+                },
+                UndoCommand::Update {
+                    uid: uid2,
+                    new_segment: u2,
+                    old_segment: None,
+                },
+            ],
+        };
+        stack.push(batch, &mut store).unwrap();
+        assert_eq!(store.segments()[0].color, "#EC4899");
+        assert_eq!(store.segments()[1].color, "#EC4899");
+
+        // Single undo restores both segments at once
+        stack.undo(&mut store).unwrap();
+        assert_eq!(store.segments()[0].color, "#2F5BFF");
+        assert_eq!(store.segments()[1].color, "#00B4D8");
+        assert!(!stack.can_undo());
+    }
+}

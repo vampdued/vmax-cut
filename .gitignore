@@ -1,0 +1,45 @@
+# Rust / Cargo build artifacts
+/target/
+/dist/
+**/*.rs.bk
+Cargo.lock.orig
+
+# Dynamic libraries & compiled binaries (local development)
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Keep assets intact
+!assets/**
+
+# Local logs & crash dumps
+*.log
+mpv_debug.log
+crash.dmp
+
+# Portable releases & archives
+*.zip
+portable_mode
+
+# Local test & inspection outputs
+/test-output/
+/ui_screenshots/
+/shots_output/
+
+# Operating System files
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# IDE & Editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

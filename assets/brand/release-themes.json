@@ -1,0 +1,56 @@
+{
+  "palette": {
+    "black": "#000000",
+    "white": "#FFFFFF",
+    "graphite": "#17181B",
+    "steel": "#9AA1AD",
+    "max_blue": "#2F5BFF",
+    "blue_text": "#8FA8FF"
+  },
+  "themes": {
+    "midnight": {
+      "bg": "#000000",
+      "text": "#FFFFFF",
+      "muted": "#9AA1AD",
+      "accent": "#2F5BFF",
+      "on_accent": "#FFFFFF",
+      "rule_a": "#2F5BFF",
+      "rule_b": "#9AA1AD",
+      "logo": "#FFFFFF",
+      "line": "#FFFFFF"
+    },
+    "graphite": {
+      "bg": "#17181B",
+      "text": "#FFFFFF",
+      "muted": "#9AA1AD",
+      "accent": "#2F5BFF",
+      "on_accent": "#FFFFFF",
+      "rule_a": "#2F5BFF",
+      "rule_b": "#9AA1AD",
+      "logo": "#FFFFFF",
+      "line": "#FFFFFF"
+    },
+    "daylight": {
+      "bg": "#FFFFFF",
+      "text": "#000000",
+      "muted": "#17181B",
+      "accent": "#2F5BFF",
+      "on_accent": "#FFFFFF",
+      "rule_a": "#2F5BFF",
+      "rule_b": "#9AA1AD",
+      "logo": "#000000",
+      "line": "#000000"
+    },
+    "max-blue": {
+      "bg": "#2F5BFF",
+      "text": "#FFFFFF",
+      "muted": "#FFFFFF",
+      "accent": "#000000",
+      "on_accent": "#FFFFFF",
+      "rule_a": "#FFFFFF",
+      "rule_b": "#000000",
+      "logo": "#FFFFFF",
+      "line": "#FFFFFF"
+    }
+  }
+}
