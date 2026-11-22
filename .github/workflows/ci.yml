@@ -12,6 +12,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # FFmpeg 8.1 keeps the FFmpeg 8 ABI rsmpeg 0.18 targets (libavcodec 62 / libavutil 60).
+  # BtbN no longer publishes n8.0 assets, so the latest 8.x release line is used.
+  FFMPEG_DIST: ffmpeg-n8.1-latest-win64-gpl-shared-8.1
+  NATIVE_ROOT: C:\vmax-native-libs
 
 jobs:
   check-and-test:
@@ -29,40 +33,82 @@ jobs:
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
-      - name: Cache FFmpeg 8.0 shared & libmpv dev libs
+      - name: Cache FFmpeg 8.1 shared & libmpv dev libs
         id: cache-native-libs
         uses: actions/cache@v4
         with:
           path: C:\vmax-native-libs
-          key: vmax-native-libs-ffmpeg8-mpv-v1
+          key: vmax-native-libs-ffmpeg8.1-mpv-v2
 
-      - name: Download FFmpeg 8.0 shared & libmpv dev libs (on cache miss)
+      - name: Provision FFmpeg 8.1 shared & libmpv dev libs (cache miss)
         if: steps.cache-native-libs.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path C:\vmax-native-libs\ffmpeg | Out-Null
-          New-Item -ItemType Directory -Force -Path C:\vmax-native-libs\mpv | Out-Null
+          $ErrorActionPreference = "Stop"
+          $ffRoot = "$env:NATIVE_ROOT\ffmpeg"
+          $mpvRoot = "$env:NATIVE_ROOT\mpv"
+          New-Item -ItemType Directory -Force -Path $ffRoot, $mpvRoot | Out-Null
 
-          # FFmpeg 8.0 GPL Shared (headers + import libs + runtime DLLs)
-          $ffZip = "$env:RUNNER_TEMP\ffmpeg8.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip" -OutFile $ffZip
-          Expand-Archive -Path $ffZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg8" -Force
-          $ffInner = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg8" -Directory | Select-Object -First 1
-          Copy-Item -Path "$($ffInner.FullName)\*" -Destination "C:\vmax-native-libs\ffmpeg" -Recurse -Force
+          # --- FFmpeg 8.1 GPL shared: headers + import libs + runtime DLLs ---
+          $ffZip = Join-Path $env:RUNNER_TEMP "ffmpeg8.zip"
+          $ffUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_DIST.zip"
+          Write-Host "Downloading $ffUrl"
+          Invoke-WebRequest -Uri $ffUrl -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath (Join-Path $env:RUNNER_TEMP "ffmpeg8") -Force
+          $ffInner = Get-ChildItem (Join-Path $env:RUNNER_TEMP "ffmpeg8") -Directory | Select-Object -First 1
+          if (-not (Test-Path "$($ffInner.FullName)\include\libavcodec\avcodec.h")) {
+            throw "FFmpeg archive layout unexpected: no include/libavcodec/avcodec.h"
+          }
+          Copy-Item -Path "$($ffInner.FullName)\*" -Destination $ffRoot -Recurse -Force
 
-          # libmpv dev archive (mpv.lib + libmpv-2.dll + headers)
-          choco install -y 7zip llvm
-          $mpv7z = "$env:RUNNER_TEMP\mpv-dev.7z"
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
-          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          # --- libmpv dev archive: headers, libmpv-2.dll, MinGW import lib ---
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" `
+            -Headers @{ 'User-Agent' = 'vmax-cut-ci' }
+          $asset = $rel.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "No mpv-dev x86_64 asset found in release $($rel.tag_name)." }
+          $mpv7z = Join-Path $env:RUNNER_TEMP "mpv-dev.7z"
+          Write-Host "Downloading $($asset.name)"
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mpv7z
-          7z x $mpv7z -o"C:\vmax-native-libs\mpv" -y | Out-Null
+          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) { choco install -y 7zip --no-progress }
+          7z x $mpv7z "-o$mpvRoot" -y | Out-Null
+
+          # libmpv2-sys emits `cargo:rustc-link-lib=mpv`, so MSVC needs an mpv.lib import library.
+          # The dev archive only ships a MinGW import lib (libmpv.dll.a), so synthesize the MSVC
+          # import library from the DLL's export table via dumpbin + lib.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $msvcBin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName "bin\Hostx64\x64" } |
+            Where-Object { Test-Path (Join-Path $_ "dumpbin.exe") } |
+            Select-Object -First 1
+          if (-not $msvcBin) { throw "MSVC x64 toolset not found." }
+
+          $exports = & "$msvcBin\dumpbin.exe" /exports "$mpvRoot\libmpv-2.dll" |
+            ForEach-Object { if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $Matches[1] } }
+          if (-not $exports) { throw "No exports parsed from libmpv-2.dll." }
+          Write-Host "Generating mpv.lib from $($exports.Count) libmpv exports"
+          Set-Content -Path "$mpvRoot\mpv.def" -Value (@("LIBRARY libmpv-2.dll", "EXPORTS") + $exports) -Encoding ascii
+          & "$msvcBin\lib.exe" /def:"$mpvRoot\mpv.def" /machine:x64 /out:"$mpvRoot\mpv.lib"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to build mpv.lib from libmpv-2.dll exports." }
+
+          # Sanity check the cached tree so a bad cache is never reused silently.
+          foreach ($required in @(
+            "$ffRoot\include\libavcodec\avcodec.h",
+            "$ffRoot\lib\avcodec.lib",
+            "$ffRoot\bin\avcodec-62.dll",
+            "$mpvRoot\include\mpv\client.h",
+            "$mpvRoot\libmpv-2.dll",
+            "$mpvRoot\mpv.lib"
+          )) {
+            if (-not (Test-Path $required)) { throw "Missing native dependency: $required" }
+          }
 
       - name: Ensure LLVM/Clang for bindgen
         shell: pwsh
         run: |
           if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
-            choco install -y llvm
+            choco install -y llvm --no-progress
           }
 
       - name: Run full guardrail (fmt, clippy, test, purity, FFI locality)
@@ -70,7 +116,6 @@ jobs:
         env:
           FFMPEG_INCLUDE_DIR: C:\vmax-native-libs\ffmpeg\include
           FFMPEG_LIBS_DIR: C:\vmax-native-libs\ffmpeg\lib
-          FFMPEG_BINDING_PATH: ""
           MPV_LIB_DIR: C:\vmax-native-libs\mpv
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |

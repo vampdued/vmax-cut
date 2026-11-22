@@ -1,0 +1,26 @@
+# Copy to .cargo/config.toml and adjust the paths for your machine.
+# .cargo/config.toml is git-ignored on purpose: it holds machine-specific native
+# library locations, and a stale value committed here breaks CI (the build script
+# would try to read a binding file that only exists on a developer's disk).
+#
+# FFmpeg (rsmpeg / rusty_ffmpeg):
+#   FFMPEG_INCLUDE_DIR  - directory containing libavcodec/avcodec.h
+#   FFMPEG_LIBS_DIR     - directory containing avcodec.lib & friends
+#   FFMPEG_BINDING_PATH - optional prebuilt bindgen output; leave unset to let
+#                         rusty_ffmpeg generate bindings from FFMPEG_INCLUDE_DIR
+#
+# libmpv (libmpv2-sys links `mpv`, so an MSVC mpv.lib must exist in MPV_LIB_DIR).
+#
+# On Windows the SDK archives ship MinGW import libraries only, so generate the
+# MSVC import library from the DLL exports:
+#   dumpbin /exports libmpv-2.dll | ... > mpv.def
+#   lib /def:mpv.def /machine:x64 /out:mpv.lib
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-L", "native=D:/libs/mpv", "-L", "native=D:/libs/ffmpeg/lib"]
+
+[env]
+FFMPEG_INCLUDE_DIR = { value = "D:/libs/ffmpeg/include" }
+FFMPEG_LIBS_DIR = { value = "D:/libs/ffmpeg/lib" }
+FFMPEG_BINDING_PATH = { value = "D:/libs/ffmpeg/binding.rs" }
+MPV_LIB_DIR = { value = "D:/libs/mpv" }

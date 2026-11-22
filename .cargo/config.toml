@@ -1,7 +1,0 @@
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-L", "native=D:/libs/mpv", "-L", "native=D:/libs/ffmpeg/lib"]
-
-[env]
-# Defaults for local Windows dev; without `force = true`, CI and other machines can override via env vars.
-FFMPEG_LIBS_DIR = { value = "D:/libs/ffmpeg/lib" }
-FFMPEG_BINDING_PATH = { value = "D:/libs/ffmpeg/binding.rs" }
