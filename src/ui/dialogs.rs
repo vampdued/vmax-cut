@@ -18,6 +18,7 @@ pub struct ExportModalState {
     pub video_mode: ExportMode,
     pub video_encoder: VideoEncoder,
     pub crf: u8,
+    pub export_checked_only: bool,
     pub merge: bool,
     pub autocrop: bool,
     pub snap_to_keyframes: bool,
@@ -32,7 +33,7 @@ impl ExportModalState {
         let mut selected = HashSet::new();
         if let Some(m) = media {
             for t in &m.tracks {
-                // Default audio on; subtitles off by default (user can toggle them; boundary clamping prevents trailing cue freezes)
+                // Default audio on; subtitles off when merging (prevents trailing subtitle cue freezes)
                 if t.codec_type == "audio" {
                     selected.insert(t.stream_index);
                 }
@@ -43,6 +44,7 @@ impl ExportModalState {
             video_mode: ExportMode::Copy,
             video_encoder: settings.default_encoder,
             crf: settings.default_crf,
+            export_checked_only: true,
             merge: true,
             autocrop: false,
             snap_to_keyframes: settings.snap_keyframes,
@@ -129,14 +131,30 @@ fn mode_radio_row(
     ui.add_space(4.0);
 }
 
+fn format_estimated_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("~{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("~{:.1} MB", b / MB)
+    } else {
+        format!("~{:.0} KB", (b / 1024.0).max(1.0))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_export_dialog(
     ctx: &egui::Context,
     state: &mut ExportModalState,
     media: &MediaInfo,
     cut_mode: CutMode,
+    checked_count: usize,
+    total_clips: usize,
     range_count: usize,
     total_duration_sec: f64,
+    estimated_bytes: Option<u64>,
 ) -> ExportDialogOutcome {
     if !state.open {
         return ExportDialogOutcome::None;
@@ -153,11 +171,39 @@ pub fn show_export_dialog(
         .resizable(false)
         .fixed_size(Vec2::new(710.0, 505.0))
         .show(ctx, |ui| {
-            // Header pills
+            // Header pills + Export Scope switcher (Checked vs All)
             ui.horizontal(|ui| {
                 let mode_tag = if cut_mode == CutMode::Cut { "Cut Mode" } else { "Keep Mode" };
                 ui.label(egui::RichText::new(mode_tag).small().color(theme::TEXT_SECONDARY));
+                ui.separator();
+                let mk_scope_btn = |lbl: String, active: bool| {
+                    egui::Button::new(
+                        egui::RichText::new(lbl)
+                            .small()
+                            .color(if active { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY }),
+                    )
+                    .fill(if active { theme::ACCENT } else { theme::BG_CONTROL })
+                    .corner_radius(CornerRadius::same(4))
+                };
+                if ui
+                    .add(mk_scope_btn(format!("Checked ({checked_count})"), state.export_checked_only))
+                    .on_hover_text("Export only clips with their checkbox enabled")
+                    .clicked()
+                {
+                    state.export_checked_only = true;
+                }
+                if ui
+                    .add(mk_scope_btn(format!("All ({total_clips})"), !state.export_checked_only))
+                    .on_hover_text("Ignore checkboxes and export all clips")
+                    .clicked()
+                {
+                    state.export_checked_only = false;
+                }
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(est) = estimated_bytes.filter(|&b| b > 0 && range_count > 0) {
+                        meta_pill(ui, &format_estimated_size(est), false);
+                    }
                     meta_pill(ui, &format!("{} out", format_timecode(total_duration_sec, false)), false);
                     let clip_lbl = if range_count == 1 {
                         "1 clip".to_string()
@@ -376,9 +422,20 @@ pub fn show_export_dialog(
                 );
                 ui.label(egui::RichText::new(footer_summary).small().color(theme::TEXT_SECONDARY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary_button(ui, "Start Export").clicked() {
-                        outcome = ExportDialogOutcome::StartExport;
-                    }
+                    let can_start = range_count > 0;
+                    ui.add_enabled_ui(can_start, |ui| {
+                        let start_resp = theme::primary_button(ui, "Start Export");
+                        let start_resp = if can_start {
+                            start_resp
+                        } else {
+                            start_resp.on_disabled_hover_text(
+                                "Check at least one clip or switch scope to All to export",
+                            )
+                        };
+                        if start_resp.clicked() {
+                            outcome = ExportDialogOutcome::StartExport;
+                        }
+                    });
                     if ui.button("Cancel").clicked() {
                         close_clicked = true;
                     }
@@ -725,7 +782,7 @@ pub fn show_about_dialog(
                         ("Seeking", "Left/Right (±5s) · Up/Down (±1m) · Ctrl+Left/Right (Cut Boundaries) · Home / End"),
                         ("Trimming", "I (Mark In) · O (Mark Out) · Esc (Cancel) · S (Split) · M (Merge) · K (Snap) · Del (Delete)"),
                         ("Timeline", "Click (Exact Seek) · Drag (Scrub) · Drag clip edges to trim · Ctrl+Wheel / Ctrl+± / Ctrl+0 (Zoom)"),
-                        ("Workspace", "Ctrl+B (Toggle Sidebar) · Ctrl+S (Save) · Ctrl+E (Export) · Ctrl+Z/Y (Undo/Redo) · F12 (Snapshot)"),
+                        ("Workspace", "Tab (Std/Focus/Triage) · Ctrl+B (Sidebar) · Ctrl+A (Select All) · X (Export Check) · Ctrl+S/E · F12"),
                     ] {
                         ui.label(egui::RichText::new(cat).strong().color(theme::FOCUS_RING));
                         ui.label(egui::RichText::new(desc).color(theme::TEXT_PRIMARY));

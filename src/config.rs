@@ -52,6 +52,63 @@ impl TimelineScrollMode {
     }
 }
 
+/// Single-press workspace layout presets cycled via `Tab` or the top workspace bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WorkspaceLayoutMode {
+    /// Viewport + resizable Clip Bin sidebar + full-width bottom timeline.
+    #[default]
+    Standard,
+    /// Sidebar collapsed -> 100% viewport & full-width timeline.
+    Focus,
+    /// Expanded multi-column Clip Bin (~60% width) + compact reference viewer above the timeline.
+    Triage,
+}
+
+impl WorkspaceLayoutMode {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Focus, Self::Triage];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Focus => "Focus",
+            Self::Triage => "Triage",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Standard => "Std",
+            Self::Focus => "Focus",
+            Self::Triage => "Triage",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Standard => Self::Focus,
+            Self::Focus => Self::Triage,
+            Self::Triage => Self::Standard,
+        }
+    }
+}
+
+/// Dock side for the Clip Bin sidebar in Standard / Triage layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SidebarSide {
+    #[default]
+    Right,
+    Left,
+}
+
+impl SidebarSide {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+}
+
 /// Persistent user preferences saved as JSON in the OS config directory (or next to exe in portable mode).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +116,10 @@ pub struct AppSettings {
     pub hover_scrub: bool,
     pub snap_keyframes: bool,
     pub timeline_scroll_mode: TimelineScrollMode,
+    pub workspace_mode: WorkspaceLayoutMode,
+    pub sidebar_side: SidebarSide,
+    pub compact_clip_rows: bool,
+    pub inspector_expanded: bool,
     pub default_output_dir: String,
     pub quick_snapshot_dir: String,
     pub lang_priority: Vec<String>,
@@ -73,6 +134,10 @@ impl Default for AppSettings {
             hover_scrub: false,
             snap_keyframes: false,
             timeline_scroll_mode: TimelineScrollMode::Page,
+            workspace_mode: WorkspaceLayoutMode::Standard,
+            sidebar_side: SidebarSide::Right,
+            compact_clip_rows: false,
+            inspector_expanded: true,
             default_output_dir: default_output_dir().to_string_lossy().into_owned(),
             quick_snapshot_dir: default_snapshot_dir().to_string_lossy().into_owned(),
             lang_priority: vec!["eng".to_string(), "jpn".to_string()],
@@ -204,4 +269,39 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
         path
     };
     open::that(target).map_err(|e| format!("Failed to open {}: {e}", target.display()))
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn test_workspace_layout_mode_cycle_and_settings_roundtrip() {
+        assert_eq!(
+            WorkspaceLayoutMode::Standard.next(),
+            WorkspaceLayoutMode::Focus
+        );
+        assert_eq!(
+            WorkspaceLayoutMode::Focus.next(),
+            WorkspaceLayoutMode::Triage
+        );
+        assert_eq!(
+            WorkspaceLayoutMode::Triage.next(),
+            WorkspaceLayoutMode::Standard
+        );
+        assert_eq!(SidebarSide::Right.toggle(), SidebarSide::Left);
+        assert_eq!(SidebarSide::Left.toggle(), SidebarSide::Right);
+
+        let mut s = AppSettings::default();
+        s.workspace_mode = WorkspaceLayoutMode::Triage;
+        s.sidebar_side = SidebarSide::Left;
+        s.compact_clip_rows = true;
+        s.inspector_expanded = false;
+        let json = serde_json::to_string(&s).unwrap();
+        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.workspace_mode, WorkspaceLayoutMode::Triage);
+        assert_eq!(parsed.sidebar_side, SidebarSide::Left);
+        assert!(parsed.compact_clip_rows);
+        assert!(!parsed.inspector_expanded);
+    }
 }

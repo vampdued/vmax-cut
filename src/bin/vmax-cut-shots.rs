@@ -15,6 +15,7 @@ use std::sync::Arc;
 use egui::{ColorImage, Event, TextureOptions, ViewportCommand};
 use image::codecs::jpeg::JpegEncoder;
 
+use vmax_cut::config::WorkspaceLayoutMode;
 use vmax_cut::core::models::{CutMode, ExportMode, MediaInfo, Segment, TrackInfo};
 use vmax_cut::ui::app::VmaxCutApp;
 
@@ -200,10 +201,12 @@ enum CaptureStep {
     DialogExportReencode,
     DialogExportProgress,
     DialogAbout,
+    WorkspaceTriageMode,
+    BatchSelectionBar,
 }
 
 impl CaptureStep {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::EmptyState,
         Self::EditorKeepMode,
         Self::EditorCutMode,
@@ -213,6 +216,8 @@ impl CaptureStep {
         Self::DialogExportReencode,
         Self::DialogExportProgress,
         Self::DialogAbout,
+        Self::WorkspaceTriageMode,
+        Self::BatchSelectionBar,
     ];
 
     fn filename(self) -> &'static str {
@@ -226,6 +231,8 @@ impl CaptureStep {
             Self::DialogExportReencode => "07_dialog_export_reencode.jpg",
             Self::DialogExportProgress => "08_dialog_export_progress.jpg",
             Self::DialogAbout => "09_dialog_about.jpg",
+            Self::WorkspaceTriageMode => "10_workspace_triage_mode.jpg",
+            Self::BatchSelectionBar => "11_batch_selection_bar.jpg",
         }
     }
 }
@@ -318,6 +325,14 @@ impl ShotHarnessApp {
             CaptureStep::DialogAbout => {
                 self.inner.open_about_modal();
             }
+            CaptureStep::WorkspaceTriageMode => {
+                self.inner.set_cut_mode(CutMode::Keep);
+                self.inner.set_workspace_mode(WorkspaceLayoutMode::Triage);
+            }
+            CaptureStep::BatchSelectionBar => {
+                self.inner.set_workspace_mode(WorkspaceLayoutMode::Standard);
+                self.inner.select_all_demo_clips();
+            }
         }
     }
 
@@ -382,7 +397,8 @@ impl eframe::App for ShotHarnessApp {
                     );
                 }
                 println!("\nSaved to: {}", self.args.out_dir.display());
-                std::process::exit(0);
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
             }
             self.apply_step(ctx, CaptureStep::ALL[self.step_idx]);
         }

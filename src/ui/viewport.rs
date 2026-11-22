@@ -50,38 +50,47 @@ pub fn show_viewport(
             egui::StrokeKind::Inside,
         );
 
-        ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect.shrink(24.0)), |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.0);
-                if let Some(tex) = brand_lockup {
-                    let size = tex.size_vec2();
-                    let target_w = 185.0_f32;
-                    let target_h = if size.x > 0.0 { target_w * (size.y / size.x) } else { 36.0 };
-                    ui.image((tex.id(), Vec2::new(target_w, target_h)));
-                } else {
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(card_rect.shrink(24.0)),
+            |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    if let Some(tex) = brand_lockup {
+                        let size = tex.size_vec2();
+                        let target_w = 185.0_f32;
+                        let target_h = if size.x > 0.0 {
+                            target_w * (size.y / size.x)
+                        } else {
+                            36.0
+                        };
+                        ui.image((tex.id(), Vec2::new(target_w, target_h)));
+                    } else {
+                        ui.label(
+                            egui::RichText::new("VMAX CUT v3")
+                                .strong()
+                                .size(20.0)
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                    }
+                    ui.add_space(10.0);
                     ui.label(
-                        egui::RichText::new("VMAX CUT v3")
-                            .strong()
-                            .size(20.0)
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new("Drop a video or project file here to start trimming")
+                            .color(theme::TEXT_SECONDARY),
                     );
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new("Drop a video or project file here to start trimming")
-                        .color(theme::TEXT_SECONDARY),
-                );
-                ui.label(
-                    egui::RichText::new("Frame-accurate trimming  ·  Lossless Copy, Smart Cut & Archival Export")
+                    ui.label(
+                        egui::RichText::new(
+                            "Frame-accurate trimming  ·  Lossless Copy, Smart Cut & FFV1",
+                        )
                         .small()
                         .color(theme::TEXT_DISABLED),
-                );
-                ui.add_space(16.0);
-                if theme::primary_button(ui, "Open Video File...").clicked() {
-                    action = ViewportAction::OpenVideoDialog;
-                }
-            });
-        });
+                    );
+                    ui.add_space(16.0);
+                    if theme::primary_button(ui, "Open Video File...").clicked() {
+                        action = ViewportAction::OpenVideoDialog;
+                    }
+                });
+            },
+        );
 
         return action;
     }

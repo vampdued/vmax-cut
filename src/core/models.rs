@@ -129,6 +129,10 @@ impl MediaInfo {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
     pub uid: String,
@@ -136,6 +140,8 @@ pub struct Segment {
     pub end_sec: f64,
     pub color: String,
     pub name: String,
+    /// Whether this clip is checked/included for export (Keep Mode) or removal (Cut Mode).
+    pub enabled: bool,
 }
 
 impl Segment {
@@ -160,6 +166,7 @@ impl Segment {
             end_sec: end,
             color: color.into(),
             name: final_name,
+            enabled: true,
         }
     }
 
@@ -176,6 +183,7 @@ impl Segment {
             end_frame: None,
             color: Some(self.color.clone()),
             name: Some(self.name.clone()),
+            enabled: self.enabled,
         }
     }
 
@@ -206,6 +214,7 @@ impl Segment {
         {
             seg.uid = uid.clone();
         }
+        seg.enabled = rec.enabled;
         Ok(seg)
     }
 }
@@ -227,6 +236,8 @@ pub struct SegmentRecord {
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// Fully validated export job passed to `export_runner` (holds `Arc<MediaInfo>` to prevent double-probing).

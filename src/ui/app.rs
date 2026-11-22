@@ -12,7 +12,7 @@ use egui::{
     Vec2,
 };
 
-use crate::config::{AppSettings, load_settings, save_settings};
+use crate::config::{AppSettings, SidebarSide, WorkspaceLayoutMode, load_settings, save_settings};
 use crate::core::models::{
     CutMode, ExportJobConfig, ExportMode, MediaGenerationId, MediaInfo, Segment,
 };
@@ -32,7 +32,7 @@ use crate::ui::dialogs::{
     show_about_dialog, show_export_dialog, show_export_progress_dialog, show_preferences_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
-use crate::ui::sidebar::{InspectorDraft, SidebarAction, show_sidebar};
+use crate::ui::sidebar::{InspectorDraft, SidebarAction, SidebarViewOptions, show_sidebar};
 use crate::ui::timeline::{TimelineAction, TimelineState};
 use crate::ui::viewport::{ViewportAction, show_viewport};
 
@@ -58,7 +58,7 @@ pub struct VmaxCutApp {
     brand_lockup: Option<egui::TextureHandle>,
     demo_frame: Option<egui::TextureHandle>,
     loop_clip: bool,
-    sidebar_open: bool,
+    sidebar_filter_query: String,
     sidebar_scroll_to_uid: Option<String>,
     waveform_peaks: Vec<f32>,
     timeline: TimelineState,
@@ -148,7 +148,7 @@ impl VmaxCutApp {
             brand_lockup,
             demo_frame: None,
             loop_clip: false,
-            sidebar_open: true,
+            sidebar_filter_query: String::new(),
             sidebar_scroll_to_uid: None,
             waveform_peaks: Vec::new(),
             timeline: TimelineState::default(),
@@ -578,8 +578,35 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::QuickSnapshot => self.take_quick_snapshot(),
-            ShortcutAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            ShortcutAction::ToggleSidebar => {
+                self.settings.workspace_mode =
+                    if self.settings.workspace_mode == WorkspaceLayoutMode::Focus {
+                        WorkspaceLayoutMode::Standard
+                    } else {
+                        WorkspaceLayoutMode::Focus
+                    };
+                let _ = save_settings(&self.settings);
+                self.status_toast = format!("Workspace: {}", self.settings.workspace_mode.label());
+            }
+            ShortcutAction::CycleWorkspaceLayout => {
+                self.settings.workspace_mode = self.settings.workspace_mode.next();
+                let _ = save_settings(&self.settings);
+                self.status_toast = format!("Workspace: {}", self.settings.workspace_mode.label());
+            }
             ShortcutAction::ToggleSnap => self.toggle_snap(),
+            ShortcutAction::SelectAll => {
+                self.session.select_all();
+                self.status_toast = format!("Selected {} clips", self.session.selected_uids.len());
+            }
+            ShortcutAction::ToggleSelectedExport => {
+                if let Ok(n) = self.session.toggle_selected_enabled()
+                    && n > 0
+                {
+                    let en = self.session.store.enabled_count();
+                    let tot = self.session.store.len();
+                    self.status_toast = format!("Export selection: {en}/{tot} clips checked");
+                }
+            }
         }
     }
 
@@ -655,7 +682,10 @@ impl VmaxCutApp {
         let Some(media) = self.media.clone() else {
             return;
         };
-        let ranges = self.session.store.export_ranges(media.duration);
+        let ranges = self
+            .session
+            .store
+            .export_ranges_with_scope(media.duration, self.export_modal.export_checked_only);
         if ranges.is_empty() {
             self.status_toast = "No clips to export.".to_string();
             return;
@@ -751,6 +781,14 @@ impl VmaxCutApp {
 
     pub fn set_cut_mode(&mut self, mode: CutMode) {
         self.session.store.cut_mode = mode;
+    }
+
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceLayoutMode) {
+        self.settings.workspace_mode = mode;
+    }
+
+    pub fn select_all_demo_clips(&mut self) {
+        self.session.select_all();
     }
 
     pub fn set_zoom_and_mark(&mut self, zoom: f32, pending_in: Option<f64>) {
@@ -859,18 +897,12 @@ impl eframe::App for VmaxCutApp {
 
         // 1. Unified Single Top Workspace Bar (DaVinci Resolve Cut-Page style — reclaims ~28 px for 4K Viewer)
         egui::TopBottomPanel::top("vmax_workspace_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG_ELEVATED)
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
+            .frame(egui::Frame::new().fill(theme::BG_ELEVATED).inner_margin(egui::Margin::symmetric(10, 6)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Compact app menu (`☰` Phosphor List icon) replacing full top menu bar
                     ui.menu_button(
-                        egui::RichText::new(Icon::Menu.glyph())
-                            .font(theme::phosphor_font(17.0))
-                            .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(Icon::Menu.glyph()).font(theme::phosphor_font(17.0)).color(theme::TEXT_SECONDARY),
                         |ui| {
                             ui.menu_button("File", |ui| {
                                 if ui.button("Open Video / Project...").clicked() {
@@ -879,13 +911,7 @@ impl eframe::App for VmaxCutApp {
                                         self.open_path(ctx, path);
                                     }
                                 }
-                                if ui
-                                    .add_enabled(
-                                        has_media,
-                                        egui::Button::new("Save Project (Ctrl+S)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(has_media, egui::Button::new("Save Project (Ctrl+S)")).clicked() {
                                     ui.close_menu();
                                     self.save_project();
                                 }
@@ -894,46 +920,22 @@ impl eframe::App for VmaxCutApp {
                                     ui.close_menu();
                                     self.import_csv();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !self.session.store.is_empty(),
-                                        egui::Button::new("Export CSV..."),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(!self.session.store.is_empty(), egui::Button::new("Export CSV...")).clicked() {
                                     ui.close_menu();
                                     self.export_csv();
                                 }
                                 ui.separator();
-                                if ui
-                                    .add_enabled(
-                                        can_export,
-                                        egui::Button::new("Export Media... (Ctrl+E)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(can_export, egui::Button::new("Export Media... (Ctrl+E)")).clicked() {
                                     ui.close_menu();
                                     self.export_modal.open = true;
                                 }
                             });
                             ui.menu_button("Edit", |ui| {
-                                if ui
-                                    .add_enabled(
-                                        self.session.undo.can_undo(),
-                                        egui::Button::new("Undo (Ctrl+Z)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(self.session.undo.can_undo(), egui::Button::new("Undo (Ctrl+Z)")).clicked() {
                                     ui.close_menu();
                                     self.handle_shortcut(ShortcutAction::Undo);
                                 }
-                                if ui
-                                    .add_enabled(
-                                        self.session.undo.can_redo(),
-                                        egui::Button::new("Redo (Ctrl+Y)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(self.session.undo.can_redo(), egui::Button::new("Redo (Ctrl+Y)")).clicked() {
                                     ui.close_menu();
                                     self.handle_shortcut(ShortcutAction::Redo);
                                 }
@@ -944,89 +946,55 @@ impl eframe::App for VmaxCutApp {
                                 }
                             });
                             ui.menu_button("Clips", |ui| {
-                                if ui
-                                    .add_enabled(has_media, egui::Button::new("Mark In (I)"))
-                                    .clicked()
-                                {
+                                if ui.add_enabled(has_media, egui::Button::new("Mark In (I)")).clicked() {
                                     ui.close_menu();
                                     self.handle_shortcut(ShortcutAction::MarkIn);
                                 }
-                                if ui
-                                    .add_enabled(has_media, egui::Button::new("Mark Out (O)"))
-                                    .clicked()
-                                {
+                                if ui.add_enabled(has_media, egui::Button::new("Mark Out (O)")).clicked() {
                                     ui.close_menu();
                                     self.handle_shortcut(ShortcutAction::MarkOut);
                                 }
                                 ui.separator();
-                                if ui
-                                    .add_enabled(
-                                        self.session.selected_uids.len() == 1,
-                                        egui::Button::new("Split at Playhead (S)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(self.session.selected_uids.len() == 1, egui::Button::new("Split at Playhead (S)")).clicked() {
                                     ui.close_menu();
                                     self.split_selected();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        self.session.selected_uids.len() >= 2,
-                                        egui::Button::new("Merge Selected (M)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(self.session.selected_uids.len() >= 2, egui::Button::new("Merge Selected (M)")).clicked() {
                                     ui.close_menu();
                                     self.merge_selected();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        !self.session.selected_uids.is_empty(),
-                                        egui::Button::new("Delete Selected (Del)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(!self.session.selected_uids.is_empty(), egui::Button::new("Delete Selected (Del)")).clicked() {
                                     ui.close_menu();
                                     self.delete_selected();
                                 }
                             });
                             ui.menu_button("Tools", |ui| {
-                                if ui
-                                    .add_enabled(
-                                        has_media,
-                                        egui::Button::new("Quick Snapshot (F12)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(has_media, egui::Button::new("Quick Snapshot (F12)")).clicked() {
                                     ui.close_menu();
                                     self.take_quick_snapshot();
                                 }
-                                if ui
-                                    .add_enabled(
-                                        can_export,
-                                        egui::Button::new("Preview in External mpv (EDL)"),
-                                    )
-                                    .clicked()
-                                {
+                                if ui.add_enabled(can_export, egui::Button::new("Preview in External mpv (EDL)")).clicked() {
                                     ui.close_menu();
                                     if let Some(vp) = &self.current_video_path {
-                                        let ranges =
-                                            self.session.store.export_ranges(self.duration());
-                                        if let Err(e) = MpvEngine::launch_external_edl(vp, &ranges)
-                                        {
+                                        let ranges = self.session.store.export_ranges(self.duration());
+                                        if let Err(e) = MpvEngine::launch_external_edl(vp, &ranges) {
                                             self.status_toast = e;
                                         }
                                     }
                                 }
                                 ui.separator();
-                                let sb_lbl = if self.sidebar_open {
+                                let sb_lbl = if self.settings.workspace_mode != WorkspaceLayoutMode::Focus {
                                     "Hide Clips & Inspector (Ctrl+B)"
                                 } else {
                                     "Show Clips & Inspector (Ctrl+B)"
                                 };
                                 if ui.button(sb_lbl).clicked() {
                                     ui.close_menu();
-                                    self.sidebar_open = !self.sidebar_open;
+                                    self.handle_shortcut(ShortcutAction::ToggleSidebar);
+                                }
+                                if ui.button("Cycle Workspace Layout (Tab)").clicked() {
+                                    ui.close_menu();
+                                    self.handle_shortcut(ShortcutAction::CycleWorkspaceLayout);
                                 }
                             });
                             ui.separator();
@@ -1037,57 +1005,31 @@ impl eframe::App for VmaxCutApp {
                         },
                     );
 
-                    if theme::icon_label_button(ui, Icon::Open, "Open", false, false, true)
-                        .clicked()
+                    if theme::icon_label_button(ui, Icon::Open, "Open", false, false, true).clicked()
                         && let Some(path) = rfd::FileDialog::new().pick_file()
                     {
                         self.open_path(ctx, path);
                     }
-                    if theme::icon_label_button(ui, Icon::Save, "Save", false, false, has_media)
-                        .clicked()
-                    {
+                    if theme::icon_label_button(ui, Icon::Save, "Save", false, false, has_media).clicked() {
                         self.save_project();
                     }
                     ui.separator();
-                    if theme::icon_button(
-                        ui,
-                        Icon::Undo,
-                        Vec2::splat(30.0),
-                        false,
-                        self.session.undo.can_undo(),
-                        "Undo (Ctrl+Z)",
-                    )
-                    .clicked()
-                    {
+                    if theme::icon_button(ui, Icon::Undo, Vec2::splat(30.0), false, self.session.undo.can_undo(), "Undo (Ctrl+Z)").clicked() {
                         self.handle_shortcut(ShortcutAction::Undo);
                     }
-                    if theme::icon_button(
-                        ui,
-                        Icon::Redo,
-                        Vec2::splat(30.0),
-                        false,
-                        self.session.undo.can_redo(),
-                        "Redo (Ctrl+Y)",
-                    )
-                    .clicked()
-                    {
+                    if theme::icon_button(ui, Icon::Redo, Vec2::splat(30.0), false, self.session.undo.can_redo(), "Redo (Ctrl+Y)").clicked() {
                         self.handle_shortcut(ShortcutAction::Redo);
                     }
 
                     // Centered middle-truncated media metadata pill (never pushes right cluster)
                     let (media_pill_text, media_tooltip) = if let Some(info) = &self.media {
-                        let raw_name = info
-                            .path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Media");
+                        let raw_name = info.path.file_name().and_then(|s| s.to_str()).unwrap_or("Media");
                         let short_name = theme::truncate_middle(raw_name, 38);
-                        let (w, h) =
-                            if self.playback.video_width > 0 && self.playback.video_height > 0 {
-                                (self.playback.video_width, self.playback.video_height)
-                            } else {
-                                (info.width, info.height)
-                            };
+                        let (w, h) = if self.playback.video_width > 0 && self.playback.video_height > 0 {
+                            (self.playback.video_width, self.playback.video_height)
+                        } else {
+                            (info.width, info.height)
+                        };
                         let pill = format!(
                             "{short_name}   {w}x{h}  ·  {}  ·  {:.2} fps{}",
                             info.video_codec.to_ascii_uppercase(),
@@ -1096,19 +1038,13 @@ impl eframe::App for VmaxCutApp {
                         );
                         (pill, info.path.display().to_string())
                     } else if let Some(p) = &self.current_video_path {
-                        let raw = p
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Loading...");
+                        let raw = p.file_name().and_then(|s| s.to_str()).unwrap_or("Loading...");
                         (theme::truncate_middle(raw, 42), p.display().to_string())
                     } else {
-                        (
-                            "No Media  ·  Drop a video or click Open".to_string(),
-                            String::new(),
-                        )
+                        ("No Media  ·  Drop a video or click Open".to_string(), String::new())
                     };
 
-                    let right_cluster_w = 224.0_f32;
+                    let right_cluster_w = 354.0_f32;
                     let avail = (ui.available_width() - right_cluster_w).max(60.0);
                     ui.allocate_ui_with_layout(
                         Vec2::new(avail, 30.0),
@@ -1124,11 +1060,7 @@ impl eframe::App for VmaxCutApp {
                                         egui::RichText::new(media_pill_text)
                                             .monospace()
                                             .small()
-                                            .color(if has_media {
-                                                theme::TEXT_PRIMARY
-                                            } else {
-                                                theme::TEXT_SECONDARY
-                                            }),
+                                            .color(if has_media { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY }),
                                     );
                                 })
                                 .response;
@@ -1139,60 +1071,52 @@ impl eframe::App for VmaxCutApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::icon_label_button(
-                            ui,
-                            Icon::Export,
-                            "Export",
-                            false,
-                            true,
-                            can_export,
-                        )
-                        .on_hover_text("Export Media (Ctrl+E)")
-                        .clicked()
+                        if theme::icon_label_button(ui, Icon::Export, "Export", false, true, can_export)
+                            .on_hover_text("Export Media (Ctrl+E)")
+                            .clicked()
                         {
                             self.export_modal.open = true;
                         }
-                        if theme::icon_button(
-                            ui,
-                            Icon::Settings,
-                            Vec2::splat(30.0),
-                            false,
-                            true,
-                            "Preferences",
-                        )
-                        .clicked()
-                        {
+                        if theme::icon_button(ui, Icon::Settings, Vec2::splat(30.0), false, true, "Preferences").clicked() {
                             self.prefs_modal.open_with(&self.settings);
                         }
-                        if theme::icon_button(
-                            ui,
-                            Icon::Camera,
-                            Vec2::splat(30.0),
-                            false,
-                            has_media,
-                            "Quick Snapshot (F12)",
-                        )
-                        .clicked()
-                        {
+                        if theme::icon_button(ui, Icon::Camera, Vec2::splat(30.0), false, has_media, "Quick Snapshot (F12)").clicked() {
                             self.take_quick_snapshot();
                         }
-                        let sb_tip = if self.sidebar_open {
-                            "Hide Clips & Inspector (Ctrl+B)"
-                        } else {
-                            "Show Clips & Inspector (Ctrl+B)"
-                        };
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Sidebar,
-                            Vec2::splat(30.0),
-                            self.sidebar_open,
-                            true,
-                            sb_tip,
-                        )
-                        .clicked()
-                        {
-                            self.sidebar_open = !self.sidebar_open;
-                        }
+                        // Recessed segmented Workspace Switcher (Std | Focus | Triage, shortcut: Tab)
+                        egui::Frame::new()
+                            .fill(theme::BG_CANVAS)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(2))
+                            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for mode in WorkspaceLayoutMode::ALL.into_iter().rev() {
+                                    let active = self.settings.workspace_mode == mode;
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(mode.short_label())
+                                            .small()
+                                            .color(if active { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY }),
+                                    )
+                                    .fill(if active { theme::ACCENT } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(4));
+                                    let tip = match mode {
+                                        WorkspaceLayoutMode::Standard => "Standard Edit: Viewer + Clip Bin (Tab)",
+                                        WorkspaceLayoutMode::Focus => "Cinema Focus: 100% Viewer & Timeline (Tab / Ctrl+B)",
+                                        WorkspaceLayoutMode::Triage => "Clip Triage: Wide 2-Column Clip Bin + Mini Viewer (Tab)",
+                                    };
+                                    if ui
+                                        .add_sized(Vec2::new(44.0, 24.0), btn)
+                                        .on_hover_text(tip)
+                                        .clicked()
+                                    {
+                                        self.settings.workspace_mode = mode;
+                                        let _ = save_settings(&self.settings);
+                                        self.status_toast = format!("Workspace: {}", mode.label());
+                                    }
+                                }
+                            });
                     });
                 });
             });
@@ -1819,12 +1743,13 @@ impl eframe::App for VmaxCutApp {
                                 mpv.seek_exact(t);
                             }
                         }
-                        TimelineAction::SelectSegment { uid, additive } => {
-                            if !additive {
-                                self.session.selected_uids.clear();
-                            }
+                        TimelineAction::SelectSegment {
+                            uid,
+                            additive,
+                            range,
+                        } => {
                             self.sidebar_scroll_to_uid = Some(uid.clone());
-                            self.session.selected_uids.insert(uid);
+                            self.session.select_segment(&uid, additive, range);
                         }
                         TimelineAction::TrimSegment {
                             uid,
@@ -1849,12 +1774,29 @@ impl eframe::App for VmaxCutApp {
                 }
             });
 
-        // 4. Collapsible Right Sidebar (`Clips` + `Inspector`, toggle with `Ctrl+B`)
-        if self.sidebar_open {
-            egui::SidePanel::right("vmax_sidebar")
+        // 4. Customizable Clip Bin Sidebar (`Standard` / `Triage`, hidden in `Focus`, cycle with `Tab`)
+        if self.settings.workspace_mode != WorkspaceLayoutMode::Focus {
+            let triage_mode = self.settings.workspace_mode == WorkspaceLayoutMode::Triage;
+            let screen_w = ctx.screen_rect().width().max(900.0);
+            let default_w = if triage_mode {
+                (screen_w * 0.58).clamp(500.0, 920.0)
+            } else {
+                310.0
+            };
+            let min_w = if triage_mode { 460.0 } else { 270.0 };
+            let panel_id = if triage_mode {
+                "vmax_sidebar_triage"
+            } else {
+                "vmax_sidebar"
+            };
+            let panel = match self.settings.sidebar_side {
+                SidebarSide::Right => egui::SidePanel::right(panel_id),
+                SidebarSide::Left => egui::SidePanel::left(panel_id),
+            };
+            panel
                 .resizable(true)
-                .default_width(305.0)
-                .min_width(265.0)
+                .default_width(default_w)
+                .min_width(min_w)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::BG_PANEL)
@@ -1862,33 +1804,66 @@ impl eframe::App for VmaxCutApp {
                 )
                 .show(ctx, |ui| {
                     let scroll_uid = self.sidebar_scroll_to_uid.take();
+                    let mut view_opts = SidebarViewOptions {
+                        compact_rows: &mut self.settings.compact_clip_rows,
+                        inspector_expanded: &mut self.settings.inspector_expanded,
+                        filter_query: &mut self.sidebar_filter_query,
+                        triage_mode,
+                        sidebar_side: self.settings.sidebar_side,
+                    };
                     let sb_actions = show_sidebar(
                         ui,
                         self.session.store.segments(),
                         &self.session.selected_uids,
                         &mut self.inspector,
+                        &mut view_opts,
                         fps,
                         has_media,
                         scroll_uid.as_deref(),
                     );
                     for act in sb_actions {
                         match act {
-                            SidebarAction::SelectSegment { uid, additive } => {
-                                if !additive {
-                                    self.session.selected_uids.clear();
+                            SidebarAction::SelectSegment {
+                                uid,
+                                additive,
+                                range,
+                            } => {
+                                self.session.select_segment(&uid, additive, range);
+                                if self.session.selected_uids.contains(&uid)
+                                    && let Some((_, seg)) = self.session.store.get_by_uid(&uid)
+                                {
+                                    self.timeline.ensure_range_visible(
+                                        seg.start_sec,
+                                        seg.end_sec,
+                                        self.duration(),
+                                    );
                                 }
-                                if self.session.selected_uids.contains(&uid) && additive {
-                                    self.session.selected_uids.remove(&uid);
-                                } else {
-                                    if let Some((_, seg)) = self.session.store.get_by_uid(&uid) {
-                                        self.timeline.ensure_range_visible(
-                                            seg.start_sec,
-                                            seg.end_sec,
-                                            self.duration(),
-                                        );
-                                    }
-                                    self.session.selected_uids.insert(uid);
-                                }
+                            }
+                            SidebarAction::ToggleEnabled(uid) => {
+                                let _ = self.session.toggle_segment_enabled(&uid);
+                            }
+                            SidebarAction::EnableAll => {
+                                let _ = self.session.set_all_enabled(true);
+                            }
+                            SidebarAction::DisableAll => {
+                                let _ = self.session.set_all_enabled(false);
+                            }
+                            SidebarAction::InvertEnabled => {
+                                let _ = self.session.invert_enabled();
+                            }
+                            SidebarAction::EnableOnly(uid) => {
+                                let _ = self.session.enable_only_segment(&uid);
+                            }
+                            SidebarAction::ToggleSelectedEnabled => {
+                                let _ = self.session.toggle_selected_enabled();
+                            }
+                            SidebarAction::MergeSelected => self.merge_selected(),
+                            SidebarAction::ToggleSidebarSide => {
+                                self.settings.sidebar_side = self.settings.sidebar_side.toggle();
+                                let _ = save_settings(&self.settings);
+                            }
+                            SidebarAction::LayoutOptionChanged => {
+                                let _ = save_settings(&self.settings);
                             }
                             SidebarAction::JumpTo(t) => {
                                 if let Some(mpv) = self.mpv.as_mut() {
@@ -1997,17 +1972,34 @@ impl eframe::App for VmaxCutApp {
 
         // 6. Centered Modals
         if let Some(media) = self.media.as_deref() {
-            let ranges = self.session.store.export_ranges(media.duration);
+            let checked_count = self.session.store.enabled_count();
+            let total_clips = self.session.store.len();
+            let ranges = self
+                .session
+                .store
+                .export_ranges_with_scope(media.duration, self.export_modal.export_checked_only);
             let range_count = ranges.len();
             let total_duration_sec: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.0)).sum();
+            let estimated_bytes = std::fs::metadata(&media.path).ok().and_then(|m| {
+                let src_bytes = m.len();
+                if src_bytes > 0 && media.duration > 0.01 {
+                    let ratio = (total_duration_sec / media.duration).clamp(0.0, 1.0);
+                    Some((src_bytes as f64 * ratio).round() as u64)
+                } else {
+                    None
+                }
+            });
             if matches!(
                 show_export_dialog(
                     ctx,
                     &mut self.export_modal,
                     media,
                     self.session.store.cut_mode,
+                    checked_count,
+                    total_clips,
                     range_count,
                     total_duration_sec,
+                    estimated_bytes,
                 ),
                 ExportDialogOutcome::StartExport
             ) {

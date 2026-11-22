@@ -125,3 +125,22 @@
 
 ## UI Design, Accessibility & Copy Polish (Completed)
 - [x] Applied all 11 P0–P2 audit fixes (AccessKit labels, WCAG 2.1 AA `CUT_DANGER_FILL` & `BORDER_STRONG`, empty-state welcome copy, truncated path tooltips, Preferences Export alignment, consistent US English & `clip` terminology, subtitle helper text, `HH:MM:SS.mmm` Mark-In pill, Export footer summary, and humanized engine/About copy).
+
+## Cut Seam Still-Frame & Performance Fixes (Completed)
+- [x] Fixed frozen/still frames between cuts & merged clips across Smart Cut (encoder flush + IDR on cut jumps, same-GOP backward seek & clean re-decode, clip-boundary subtitle clamping, overhanging audio frame drop), Stream Copy (trailing B-frame drain + actual video end offset), and Re-Encode/FFV1 (per-clip decoder flush + audio FIFO/PTS resync).
+- [x] Fixed performance bottlenecks: `AVDISCARD_ALL` on unused streams in `probe`, `waveform`, `scan_container`, `VideoCutter`, `AudioSubStreamer`, and `cropdetect`; `preset=fast` on Smart Cut x264/x265 edges; 5s direct seek threshold in `fetch_packets`/`AudioSubStreamer`; cached RAII `SwsScaler`.
+
+## Phase 1: Export Checkboxes & True Range Multi-Select (Completed)
+- [x] Added `Segment::enabled` (default `true`, backward-compatible JSON) and `UndoCommand::SetEnabled`.
+- [x] Filtered `SegmentStore::export_ranges` by `enabled` in both Keep Mode and Cut Mode.
+- [x] Added true `Shift+Click` contiguous range selection (`selection_anchor_uid`), `Ctrl+A` Select All, `X` toggle export selection, per-clip export checkboxes, **All / None / Invert** header controls, **Export Only This Clip** context menu, and muted timeline rendering for unchecked clips.
+
+## Phases 2–3: Customizable Workspace Layouts, Compact Rows & Batch Bar (Completed)
+- [x] Added persisted `WorkspaceLayoutMode` (`Standard` / `Focus` / `Triage`), `SidebarSide` (`Left` / `Right`), `compact_clip_rows`, and `inspector_expanded` to `AppSettings`.
+- [x] Added single-press `Tab` layout cycling and a top-bar 3-mode switcher (`Std` | `Focus` | `Triage`).
+- [x] Added 1-Line / 2-Line density toggle, inline clip name filter, 2-column Clip Triage grid, collapsible Inspector accordion, and contextual Batch Actions bar when 2+ clips are selected.
+
+## Phase 4: Export Scope Pill, Estimated Size & Shot Captures (Completed)
+- [x] Added `SegmentStore::export_ranges_with_scope` and Export Media header scope toggle (`Checked (N)` vs `All (M)`).
+- [x] Added estimated output size pill (`~MB`/`~GB`) and zero-clip Start Export guard in `src/ui/dialogs.rs`.
+- [x] Updated About shortcuts grid and added `10_workspace_triage_mode.jpg` & `11_batch_selection_bar.jpg` to `vmax-cut-shots`.

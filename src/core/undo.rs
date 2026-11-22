@@ -34,6 +34,12 @@ pub enum UndoCommand {
         new_segments: Vec<Segment>,
         old_segments: Vec<Segment>,
     },
+    /// Toggles `Segment::enabled` for one or more clips atomically in a single undo/redo step.
+    SetEnabled {
+        label: String,
+        states: Vec<(String, bool)>,
+        previous: Vec<(String, bool)>,
+    },
     /// Executes/reverses multiple commands atomically in a single undo/redo step (fixes N-entry multi-color undo).
     Batch {
         label: String,
@@ -50,6 +56,7 @@ impl UndoCommand {
             Self::Split { .. } => "Split Segment",
             Self::Merge { .. } => "Merge Segments",
             Self::Replace { label, .. } => label,
+            Self::SetEnabled { label, .. } => label,
             Self::Batch { label, .. } => label,
         }
     }
@@ -101,6 +108,11 @@ impl UndoCommand {
             } => {
                 *old_segments = store.replace_all(new_segments.clone());
             }
+            Self::SetEnabled {
+                states, previous, ..
+            } => {
+                *previous = store.apply_enabled_states(states);
+            }
             Self::Batch { commands, .. } => {
                 for cmd in commands.iter_mut() {
                     cmd.redo(store)?;
@@ -142,6 +154,9 @@ impl UndoCommand {
             }
             Self::Replace { old_segments, .. } => {
                 store.replace_all(old_segments.clone());
+            }
+            Self::SetEnabled { previous, .. } => {
+                store.apply_enabled_states(previous);
             }
             Self::Batch { commands, .. } => {
                 for cmd in commands.iter_mut().rev() {
@@ -259,5 +274,35 @@ mod tests {
         assert_eq!(store.segments()[0].color, "#2F5BFF");
         assert_eq!(store.segments()[1].color, "#00B4D8");
         assert!(!stack.can_undo());
+    }
+
+    #[test]
+    fn test_set_enabled_undo_redo_atomic() {
+        let mut store = SegmentStore::new();
+        let mut stack = UndoStack::new();
+        let s1 = Segment::new(0.0, 4.0, "#2F5BFF", "One");
+        let s2 = Segment::new(5.0, 9.0, "#2F5BFF", "Two");
+        let uid1 = s1.uid.clone();
+        let uid2 = s2.uid.clone();
+        store.add(s1, None).unwrap();
+        store.add(s2, None).unwrap();
+
+        stack
+            .push(
+                UndoCommand::SetEnabled {
+                    label: "Exclude 2 Clips".to_string(),
+                    states: vec![(uid1.clone(), false), (uid2.clone(), false)],
+                    previous: Vec::new(),
+                },
+                &mut store,
+            )
+            .unwrap();
+        assert_eq!(store.enabled_count(), 0);
+
+        stack.undo(&mut store).unwrap();
+        assert_eq!(store.enabled_count(), 2);
+
+        stack.redo(&mut store).unwrap();
+        assert_eq!(store.enabled_count(), 0);
     }
 }

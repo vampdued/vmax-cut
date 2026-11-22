@@ -19,6 +19,7 @@ pub enum TimelineAction {
     SelectSegment {
         uid: String,
         additive: bool,
+        range: bool,
     },
     TrimSegment {
         uid: String,
@@ -597,20 +598,28 @@ impl TimelineState {
                 Pos2::new(x0.max(track_left), overlay_top),
                 Pos2::new(x1.min(outer_rect.right()), overlay_bottom),
             );
-            let base = if cut_mode == CutMode::Cut {
+            let base = if !seg.enabled {
+                theme::BORDER_STRONG
+            } else if cut_mode == CutMode::Cut {
                 theme::CUT_DANGER
             } else {
                 theme::parse_hex_color(&seg.color)
             };
             let selected = selected_uids.contains(&seg.uid);
-            let fill_alpha = if selected { 95 } else { 55 };
+            let fill_alpha = if !seg.enabled {
+                if selected { 40 } else { 18 }
+            } else if selected {
+                95
+            } else {
+                55
+            };
             painter.rect_filled(
                 rect,
                 CornerRadius::same(3),
                 Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), fill_alpha),
             );
 
-            if cut_mode == CutMode::Cut {
+            if seg.enabled && cut_mode == CutMode::Cut {
                 paint_diagonal_hatching(
                     &painter,
                     rect,
@@ -762,9 +771,8 @@ impl TimelineState {
                     {
                         // Single click inside a clip selects it
                         let click_t = x_to_time(pos.x);
-                        let additive = ui.input(|i| {
-                            i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift
-                        });
+                        let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
+                        let range = ui.input(|i| i.modifiers.shift);
                         if pos.y >= strip_rect.top()
                             && let Some(hit_seg) = segments
                                 .iter()
@@ -773,6 +781,7 @@ impl TimelineState {
                             actions.push(TimelineAction::SelectSegment {
                                 uid: hit_seg.uid.clone(),
                                 additive,
+                                range,
                             });
                         }
                     }

@@ -162,18 +162,20 @@ impl SegmentStore {
         {
             return Err("Playhead must be strictly inside the segment to split.".to_string());
         }
-        let left = Segment::new(
+        let mut left = Segment::new(
             seg.start_sec,
             split_sec,
             seg.color.clone(),
             format!("{} (1)", seg.name),
         );
-        let right = Segment::new(
+        let mut right = Segment::new(
             split_sec,
             seg.end_sec,
             self.next_color(),
             format!("{} (2)", seg.name),
         );
+        left.enabled = seg.enabled;
+        right.enabled = seg.enabled;
         Ok((left, right))
     }
 
@@ -202,12 +204,14 @@ impl SegmentStore {
         }
 
         let start = selected[0].start_sec;
-        Ok(Segment::new(
+        let mut merged = Segment::new(
             start,
             running_end,
             selected[0].color.clone(),
             format!("Merged ({start:.2}s\u{2013}{running_end:.2}s)"),
-        ))
+        );
+        merged.enabled = selected.iter().any(|s| s.enabled);
+        Ok(merged)
     }
 
     pub fn sorted_boundaries(&self) -> Vec<f64> {
@@ -221,9 +225,48 @@ impl SegmentStore {
         pts
     }
 
-    /// Return effective `(start_sec, end_sec)` export ranges honoring Keep vs. Cut mode.
+    pub fn enabled_count(&self) -> usize {
+        self.segments.iter().filter(|s| s.enabled).count()
+    }
+
+    pub fn enabled_duration(&self) -> f64 {
+        self.segments
+            .iter()
+            .filter(|s| s.enabled)
+            .map(Segment::duration)
+            .sum()
+    }
+
+    /// Apply `(uid, enabled)` states and return the previous `(uid, old_enabled)` states for undo.
+    pub fn apply_enabled_states(&mut self, states: &[(String, bool)]) -> Vec<(String, bool)> {
+        let mut prev = Vec::with_capacity(states.len());
+        for (uid, target) in states {
+            if let Some(seg) = self.segments.iter_mut().find(|s| s.uid == *uid) {
+                prev.push((uid.clone(), seg.enabled));
+                seg.enabled = *target;
+            }
+        }
+        prev
+    }
+
+    /// Return effective `(start_sec, end_sec)` export ranges honoring Keep vs. Cut mode
+    /// and per-segment export checkboxes (`Segment::enabled`).
     pub fn export_ranges(&self, media_duration: f64) -> Vec<(f64, f64)> {
-        let mut ordered: Vec<&Segment> = self.segments.iter().collect();
+        self.export_ranges_with_scope(media_duration, true)
+    }
+
+    /// Return effective `(start_sec, end_sec)` export ranges; when `checked_only` is `false`,
+    /// ignores `Segment::enabled` checkboxes and targets all clips.
+    pub fn export_ranges_with_scope(
+        &self,
+        media_duration: f64,
+        checked_only: bool,
+    ) -> Vec<(f64, f64)> {
+        let mut ordered: Vec<&Segment> = self
+            .segments
+            .iter()
+            .filter(|s| !checked_only || s.enabled)
+            .collect();
         ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
         if self.cut_mode == CutMode::Keep {
@@ -461,9 +504,65 @@ mod tests {
             end_frame: Some(120),
             color: Some("#ff5757".to_string()),
             name: Some("Old".to_string()),
+            enabled: true,
         };
         let legacy = Segment::from_record(&legacy_rec, 30.0).unwrap();
         assert!((legacy.start_sec - 2.0).abs() < 1e-6);
         assert!((legacy.end_sec - 4.0).abs() < 1e-6);
+        assert!(legacy.enabled);
+    }
+
+    #[test]
+    fn test_disabled_segments_excluded_from_export_keep_and_cut_modes() {
+        let mut store = SegmentStore::new();
+        let s1 = Segment::new(5.0, 15.0, "#2F5BFF", "Keep A");
+        let mut s2 = Segment::new(20.0, 30.0, "#2F5BFF", "Skip B");
+        s2.enabled = false;
+        let s3 = Segment::new(40.0, 50.0, "#2F5BFF", "Keep C");
+        store.add(s1, None).unwrap();
+        store.add(s2, None).unwrap();
+        store.add(s3, None).unwrap();
+
+        assert_eq!(store.enabled_count(), 2);
+        assert!((store.enabled_duration() - 20.0).abs() < 1e-6);
+        assert_eq!(store.export_ranges(60.0), vec![(5.0, 15.0), (40.0, 50.0)]);
+
+        // In Cut Mode, only enabled clips are removed; disabled clip [20..30] remains kept
+        store.cut_mode = CutMode::Cut;
+        assert_eq!(
+            store.export_ranges(60.0),
+            vec![(0.0, 5.0), (15.0, 40.0), (50.0, 60.0)]
+        );
+    }
+
+    #[test]
+    fn test_legacy_json_without_enabled_field_defaults_to_true() {
+        let raw = r#"{
+            "schema_version": 2,
+            "app": "VMAX Cut",
+            "video_path": "demo.mp4",
+            "cut_mode": "keep",
+            "segments": [{"start_sec": 1.0, "end_sec": 3.5, "name": "Legacy"}]
+        }"#;
+        let parsed: ProjectFile = serde_json::from_str(raw).unwrap();
+        let seg = Segment::from_record(&parsed.segments[0], 24.0).unwrap();
+        assert!(seg.enabled);
+    }
+
+    #[test]
+    fn test_export_ranges_with_scope_all_vs_checked() {
+        let mut store = SegmentStore::new();
+        store
+            .add(Segment::new(0.0, 5.0, "#2F5BFF", "A"), None)
+            .unwrap();
+        let mut b = Segment::new(10.0, 15.0, "#2F5BFF", "B");
+        b.enabled = false;
+        store.add(b, None).unwrap();
+
+        assert_eq!(store.export_ranges_with_scope(30.0, true), vec![(0.0, 5.0)]);
+        assert_eq!(
+            store.export_ranges_with_scope(30.0, false),
+            vec![(0.0, 5.0), (10.0, 15.0)]
+        );
     }
 }

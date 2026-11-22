@@ -26,6 +26,7 @@ pub struct EditingSession {
     pub store: SegmentStore,
     pub undo: UndoStack,
     pub selected_uids: HashSet<String>,
+    pub selection_anchor_uid: Option<String>,
     pub pending_in: Option<f64>,
     pub playback_queue: VecDeque<(f64, f64)>,
     pub current_project_path: Option<PathBuf>,
@@ -46,6 +47,7 @@ impl EditingSession {
             self.store.clear();
             self.undo.clear();
             self.selected_uids.clear();
+            self.selection_anchor_uid = None;
         }
     }
 
@@ -72,6 +74,7 @@ impl EditingSession {
         self.undo.clear();
         self.undo.mark_clean();
         self.selected_uids.clear();
+        self.selection_anchor_uid = None;
         Ok(PathBuf::from(video_path))
     }
 
@@ -137,6 +140,7 @@ impl EditingSession {
         )?;
         self.selected_uids.clear();
         self.selected_uids.insert(uid.clone());
+        self.selection_anchor_uid = Some(uid.clone());
         Ok(uid)
     }
 
@@ -173,6 +177,7 @@ impl EditingSession {
         )?;
         self.selected_uids.clear();
         self.selected_uids.insert(merged_uid.clone());
+        self.selection_anchor_uid = Some(merged_uid.clone());
         Ok(merged_uid)
     }
 
@@ -191,7 +196,189 @@ impl EditingSession {
             &mut self.store,
         )?;
         self.selected_uids.clear();
+        self.selection_anchor_uid = None;
         Ok(count)
+    }
+
+    /// Select a clip with plain click, `Ctrl+Click` additive toggle, or `Shift+Click` contiguous range select.
+    pub fn select_segment(&mut self, uid: &str, additive: bool, range: bool) {
+        if range {
+            let segs = self.store.segments();
+            if let Some(target_idx) = segs.iter().position(|s| s.uid == uid) {
+                let anchor_idx = self
+                    .selection_anchor_uid
+                    .as_deref()
+                    .and_then(|a| segs.iter().position(|s| s.uid == a))
+                    .unwrap_or(target_idx);
+                let (lo, hi) = if anchor_idx <= target_idx {
+                    (anchor_idx, target_idx)
+                } else {
+                    (target_idx, anchor_idx)
+                };
+                if !additive {
+                    self.selected_uids.clear();
+                }
+                for seg in &segs[lo..=hi] {
+                    self.selected_uids.insert(seg.uid.clone());
+                }
+                if self.selection_anchor_uid.is_none() {
+                    self.selection_anchor_uid = Some(uid.to_string());
+                }
+                return;
+            }
+        }
+
+        if additive {
+            if self.selected_uids.contains(uid) {
+                self.selected_uids.remove(uid);
+            } else {
+                self.selected_uids.insert(uid.to_string());
+            }
+            self.selection_anchor_uid = Some(uid.to_string());
+        } else {
+            self.selected_uids.clear();
+            self.selected_uids.insert(uid.to_string());
+            self.selection_anchor_uid = Some(uid.to_string());
+        }
+    }
+
+    /// Select every clip in the current project (`Ctrl+A`).
+    pub fn select_all(&mut self) {
+        self.selected_uids = self
+            .store
+            .segments()
+            .iter()
+            .map(|s| s.uid.clone())
+            .collect();
+        if self.selection_anchor_uid.is_none() {
+            self.selection_anchor_uid = self.store.segments().first().map(|s| s.uid.clone());
+        }
+    }
+
+    /// Toggle export inclusion (`Segment::enabled`) for a single clip via an undoable command.
+    pub fn toggle_segment_enabled(&mut self, uid: &str) -> Result<(), String> {
+        let Some((_, seg)) = self.store.get_by_uid(uid) else {
+            return Ok(());
+        };
+        let next = !seg.enabled;
+        let label = if next {
+            "Include Clip in Export".to_string()
+        } else {
+            "Exclude Clip from Export".to_string()
+        };
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label,
+                states: vec![(uid.to_string(), next)],
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )
+    }
+
+    /// Toggle export inclusion for all currently selected clips (`X` shortcut):
+    /// if all selected clips are enabled, disables them; otherwise enables them all.
+    pub fn toggle_selected_enabled(&mut self) -> Result<usize, String> {
+        let selected: Vec<(String, bool)> = self
+            .store
+            .segments()
+            .iter()
+            .filter(|s| self.selected_uids.contains(&s.uid))
+            .map(|s| (s.uid.clone(), s.enabled))
+            .collect();
+        if selected.is_empty() {
+            return Ok(0);
+        }
+        let target = !selected.iter().all(|(_, en)| *en);
+        let states: Vec<(String, bool)> = selected.into_iter().map(|(u, _)| (u, target)).collect();
+        let count = states.len();
+        let verb = if target { "Include" } else { "Exclude" };
+        let noun = if count == 1 { "Clip" } else { "Clips" };
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label: format!("{verb} {count} {noun}"),
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        Ok(count)
+    }
+
+    /// Enable or disable every clip for export in a single undoable step.
+    pub fn set_all_enabled(&mut self, enabled: bool) -> Result<usize, String> {
+        let states: Vec<(String, bool)> = self
+            .store
+            .segments()
+            .iter()
+            .filter(|s| s.enabled != enabled)
+            .map(|s| (s.uid.clone(), enabled))
+            .collect();
+        if states.is_empty() {
+            return Ok(0);
+        }
+        let count = states.len();
+        let label = if enabled {
+            "Include All Clips".to_string()
+        } else {
+            "Exclude All Clips".to_string()
+        };
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label,
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        Ok(count)
+    }
+
+    /// Invert export checkboxes across all clips in a single undoable step.
+    pub fn invert_enabled(&mut self) -> Result<usize, String> {
+        let states: Vec<(String, bool)> = self
+            .store
+            .segments()
+            .iter()
+            .map(|s| (s.uid.clone(), !s.enabled))
+            .collect();
+        if states.is_empty() {
+            return Ok(0);
+        }
+        let count = states.len();
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label: "Invert Export Selection".to_string(),
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        Ok(count)
+    }
+
+    /// Check only `uid` for export and uncheck all other clips in a single undoable step.
+    pub fn enable_only_segment(&mut self, uid: &str) -> Result<(), String> {
+        let states: Vec<(String, bool)> = self
+            .store
+            .segments()
+            .iter()
+            .filter_map(|s| {
+                let target = s.uid == uid;
+                (s.enabled != target).then(|| (s.uid.clone(), target))
+            })
+            .collect();
+        if states.is_empty() {
+            return Ok(());
+        }
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label: "Export Only This Clip".to_string(),
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )
     }
 
     /// Recolor all selected clips in a single atomic undo batch.
@@ -368,5 +555,72 @@ mod tests {
             QueueStep::SeekAndPlay(10.0)
         );
         assert_eq!(session.tick_playback_queue(13.99, false), QueueStep::Pause);
+    }
+
+    #[test]
+    fn test_shift_click_range_selection_and_select_all() {
+        let mut session = EditingSession::new();
+        let mut uids = Vec::new();
+        for i in 0..4 {
+            session.mark_in((i * 5) as f64, 60.0, false, &[]);
+            uids.push(session.mark_out((i * 5 + 3) as f64, 60.0).unwrap());
+        }
+
+        // Plain click clip 0 -> anchor = 0
+        session.select_segment(&uids[0], false, false);
+        assert_eq!(session.selected_uids.len(), 1);
+
+        // Shift+Click clip 2 -> contiguous range [0, 1, 2]
+        session.select_segment(&uids[2], false, true);
+        assert_eq!(session.selected_uids.len(), 3);
+        assert!(session.selected_uids.contains(&uids[0]));
+        assert!(session.selected_uids.contains(&uids[1]));
+        assert!(session.selected_uids.contains(&uids[2]));
+        assert!(!session.selected_uids.contains(&uids[3]));
+
+        // Ctrl+A selects all 4
+        session.select_all();
+        assert_eq!(session.selected_uids.len(), 4);
+    }
+
+    #[test]
+    fn test_export_checkbox_toggle_invert_all_none_and_undo() {
+        let mut session = EditingSession::new();
+        session.mark_in(0.0, 60.0, false, &[]);
+        let u1 = session.mark_out(5.0, 60.0).unwrap();
+        session.mark_in(10.0, 60.0, false, &[]);
+        let u2 = session.mark_out(15.0, 60.0).unwrap();
+        session.mark_in(20.0, 60.0, false, &[]);
+        let u3 = session.mark_out(25.0, 60.0).unwrap();
+
+        assert_eq!(session.store.enabled_count(), 3);
+
+        // Uncheck u2 -> only u1 and u3 exported
+        session.toggle_segment_enabled(&u2).unwrap();
+        assert_eq!(session.store.enabled_count(), 2);
+        assert_eq!(
+            session.store.export_ranges(60.0),
+            vec![(0.0, 5.0), (20.0, 25.0)]
+        );
+
+        // Invert -> only u2 exported
+        session.invert_enabled().unwrap();
+        assert_eq!(session.store.enabled_count(), 1);
+        assert_eq!(session.store.export_ranges(60.0), vec![(10.0, 15.0)]);
+
+        // Export only u3
+        session.enable_only_segment(&u3).unwrap();
+        assert_eq!(session.store.export_ranges(60.0), vec![(20.0, 25.0)]);
+
+        // Set all enabled -> back to 3
+        session.set_all_enabled(true).unwrap();
+        assert_eq!(session.store.enabled_count(), 3);
+
+        // Batch toggle selected [u1, u2] -> both disabled, undo restores both
+        session.selected_uids = [u1, u2].into_iter().collect();
+        assert_eq!(session.toggle_selected_enabled().unwrap(), 2);
+        assert_eq!(session.store.enabled_count(), 1);
+        session.undo().unwrap();
+        assert_eq!(session.store.enabled_count(), 3);
     }
 }

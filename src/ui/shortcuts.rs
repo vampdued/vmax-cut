@@ -30,6 +30,9 @@ pub enum ShortcutAction {
     QuickSnapshot,
     ToggleSidebar,
     ToggleSnap,
+    SelectAll,
+    ToggleSelectedExport,
+    CycleWorkspaceLayout,
 }
 
 /// Poll keyboard input and return a single editing action if no text input holds keyboard focus.
@@ -61,6 +64,9 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         }
         if ctrl && i.key_pressed(Key::E) {
             return Some(ShortcutAction::OpenExport);
+        }
+        if ctrl && i.key_pressed(Key::A) {
+            return Some(ShortcutAction::SelectAll);
         }
         if ctrl && i.key_pressed(Key::B) {
             return Some(ShortcutAction::ToggleSidebar);
@@ -132,6 +138,12 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         }
         if i.key_pressed(Key::K) {
             return Some(ShortcutAction::ToggleSnap);
+        }
+        if i.key_pressed(Key::X) {
+            return Some(ShortcutAction::ToggleSelectedExport);
+        }
+        if i.key_pressed(Key::Tab) {
+            return Some(ShortcutAction::CycleWorkspaceLayout);
         }
         if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
             return Some(ShortcutAction::DeleteSelected);
