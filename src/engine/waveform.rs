@@ -35,7 +35,8 @@ pub fn spawn_waveform_worker(
             return;
         }
 
-        let cache_file = waveform_cache_dir().join(format!("{}.peaks", media_cache_key(&video_path)));
+        let cache_file =
+            waveform_cache_dir().join(format!("{}.peaks", media_cache_key(&video_path)));
         if let Some(cached) = load_cached_peaks(&cache_file) {
             if !cancel.load(Ordering::Acquire) {
                 let _ = tx.send(WorkerMessage::WaveformProgress {
@@ -126,44 +127,42 @@ fn stream_waveform_peaks(
     let mut pkt = AvPkt::new()?;
     let mut frm = AvFrm::new()?;
 
-    let fold_frame = |frm: &AvFrm,
-                          peaks: &mut [f32],
-                          sample_index: &mut u64,
-                          scratch: &mut Vec<i16>| {
-        let in_samples = unsafe { (*frm.ptr).nb_samples };
-        if in_samples <= 0 {
-            return;
-        }
-        let max_out = unsafe { ffi::swr_get_out_samples(swr, in_samples) }.max(0) as usize;
-        if max_out == 0 {
-            return;
-        }
-        if scratch.len() < max_out {
-            scratch.resize(max_out, 0);
-        }
-        let mut out_ptr = scratch.as_mut_ptr() as *mut u8;
-        let converted = unsafe {
-            ffi::swr_convert(
-                swr,
-                &mut out_ptr,
-                max_out as i32,
-                (*frm.ptr).extended_data as *mut *const u8,
-                in_samples,
-            )
-        };
-        if converted <= 0 {
-            return;
-        }
-        for &s in &scratch[..converted as usize] {
-            let amp = (f32::from(s.saturating_abs())) / 32768.0;
-            let bucket = ((*sample_index as f64 / samples_per_bucket) as usize)
-                .min(WAVEFORM_BUCKETS - 1);
-            if amp > peaks[bucket] {
-                peaks[bucket] = amp;
+    let fold_frame =
+        |frm: &AvFrm, peaks: &mut [f32], sample_index: &mut u64, scratch: &mut Vec<i16>| {
+            let in_samples = unsafe { (*frm.ptr).nb_samples };
+            if in_samples <= 0 {
+                return;
             }
-            *sample_index += 1;
-        }
-    };
+            let max_out = unsafe { ffi::swr_get_out_samples(swr, in_samples) }.max(0) as usize;
+            if max_out == 0 {
+                return;
+            }
+            if scratch.len() < max_out {
+                scratch.resize(max_out, 0);
+            }
+            let mut out_ptr = scratch.as_mut_ptr() as *mut u8;
+            let converted = unsafe {
+                ffi::swr_convert(
+                    swr,
+                    &mut out_ptr,
+                    max_out as i32,
+                    (*frm.ptr).extended_data as *mut *const u8,
+                    in_samples,
+                )
+            };
+            if converted <= 0 {
+                return;
+            }
+            for &s in &scratch[..converted as usize] {
+                let amp = (f32::from(s.saturating_abs())) / 32768.0;
+                let bucket = ((*sample_index as f64 / samples_per_bucket) as usize)
+                    .min(WAVEFORM_BUCKETS - 1);
+                if amp > peaks[bucket] {
+                    peaks[bucket] = amp;
+                }
+                *sample_index += 1;
+            }
+        };
 
     let mut res = Ok(());
     while input.read_packet(&mut pkt)? {

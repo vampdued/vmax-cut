@@ -125,12 +125,14 @@ impl MpvGlRenderer {
 
         // Acknowledge update callback and unblock vo_libmpv by polling update flags.
         let update_flags = self.render_ctx.update().unwrap_or(0);
-        let has_new_frame =
-            (update_flags & (libmpv2_sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u32)) != 0;
+        let has_new_frame = (update_flags
+            & (libmpv2_sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u32))
+            != 0;
 
         unsafe {
             let prev_draw_fbo_id = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
-            let prev_draw_fbo = NonZeroU32::new(prev_draw_fbo_id as u32).map(glow::NativeFramebuffer);
+            let prev_draw_fbo =
+                NonZeroU32::new(prev_draw_fbo_id as u32).map(glow::NativeFramebuffer);
 
             if self.clear_pending.swap(false, Ordering::AcqRel) {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
@@ -141,10 +143,13 @@ impl MpvGlRenderer {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, prev_draw_fbo);
             }
 
-            let do_render = self.needs_redraw.swap(false, Ordering::AcqRel) || has_new_frame || force_render;
+            let do_render =
+                self.needs_redraw.swap(false, Ordering::AcqRel) || has_new_frame || force_render;
             if do_render {
                 let fbo_id = self.fbo.0.get() as i32;
-                let _ = self.render_ctx.render::<()>(fbo_id, self.width, self.height, true);
+                let _ = self
+                    .render_ctx
+                    .render::<()>(fbo_id, self.width, self.height, true);
             }
 
             gl.disable(glow::SCISSOR_TEST);
@@ -234,10 +239,26 @@ unsafe fn create_fbo_and_texture(
             .create_texture()
             .map_err(|e| format!("gl.create_texture failed: {e}"))?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,

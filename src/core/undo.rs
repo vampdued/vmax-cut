@@ -119,9 +119,7 @@ impl UndoCommand {
                 store.restore_removed(removed.clone());
             }
             Self::Update {
-                uid,
-                old_segment,
-                ..
+                uid, old_segment, ..
             } => {
                 if let Some(old) = old_segment {
                     store.update(uid, old.clone())?;
@@ -137,9 +135,7 @@ impl UndoCommand {
                 store.restore_removed(removed.clone());
             }
             Self::Merge {
-                merged,
-                removed,
-                ..
+                merged, removed, ..
             } => {
                 store.remove_by_uids(&[merged.uid.clone()]);
                 store.restore_removed(removed.clone());

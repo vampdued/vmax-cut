@@ -111,15 +111,60 @@ impl MpvEngine {
             let _ = libmpv2_sys::mpv_request_log_messages(ctx, c"warn".as_ptr());
 
             // Event-driven property observers — eliminates all synchronous mpv_get_property FFI locks.
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_TIME_POS, c"time-pos".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_PAUSE, c"pause".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DURATION, c"duration".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DWIDTH, c"dwidth".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_INT64);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_DHEIGHT, c"dheight".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_INT64);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_FPS, c"container-fps".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_EOF, c"eof-reached".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_VOLUME, c"volume".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE);
-            let _ = libmpv2_sys::mpv_observe_property(ctx, PROP_MUTE, c"mute".as_ptr(), libmpv2_sys::mpv_format_MPV_FORMAT_FLAG);
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_TIME_POS,
+                c"time-pos".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_PAUSE,
+                c"pause".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_FLAG,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_DURATION,
+                c"duration".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_DWIDTH,
+                c"dwidth".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_INT64,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_DHEIGHT,
+                c"dheight".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_INT64,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_FPS,
+                c"container-fps".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_EOF,
+                c"eof-reached".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_FLAG,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_VOLUME,
+                c"volume".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+            );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_MUTE,
+                c"mute".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_FLAG,
+            );
         }
 
         Ok(Self {
@@ -323,9 +368,13 @@ impl MpvEngine {
                     libmpv2_sys::mpv_event_id_MPV_EVENT_END_FILE => {
                         let ef = (*ev).data as *const libmpv2_sys::mpv_event_end_file;
                         if !ef.is_null()
-                            && (*ef).reason == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
+                            && (*ef).reason
+                                == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
                         {
-                            let err = format!("mpv failed to load/play file: {}", mpv_error_str((*ef).error));
+                            let err = format!(
+                                "mpv failed to load/play file: {}",
+                                mpv_error_str((*ef).error)
+                            );
                             eprintln!("[VMAX Cut] {err}");
                             self.last_error = Some(err);
                         }
@@ -337,7 +386,8 @@ impl MpvEngine {
                             self.dispatch_next_pending();
                         }
                         if (*ev).error < 0 {
-                            let err = format!("mpv async command error: {}", mpv_error_str((*ev).error));
+                            let err =
+                                format!("mpv async command error: {}", mpv_error_str((*ev).error));
                             eprintln!("[VMAX Cut] {err}");
                             self.last_error = Some(err);
                         }
@@ -434,7 +484,11 @@ impl MpvEngine {
             if steps == 1 {
                 self.dispatch_back_step();
             } else {
-                let fps = if self.cached_fps > 1.0 { self.cached_fps } else { 24.0 };
+                let fps = if self.cached_fps > 1.0 {
+                    self.cached_fps
+                } else {
+                    24.0
+                };
                 let target = (self.cached_time_pos - (f64::from(steps) / fps)).max(0.0);
                 self.dispatch_exact_seek(target);
             }

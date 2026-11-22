@@ -46,13 +46,19 @@ pub fn sanitize_filename(name: &str) -> String {
 }
 
 /// Render `{filename}` and `{num}` / `{num:02d}` / `{num:03d}` placeholders in output templates.
-pub fn format_output_filename(template: &str, filename: &str, num: usize) -> Result<String, String> {
+pub fn format_output_filename(
+    template: &str,
+    filename: &str,
+    num: usize,
+) -> Result<String, String> {
     let mut rendered = template.replace("{filename}", filename);
     rendered = rendered.replace("{num:03d}", &format!("{num:03}"));
     rendered = rendered.replace("{num:02d}", &format!("{num:02}"));
     rendered = rendered.replace("{num}", &num.to_string());
     if rendered.contains('{') || rendered.contains('}') {
-        return Err(format!("Unsupported placeholder in output template: '{template}'"));
+        return Err(format!(
+            "Unsupported placeholder in output template: '{template}'"
+        ));
     }
     Ok(sanitize_filename(&rendered))
 }
@@ -134,8 +140,18 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
     let out_dir = cfg
         .output_dir
         .clone()
-        .or_else(|| cfg.output_file.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
-        .unwrap_or_else(|| cfg.media.path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        .or_else(|| {
+            cfg.output_file
+                .as_ref()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_else(|| {
+            cfg.media
+                .path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf()
+        });
 
     let resolved_segments: Vec<(f64, f64)> = cfg
         .segments
@@ -195,10 +211,46 @@ mod tests {
             video_codec: "hevc".into(),
             video_profile: "Main 10".into(),
             tracks: vec![
-                TrackInfo { stream_index: 0, track_id: 1, codec_type: "video".into(), codec_name: "hevc".into(), language: "und".into(), title: "".into(), profile: "".into(), default: true },
-                TrackInfo { stream_index: 1, track_id: 1, codec_type: "audio".into(), codec_name: "aac".into(), language: "jpn".into(), title: "".into(), profile: "".into(), default: false },
-                TrackInfo { stream_index: 2, track_id: 2, codec_type: "audio".into(), codec_name: "aac".into(), language: "eng".into(), title: "".into(), profile: "".into(), default: false },
-                TrackInfo { stream_index: 3, track_id: 1, codec_type: "subtitle".into(), codec_name: "ass".into(), language: "eng".into(), title: "".into(), profile: "".into(), default: false },
+                TrackInfo {
+                    stream_index: 0,
+                    track_id: 1,
+                    codec_type: "video".into(),
+                    codec_name: "hevc".into(),
+                    language: "und".into(),
+                    title: "".into(),
+                    profile: "".into(),
+                    default: true,
+                },
+                TrackInfo {
+                    stream_index: 1,
+                    track_id: 1,
+                    codec_type: "audio".into(),
+                    codec_name: "aac".into(),
+                    language: "jpn".into(),
+                    title: "".into(),
+                    profile: "".into(),
+                    default: false,
+                },
+                TrackInfo {
+                    stream_index: 2,
+                    track_id: 2,
+                    codec_type: "audio".into(),
+                    codec_name: "aac".into(),
+                    language: "eng".into(),
+                    title: "".into(),
+                    profile: "".into(),
+                    default: false,
+                },
+                TrackInfo {
+                    stream_index: 3,
+                    track_id: 1,
+                    codec_type: "subtitle".into(),
+                    codec_name: "ass".into(),
+                    language: "eng".into(),
+                    title: "".into(),
+                    profile: "".into(),
+                    default: false,
+                },
             ],
             keyframes: vec![0.0, 2.0, 4.0, 10.0, 20.0],
         })
@@ -206,12 +258,24 @@ mod tests {
 
     #[test]
     fn test_sanitize_and_template_rendering() {
-        assert_eq!(sanitize_filename(r#"clip: "test" | 1/2?"#), "clip_ _test_ _ 1_2_");
+        assert_eq!(
+            sanitize_filename(r#"clip: "test" | 1/2?"#),
+            "clip_ _test_ _ 1_2_"
+        );
         assert_eq!(output_extension_for_mode(ExportMode::Ffv1, ".mp4"), ".mkv");
-        assert_eq!(output_extension_for_mode(ExportMode::ReEncode, ".mkv"), ".mp4");
+        assert_eq!(
+            output_extension_for_mode(ExportMode::ReEncode, ".mkv"),
+            ".mp4"
+        );
         assert_eq!(output_extension_for_mode(ExportMode::Copy, ".mov"), ".mov");
-        assert_eq!(output_extension_for_mode(ExportMode::SmartCut, ".mkv"), ".mkv");
-        assert_eq!(format_output_filename("{filename}_{num:03d}", "a:b", 3).unwrap(), "a_b_003");
+        assert_eq!(
+            output_extension_for_mode(ExportMode::SmartCut, ".mkv"),
+            ".mkv"
+        );
+        assert_eq!(
+            format_output_filename("{filename}_{num:03d}", "a:b", 3).unwrap(),
+            "a_b_003"
+        );
         assert!(format_output_filename("{filename}_{bad}", "clip", 1).is_err());
     }
 
@@ -246,7 +310,10 @@ mod tests {
         let (dir, jobs) = plan_export_jobs(&cfg).unwrap();
         assert_eq!(dir, PathBuf::from("/out"));
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].output_path, PathBuf::from("/out/director's cut_cut.mkv"));
+        assert_eq!(
+            jobs[0].output_path,
+            PathBuf::from("/out/director's cut_cut.mkv")
+        );
         // Copy + snap_to_keyframes snaps 3.2 -> 2.0 and 11.5 -> 10.0
         assert_eq!(jobs[0].ranges, vec![(2.0, 8.0), (10.0, 18.0)]);
 
@@ -257,8 +324,14 @@ mod tests {
         split_cfg.output_template = "{filename}_{num:02d}".into();
         let (_, split_jobs) = plan_export_jobs(&split_cfg).unwrap();
         assert_eq!(split_jobs.len(), 2);
-        assert_eq!(split_jobs[0].output_path, PathBuf::from("/out/director's cut_01.mkv"));
-        assert_eq!(split_jobs[1].output_path, PathBuf::from("/out/director's cut_02.mkv"));
+        assert_eq!(
+            split_jobs[0].output_path,
+            PathBuf::from("/out/director's cut_01.mkv")
+        );
+        assert_eq!(
+            split_jobs[1].output_path,
+            PathBuf::from("/out/director's cut_02.mkv")
+        );
         assert_eq!(split_jobs[0].ranges, vec![(3.2, 8.0)]);
     }
 }

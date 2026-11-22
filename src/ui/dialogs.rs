@@ -76,14 +76,22 @@ fn meta_pill(ui: &mut egui::Ui, text: &str, accent: bool) {
     } else {
         theme::BG_CONTROL
     };
-    let fg = if accent { theme::FOCUS_RING } else { theme::TEXT_SECONDARY };
+    let fg = if accent {
+        theme::FOCUS_RING
+    } else {
+        theme::TEXT_SECONDARY
+    };
     egui::Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::symmetric(8, 3))
         .stroke(Stroke::new(
             1.0_f32,
-            if accent { theme::ACCENT } else { theme::BORDER_SUBTLE },
+            if accent {
+                theme::ACCENT
+            } else {
+                theme::BORDER_SUBTLE
+            },
         ))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).monospace().small().color(fg));
@@ -105,12 +113,16 @@ fn mode_radio_row(
                 *current = value;
             }
             ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).strong().color(if enabled {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_DISABLED
+                }));
                 ui.label(
-                    egui::RichText::new(title)
-                        .strong()
-                        .color(if enabled { theme::TEXT_PRIMARY } else { theme::TEXT_DISABLED }),
+                    egui::RichText::new(subtitle)
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
                 );
-                ui.label(egui::RichText::new(subtitle).small().color(theme::TEXT_SECONDARY));
             });
         });
     });
@@ -599,7 +611,10 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
         .fixed_size(Vec2::new(460.0, 150.0))
         .show(ctx, |ui| {
             ui.set_width(432.0);
-            ui.add(egui::Label::new(egui::RichText::new(&state.status).color(theme::TEXT_PRIMARY)).wrap());
+            ui.add(
+                egui::Label::new(egui::RichText::new(&state.status).color(theme::TEXT_PRIMARY))
+                    .wrap(),
+            );
             ui.add_space(6.0);
             ui.add(egui::ProgressBar::new(state.fraction).show_percentage());
             if let Some(err) = &state.error {

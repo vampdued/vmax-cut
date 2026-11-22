@@ -16,8 +16,15 @@ use crate::theme;
 pub enum TimelineAction {
     SeekScrub(f64),
     SeekExact(f64),
-    SelectSegment { uid: String, additive: bool },
-    TrimSegment { uid: String, start_sec: f64, end_sec: f64 },
+    SelectSegment {
+        uid: String,
+        additive: bool,
+    },
+    TrimSegment {
+        uid: String,
+        start_sec: f64,
+        end_sec: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +164,12 @@ impl TimelineState {
     }
 
     /// Explicit jump reveal (sidebar Jump to In/Out, Play Clip, Home/End): always brings target into view.
-    pub fn ensure_time_visible(&mut self, target_sec: f64, duration: f64, mode: TimelineScrollMode) {
+    pub fn ensure_time_visible(
+        &mut self,
+        target_sec: f64,
+        duration: f64,
+        mode: TimelineScrollMode,
+    ) {
         self.manual_pan_hold = false;
         if self.zoom <= 1.01 || duration <= 0.0 {
             return;
@@ -236,7 +248,9 @@ impl TimelineState {
         if let Some(scrub_t) = self.last_scrub_sec {
             if self.drag_mode == DragMode::None {
                 let close = (playhead_sec - scrub_t).abs() < 0.05;
-                let expired = self.scrub_settle_time.map_or(true, |t| t.elapsed() > Duration::from_millis(400));
+                let expired = self
+                    .scrub_settle_time
+                    .map_or(true, |t| t.elapsed() > Duration::from_millis(400));
                 if close || expired {
                     self.last_scrub_sec = None;
                     self.scrub_settle_time = None;
@@ -263,9 +277,14 @@ impl TimelineState {
             );
             // Reserve matching scrollbar rail height so loading or zooming never shifts the UI.
             ui.add_space(3.0);
-            let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(outer_rect.width(), 10.0), Sense::hover());
-            let rail = Rect::from_min_max(Pos2::new(bar_rect.left() + 36.0, bar_rect.top()), bar_rect.max);
-            ui.painter_at(bar_rect).rect_filled(rail, CornerRadius::same(4), theme::BG_ELEVATED);
+            let (bar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(outer_rect.width(), 10.0), Sense::hover());
+            let rail = Rect::from_min_max(
+                Pos2::new(bar_rect.left() + 36.0, bar_rect.top()),
+                bar_rect.max,
+            );
+            ui.painter_at(bar_rect)
+                .rect_filled(rail, CornerRadius::same(4), theme::BG_ELEVATED);
             return actions;
         }
 
@@ -289,10 +308,18 @@ impl TimelineState {
             if (zoom_delta - 1.0).abs() > 0.001 {
                 self.zoom = (self.zoom * zoom_delta).clamp(1.0, max_z);
             } else if ctrl && scroll_delta.y.abs() > 0.1 {
-                let factor = if scroll_delta.y > 0.0 { 1.18 } else { 1.0 / 1.18 };
+                let factor = if scroll_delta.y > 0.0 {
+                    1.18
+                } else {
+                    1.0 / 1.18
+                };
                 self.zoom = (self.zoom * factor).clamp(1.0, max_z);
             } else if scroll_delta.x.abs() > 0.1 || scroll_delta.y.abs() > 0.1 {
-                let dx = if scroll_delta.x.abs() > 0.1 { scroll_delta.x } else { scroll_delta.y };
+                let dx = if scroll_delta.x.abs() > 0.1 {
+                    scroll_delta.x
+                } else {
+                    scroll_delta.y
+                };
                 self.scroll_x -= dx;
                 if is_playing && self.zoom > 1.01 {
                     self.manual_pan_hold = true;
@@ -314,7 +341,11 @@ impl TimelineState {
 
         // Automatic playback scroll (Page Scroll / Smooth Centered Playhead), yielding to manual pan or drag
         let effective_playhead = self.last_scrub_sec.unwrap_or(playhead_sec);
-        if is_playing && self.zoom > 1.01 && !self.manual_pan_hold && self.drag_mode == DragMode::None {
+        if is_playing
+            && self.zoom > 1.01
+            && !self.manual_pan_hold
+            && self.drag_mode == DragMode::None
+        {
             let ph_abs_x = (clamp_time(effective_playhead, duration) / duration) as f32 * content_w;
             match scroll_mode {
                 TimelineScrollMode::Page => {
@@ -339,7 +370,8 @@ impl TimelineState {
         {
             const EDGE_ZONE: f32 = 28.0;
             if pos.x > outer_rect.right() - EDGE_ZONE {
-                let ratio = ((pos.x - (outer_rect.right() - EDGE_ZONE)) / EDGE_ZONE).clamp(0.25, 2.5);
+                let ratio =
+                    ((pos.x - (outer_rect.right() - EDGE_ZONE)) / EDGE_ZONE).clamp(0.25, 2.5);
                 self.scroll_x = (self.scroll_x + ratio * 14.0).clamp(0.0, max_scroll);
                 ui.ctx().request_repaint();
             } else if pos.x < track_left + EDGE_ZONE {
@@ -382,7 +414,10 @@ impl TimelineState {
             let x = time_to_x(t);
             if x >= track_left && x <= outer_rect.right() - 42.0 {
                 painter.line_segment(
-                    [Pos2::new(x, ruler_rect.bottom() - 8.0), Pos2::new(x, ruler_rect.bottom())],
+                    [
+                        Pos2::new(x, ruler_rect.bottom() - 8.0),
+                        Pos2::new(x, ruler_rect.bottom()),
+                    ],
                     Stroke::new(1.0_f32, theme::BORDER_STRONG),
                 );
                 painter.text(
@@ -479,7 +514,10 @@ impl TimelineState {
                     Color32::from_white_alpha(210),
                 );
                 strip_painter.line_segment(
-                    [Pos2::new(x0, strip_rect.top()), Pos2::new(x0, strip_rect.bottom())],
+                    [
+                        Pos2::new(x0, strip_rect.top()),
+                        Pos2::new(x0, strip_rect.bottom()),
+                    ],
                     Stroke::new(1.0_f32, Color32::from_black_alpha(110)),
                 );
             }
@@ -520,7 +558,8 @@ impl TimelineState {
                     );
                 } else {
                     let w = (bar_w - 1.0).max(2.0);
-                    let bar_rect = Rect::from_center_size(Pos2::new(x, mid_y), Vec2::new(w, h * 2.0));
+                    let bar_rect =
+                        Rect::from_center_size(Pos2::new(x, mid_y), Vec2::new(w, h * 2.0));
                     painter.rect_filled(bar_rect, CornerRadius::same(1), col);
                 }
             }
@@ -530,7 +569,9 @@ impl TimelineState {
         let overlay_top = strip_rect.top();
         let overlay_bottom = wave_rect.bottom();
         let mut handle_hit: Option<(String, bool)> = None;
-        let pointer_pos = response.hover_pos().or_else(|| response.interact_pointer_pos());
+        let pointer_pos = response
+            .hover_pos()
+            .or_else(|| response.interact_pointer_pos());
 
         for seg in segments {
             let (s_sec, e_sec) = match &self.draft_trim {
@@ -560,7 +601,11 @@ impl TimelineState {
             );
 
             if cut_mode == CutMode::Cut {
-                paint_diagonal_hatching(&painter, rect, Color32::from_rgba_unmultiplied(255, 69, 58, 120));
+                paint_diagonal_hatching(
+                    &painter,
+                    rect,
+                    Color32::from_rgba_unmultiplied(255, 69, 58, 120),
+                );
             }
 
             let border_w: f32 = if selected { 2.0_f32 } else { 1.0_f32 };
@@ -573,24 +618,40 @@ impl TimelineState {
 
             if rect.width() > 64.0 {
                 let clip_label = format!("{}  ·  {:.1}s", seg.name, seg.duration());
-                let galley = painter.layout_no_wrap(clip_label, FontId::proportional(11.0), theme::TEXT_PRIMARY);
+                let galley = painter.layout_no_wrap(
+                    clip_label,
+                    FontId::proportional(11.0),
+                    theme::TEXT_PRIMARY,
+                );
                 let pill_w = (galley.size().x + 10.0).min(rect.width() - 14.0);
                 if pill_w > 24.0 {
                     let pill_rect = Rect::from_min_size(
                         Pos2::new(rect.left() + 7.0, rect.top() + 5.0),
                         Vec2::new(pill_w, galley.size().y + 4.0),
                     );
-                    painter.rect_filled(pill_rect, CornerRadius::same(4), Color32::from_black_alpha(195));
-                    painter.with_clip_rect(pill_rect.shrink2(Vec2::new(4.0, 0.0))).galley(
-                        pill_rect.min + Vec2::new(5.0, 2.0),
-                        galley,
-                        theme::TEXT_PRIMARY,
+                    painter.rect_filled(
+                        pill_rect,
+                        CornerRadius::same(4),
+                        Color32::from_black_alpha(195),
                     );
+                    painter
+                        .with_clip_rect(pill_rect.shrink2(Vec2::new(4.0, 0.0)))
+                        .galley(
+                            pill_rect.min + Vec2::new(5.0, 2.0),
+                            galley,
+                            theme::TEXT_PRIMARY,
+                        );
                 }
             }
 
-            let left_handle = Rect::from_min_max(Pos2::new(x0 - 4.0, overlay_top), Pos2::new(x0 + 4.0, overlay_bottom));
-            let right_handle = Rect::from_min_max(Pos2::new(x1 - 4.0, overlay_top), Pos2::new(x1 + 4.0, overlay_bottom));
+            let left_handle = Rect::from_min_max(
+                Pos2::new(x0 - 4.0, overlay_top),
+                Pos2::new(x0 + 4.0, overlay_bottom),
+            );
+            let right_handle = Rect::from_min_max(
+                Pos2::new(x1 - 4.0, overlay_top),
+                Pos2::new(x1 + 4.0, overlay_bottom),
+            );
             painter.rect_filled(left_handle.shrink2(Vec2::new(2.0, 12.0)), 1.5, base);
             painter.rect_filled(right_handle.shrink2(Vec2::new(2.0, 12.0)), 1.5, base);
 
@@ -608,7 +669,10 @@ impl TimelineState {
             let ix = time_to_x(in_sec);
             if ix >= track_left && ix <= outer_rect.right() {
                 painter.line_segment(
-                    [Pos2::new(ix, ruler_rect.top()), Pos2::new(ix, outer_rect.bottom())],
+                    [
+                        Pos2::new(ix, ruler_rect.top()),
+                        Pos2::new(ix, outer_rect.bottom()),
+                    ],
                     Stroke::new(1.5_f32, theme::FOCUS_RING),
                 );
             }
@@ -682,14 +746,19 @@ impl TimelineState {
                     if self.did_drag {
                         // Settle final dragged position with an exact seek
                         actions.push(TimelineAction::SeekExact(target));
-                    } else if let Some(pos) =
-                        response.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()))
+                    } else if let Some(pos) = response
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
                     {
                         // Single click inside a clip selects it
                         let click_t = x_to_time(pos.x);
-                        let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+                        let additive = ui.input(|i| {
+                            i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift
+                        });
                         if pos.y >= strip_rect.top()
-                            && let Some(hit_seg) = segments.iter().find(|s| click_t >= s.start_sec && click_t <= s.end_sec)
+                            && let Some(hit_seg) = segments
+                                .iter()
+                                .find(|s| click_t >= s.start_sec && click_t <= s.end_sec)
                         {
                             actions.push(TimelineAction::SelectSegment {
                                 uid: hit_seg.uid.clone(),
@@ -722,13 +791,18 @@ impl TimelineState {
         {
             let ht = x_to_time(pos.x);
             painter.line_segment(
-                [Pos2::new(pos.x, ruler_rect.top()), Pos2::new(pos.x, outer_rect.bottom())],
+                [
+                    Pos2::new(pos.x, ruler_rect.top()),
+                    Pos2::new(pos.x, outer_rect.bottom()),
+                ],
                 Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(143, 168, 255, 160)),
             );
             let label = format_timecode(ht, true);
-            let galley = painter.layout_no_wrap(label, FontId::monospace(10.5), theme::TEXT_PRIMARY);
+            let galley =
+                painter.layout_no_wrap(label, FontId::monospace(10.5), theme::TEXT_PRIMARY);
             let pill_w = galley.size().x + 10.0;
-            let pill_x = (pos.x - pill_w * 0.5).clamp(track_left + 4.0, outer_rect.right() - pill_w - 4.0);
+            let pill_x =
+                (pos.x - pill_w * 0.5).clamp(track_left + 4.0, outer_rect.right() - pill_w - 4.0);
             let pill_rect = Rect::from_min_size(
                 Pos2::new(pill_x, ruler_rect.top() + 3.0),
                 Vec2::new(pill_w, galley.size().y + 5.0),
@@ -740,7 +814,11 @@ impl TimelineState {
                 Stroke::new(1.0_f32, theme::FOCUS_RING),
                 egui::StrokeKind::Inside,
             );
-            painter.galley(pill_rect.min + Vec2::new(5.0, 2.5), galley, theme::TEXT_PRIMARY);
+            painter.galley(
+                pill_rect.min + Vec2::new(5.0, 2.5),
+                galley,
+                theme::TEXT_PRIMARY,
+            );
 
             if hover_scrub {
                 actions.push(TimelineAction::SeekScrub(ht));
@@ -752,11 +830,17 @@ impl TimelineState {
         let px = time_to_x(effective_playhead);
         if px >= track_left && px <= outer_rect.right() {
             painter.line_segment(
-                [Pos2::new(px, ruler_rect.top()), Pos2::new(px, outer_rect.bottom())],
+                [
+                    Pos2::new(px, ruler_rect.top()),
+                    Pos2::new(px, outer_rect.bottom()),
+                ],
                 Stroke::new(4.0_f32, Color32::from_black_alpha(180)),
             );
             painter.line_segment(
-                [Pos2::new(px, ruler_rect.top()), Pos2::new(px, outer_rect.bottom())],
+                [
+                    Pos2::new(px, ruler_rect.top()),
+                    Pos2::new(px, outer_rect.bottom()),
+                ],
                 Stroke::new(2.0_f32, theme::PLAYHEAD),
             );
             painter.add(egui::Shape::convex_polygon(
@@ -771,10 +855,14 @@ impl TimelineState {
         }
 
         // Left track-header gutter (`TC`, `V1`, `A1`)
-        let gutter_rect = Rect::from_min_max(outer_rect.min, Pos2::new(track_left, outer_rect.bottom()));
+        let gutter_rect =
+            Rect::from_min_max(outer_rect.min, Pos2::new(track_left, outer_rect.bottom()));
         painter.rect_filled(gutter_rect, 0.0, theme::BG_ELEVATED);
         painter.line_segment(
-            [Pos2::new(track_left, outer_rect.top()), Pos2::new(track_left, outer_rect.bottom())],
+            [
+                Pos2::new(track_left, outer_rect.top()),
+                Pos2::new(track_left, outer_rect.bottom()),
+            ],
             Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
         );
         painter.text(
@@ -804,7 +892,11 @@ impl TimelineState {
         let zoomed = self.zoom > 1.01 && max_scroll > 1.0;
         let (full_bar_rect, bar_resp) = ui.allocate_exact_size(
             Vec2::new(outer_rect.width(), 10.0),
-            if zoomed { Sense::click_and_drag() } else { Sense::hover() },
+            if zoomed {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
         );
         let rail_rect = Rect::from_min_max(
             Pos2::new(full_bar_rect.left() + gutter_w, full_bar_rect.top()),
@@ -833,14 +925,19 @@ impl TimelineState {
             if (bar_resp.dragged() || bar_resp.clicked())
                 && let Some(pos) = bar_resp.interact_pointer_pos()
             {
-                let target_frac = ((pos.x - rail_rect.left() - thumb_w * 0.5) / track_span).clamp(0.0, 1.0);
+                let target_frac =
+                    ((pos.x - rail_rect.left() - thumb_w * 0.5) / track_span).clamp(0.0, 1.0);
                 self.scroll_x = target_frac * max_scroll;
                 if is_playing {
                     self.manual_pan_hold = true;
                 }
             }
         } else {
-            bar_painter.rect_filled(rail_rect.shrink(1.5), CornerRadius::same(3), theme::BORDER_SUBTLE);
+            bar_painter.rect_filled(
+                rail_rect.shrink(1.5),
+                CornerRadius::same(3),
+                theme::BORDER_SUBTLE,
+            );
         }
 
         actions
@@ -863,8 +960,14 @@ fn paint_diagonal_hatching(painter: &egui::Painter, rect: Rect, color: Color32) 
     let h = rect.height();
     let mut x = rect.left() - h;
     while x < rect.right() {
-        let p0 = Pos2::new(x.max(rect.left()), rect.bottom() - (rect.left() - x).max(0.0));
-        let p1 = Pos2::new((x + h).min(rect.right()), rect.top() + (x + h - rect.right()).max(0.0));
+        let p0 = Pos2::new(
+            x.max(rect.left()),
+            rect.bottom() - (rect.left() - x).max(0.0),
+        );
+        let p1 = Pos2::new(
+            (x + h).min(rect.right()),
+            rect.top() + (x + h - rect.right()).max(0.0),
+        );
         if p0.x <= rect.right() && p1.x >= rect.left() {
             painter.line_segment([p0, p1], Stroke::new(1.0_f32, color));
         }

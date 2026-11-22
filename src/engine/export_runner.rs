@@ -57,14 +57,23 @@ fn run_export_job(
     tx: &Sender<WorkerMessage>,
     egui_ctx: &egui::Context,
 ) -> Result<Vec<PathBuf>, String> {
-    if cfg.segments.is_empty() {
-        return Err("No segments to export.".to_string());
-    }
-
     let send_progress = |fraction: f32, status: String| {
         let _ = tx.send(WorkerMessage::ExportProgress { fraction, status });
         egui_ctx.request_repaint();
     };
+    run_export_job_headless(cfg, cancel, &send_progress)
+}
+
+/// Headless entrypoint for executing any export mode (`Copy`, `SmartCut`, `ReEncode`, `Ffv1`)
+/// without requiring an `egui::Context` or channel—the primary integration test surface.
+pub fn run_export_job_headless(
+    cfg: &ExportJobConfig,
+    cancel: &AtomicBool,
+    send_progress: &impl Fn(f32, String),
+) -> Result<Vec<PathBuf>, String> {
+    if cfg.segments.is_empty() {
+        return Err("No segments to export.".to_string());
+    }
 
     // 1. Native in-process Smart Cut
     if cfg.video_mode == ExportMode::SmartCut {
@@ -72,18 +81,22 @@ fn run_export_job(
     }
 
     // 2. Optional native in-process black-bar cropdetect
-    let crop_rect = if cfg.autocrop && matches!(cfg.video_mode, ExportMode::ReEncode | ExportMode::Ffv1) {
-        send_progress(0.03, "Detecting black bars...".to_string());
-        detect_black_bars_cancellable(&cfg.media.path, cfg.media.duration, cancel)?
-    } else {
-        None
-    };
+    let crop_rect =
+        if cfg.autocrop && matches!(cfg.video_mode, ExportMode::ReEncode | ExportMode::Ffv1) {
+            send_progress(0.03, "Detecting black bars...".to_string());
+            detect_black_bars_cancellable(&cfg.media.path, cfg.media.duration, cancel)?
+        } else {
+            None
+        };
 
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
     fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
 
-    let selected =
-        resolve_selected_tracks(&cfg.media.tracks, &cfg.selected_track_ids, &cfg.lang_priority);
+    let selected = resolve_selected_tracks(
+        &cfg.media.tracks,
+        &cfg.selected_track_ids,
+        &cfg.lang_priority,
+    );
     let selected_audio = selected.audio;
     let selected_subs = selected.subtitles;
     let jobs: Vec<(PathBuf, Vec<(f64, f64)>)> = planned_jobs
@@ -140,7 +153,6 @@ fn run_export_job(
     send_progress(1.0, "Export complete.".to_string());
     Ok(produced)
 }
-
 
 // ---------------------------------------------------------------------------
 // Native Single-Pass Lossless Stream Copy (with Multi-Clip Stitching)
@@ -200,7 +212,11 @@ fn run_native_copy_file(
         }
         let st = unsafe { input.stream(t.stream_index) };
         let tb = unsafe { (*st).time_base };
-        let disp = if i == 0 { ffi::AV_DISPOSITION_DEFAULT as i32 } else { 0 };
+        let disp = if i == 0 {
+            ffi::AV_DISPOSITION_DEFAULT as i32
+        } else {
+            0
+        };
         let out_idx = out_ctx.new_stream_from_template(st, Some(disp))?;
         stream_map.insert(
             t.stream_index as i32,
@@ -221,7 +237,11 @@ fn run_native_copy_file(
         }
         let st = unsafe { input.stream(t.stream_index) };
         let tb = unsafe { (*st).time_base };
-        let disp = if i == 0 { ffi::AV_DISPOSITION_DEFAULT as i32 } else { 0 };
+        let disp = if i == 0 {
+            ffi::AV_DISPOSITION_DEFAULT as i32
+        } else {
+            0
+        };
         let out_idx = out_ctx.new_stream_from_template(st, Some(disp))?;
         stream_map.insert(
             t.stream_index as i32,
@@ -247,7 +267,11 @@ fn run_native_copy_file(
 
     let mut pkt = AvPkt::new()?;
     let mut output_offset_sec = 0.0f64;
-    let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum::<f64>().max(0.01);
+    let total_dur: f64 = ranges
+        .iter()
+        .map(|(s, e)| (e - s).max(0.01))
+        .sum::<f64>()
+        .max(0.01);
 
     for (seg_idx, &(start_sec, end_sec)) in ranges.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
@@ -304,9 +328,11 @@ fn run_native_copy_file(
             let origin_ticks = seconds_to_ticks(secs_to_ratio(seg_origin), m.in_tb.0, m.in_tb.1);
             let out_offset_ratio = secs_to_ratio(output_offset_sec);
 
-            let new_pts = rescale_offset_ts(orig_pts, origin_ticks, m.in_tb, m.out_tb, out_offset_ratio);
+            let new_pts =
+                rescale_offset_ts(orig_pts, origin_ticks, m.in_tb, m.out_tb, out_offset_ratio);
             let orig_dts = pkt.dts().unwrap_or(orig_pts);
-            let new_dts = rescale_offset_ts(orig_dts, origin_ticks, m.in_tb, m.out_tb, out_offset_ratio);
+            let new_dts =
+                rescale_offset_ts(orig_dts, origin_ticks, m.in_tb, m.out_tb, out_offset_ratio);
 
             let mut out_dur = if m.is_subtitle {
                 let end_ticks = seconds_to_ticks(secs_to_ratio(end_sec), m.in_tb.0, m.in_tb.1);
@@ -319,7 +345,8 @@ fn run_native_copy_file(
                 out_dur = seconds_to_ticks(dur_sec, m.out_tb.0, m.out_tb.1).max(1);
             }
 
-            let (fixed_pts, fixed_dts, fixed_dur) = m.fixer.fix(Some(new_pts), Some(new_dts), out_dur);
+            let (fixed_pts, fixed_dts, fixed_dur) =
+                m.fixer.fix(Some(new_pts), Some(new_dts), out_dur);
             out_pkt.set_stream_index(m.out_idx as i32);
             out_pkt.set_pts(fixed_pts);
             out_pkt.set_dts(Some(fixed_dts));
@@ -381,7 +408,10 @@ impl AudioTranscoder {
         unsafe {
             let in_ch = (*decoder.ptr).ch_layout.nb_channels;
             if in_ch > 0 {
-                ffi::av_channel_layout_copy(&mut (*encoder.ptr).ch_layout, &(*decoder.ptr).ch_layout);
+                ffi::av_channel_layout_copy(
+                    &mut (*encoder.ptr).ch_layout,
+                    &(*decoder.ptr).ch_layout,
+                );
             } else {
                 ffi::av_channel_layout_default(&mut (*encoder.ptr).ch_layout, 2);
             }
@@ -422,7 +452,10 @@ impl AudioTranscoder {
             )
         };
         if swr_ret < 0 || swr.is_null() {
-            return Err(ff_err(swr_ret, "swr_alloc_set_opts2 failed for audio export"));
+            return Err(ff_err(
+                swr_ret,
+                "swr_alloc_set_opts2 failed for audio export",
+            ));
         }
         let init_ret = unsafe { ffi::swr_init(swr) };
         if init_ret < 0 {
@@ -433,7 +466,8 @@ impl AudioTranscoder {
         let out_channels = unsafe { (*encoder.ptr).ch_layout.nb_channels.max(1) };
         let enc_fs = unsafe { (*encoder.ptr).frame_size };
         let frame_size = if enc_fs > 0 { enc_fs } else { 1024 };
-        let fifo = unsafe { ffi::av_audio_fifo_alloc(out_sample_fmt, out_channels, frame_size * 4) };
+        let fifo =
+            unsafe { ffi::av_audio_fifo_alloc(out_sample_fmt, out_channels, frame_size * 4) };
         if fifo.is_null() {
             unsafe { ffi::swr_free(&mut swr) };
             return Err("av_audio_fifo_alloc failed.".to_string());
@@ -478,7 +512,10 @@ impl AudioTranscoder {
             )
         };
         if alloc_ret < 0 || dst_data.is_null() {
-            return Err(ff_err(alloc_ret, "av_samples_alloc_array_and_samples failed"));
+            return Err(ff_err(
+                alloc_ret,
+                "av_samples_alloc_array_and_samples failed",
+            ));
         }
 
         let converted = unsafe {
@@ -516,7 +553,10 @@ impl AudioTranscoder {
             let out_frm = AvFrm::new()?;
             unsafe {
                 (*out_frm.ptr).nb_samples = chunk;
-                ffi::av_channel_layout_copy(&mut (*out_frm.ptr).ch_layout, &(*self.encoder.ptr).ch_layout);
+                ffi::av_channel_layout_copy(
+                    &mut (*out_frm.ptr).ch_layout,
+                    &(*self.encoder.ptr).ch_layout,
+                );
                 (*out_frm.ptr).format = self.out_sample_fmt as i32;
                 (*out_frm.ptr).sample_rate = self.out_sample_rate;
                 let buf_ret = ffi::av_frame_get_buffer(out_frm.ptr, 0);
@@ -591,7 +631,8 @@ fn run_native_transcode_file(
             break;
         }
     }
-    let video_in_idx = video_in_idx.ok_or_else(|| "Input media has no video stream.".to_string())?;
+    let video_in_idx =
+        video_in_idx.ok_or_else(|| "Input media has no video stream.".to_string())?;
     let v_in_st = unsafe { input.stream(video_in_idx) };
     let v_in_tb = av_rational_to_f64(unsafe { (*v_in_st).time_base });
     let mut v_decoder = CodecCtx::open_decoder_for_stream(v_in_st)?;
@@ -613,11 +654,19 @@ fn run_native_transcode_file(
     }
     let mut v_encoder = CodecCtx::alloc(v_enc_codec)?;
     let guessed_rate = unsafe { ffi::av_guess_frame_rate(input.ptr, v_in_st, ptr::null_mut()) };
-    let enc_tb = ffi::AVRational { num: 1, den: 90_000 };
+    let enc_tb = ffi::AVRational {
+        num: 1,
+        den: 90_000,
+    };
+    let enc_pix_fmt = if video_encoder == VideoEncoder::H264Qsv {
+        ffi::AV_PIX_FMT_NV12
+    } else {
+        ffi::AV_PIX_FMT_YUV420P
+    };
     unsafe {
         (*v_encoder.ptr).width = out_w;
         (*v_encoder.ptr).height = out_h;
-        (*v_encoder.ptr).pix_fmt = ffi::AV_PIX_FMT_YUV420P;
+        (*v_encoder.ptr).pix_fmt = enc_pix_fmt;
         (*v_encoder.ptr).time_base = enc_tb;
         if guessed_rate.num > 0 && guessed_rate.den > 0 {
             (*v_encoder.ptr).framerate = guessed_rate;
@@ -630,7 +679,10 @@ fn run_native_transcode_file(
             (*v_encoder.ptr).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         }
     }
-    let opt_refs: Vec<(&str, &str)> = enc_opts.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let opt_refs: Vec<(&str, &str)> = enc_opts
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     v_encoder.open(v_enc_codec, &opt_refs)?;
     let v_out_idx = out_ctx.new_stream_from_encoder(&v_encoder, Some(v_in_st), None)?;
 
@@ -657,7 +709,11 @@ fn run_native_transcode_file(
         }
         let in_st = unsafe { input.stream(t.stream_index) };
         let tb = unsafe { (*in_st).time_base };
-        let disp = if i == 0 { ffi::AV_DISPOSITION_DEFAULT as i32 } else { 0 };
+        let disp = if i == 0 {
+            ffi::AV_DISPOSITION_DEFAULT as i32
+        } else {
+            0
+        };
         let out_idx = out_ctx.new_stream_from_template(in_st, Some(disp))?;
         sub_map.insert(
             t.stream_index as i32,
@@ -685,7 +741,11 @@ fn run_native_transcode_file(
     let mut frm = AvFrm::new()?;
     let mut output_offset_sec = 0.0f64;
     let mut last_v_pts: i64 = -1;
-    let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum::<f64>().max(0.01);
+    let total_dur: f64 = ranges
+        .iter()
+        .map(|(s, e)| (e - s).max(0.01))
+        .sum::<f64>()
+        .max(0.01);
 
     for (seg_idx, &(start_sec, end_sec)) in ranges.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
@@ -745,12 +805,21 @@ fn run_native_transcode_file(
                     last_v_pts = out_pts;
 
                     let mut yuv_frm = convert_and_crop_to_yuv420p(&frm, crop_rect, out_w, out_h)?;
-                    yuv_frm.set_pts(out_pts);
-                    yuv_frm.set_pict_type_none();
-                    let mut enc_ret = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, yuv_frm.ptr) };
+                    let enc_frm = if enc_pix_fmt == ffi::AV_PIX_FMT_NV12 {
+                        let mut nv12 = convert_yuv420p_to_nv12(&yuv_frm)?;
+                        nv12.set_pts(out_pts);
+                        nv12.set_pict_type_none();
+                        nv12
+                    } else {
+                        yuv_frm.set_pts(out_pts);
+                        yuv_frm.set_pict_type_none();
+                        yuv_frm
+                    };
+                    let mut enc_ret =
+                        unsafe { ffi::avcodec_send_frame(v_encoder.ptr, enc_frm.ptr) };
                     if is_eagain(enc_ret) {
                         write_encoded_packets(&mut v_encoder, v_out_idx, &mut out_ctx)?;
-                        enc_ret = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, yuv_frm.ptr) };
+                        enc_ret = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, enc_frm.ptr) };
                     }
                     if enc_ret < 0 {
                         return Err(ff_err(enc_ret, "avcodec_send_frame (video) failed"));
@@ -791,7 +860,8 @@ fn run_native_transcode_file(
                     continue;
                 }
                 let mut out_pkt = pkt.clone_clean()?;
-                let origin_ticks = seconds_to_ticks(secs_to_ratio(start_sec), sm.in_tb.0, sm.in_tb.1);
+                let origin_ticks =
+                    seconds_to_ticks(secs_to_ratio(start_sec), sm.in_tb.0, sm.in_tb.1);
                 let new_pts = rescale_offset_ts(
                     orig_pts,
                     origin_ticks,
@@ -805,7 +875,8 @@ fn run_native_transcode_file(
                     let dur_sec = pts_to_seconds(out_dur, sm.in_tb.0, sm.in_tb.1);
                     out_dur = seconds_to_ticks(dur_sec, sm.out_tb.0, sm.out_tb.1).max(1);
                 }
-                let (fixed_pts, fixed_dts, fixed_dur) = sm.fixer.fix(Some(new_pts), Some(new_pts), out_dur);
+                let (fixed_pts, fixed_dts, fixed_dur) =
+                    sm.fixer.fix(Some(new_pts), Some(new_pts), out_dur);
                 out_pkt.set_stream_index(sm.out_idx as i32);
                 out_pkt.set_pts(fixed_pts);
                 out_pkt.set_dts(Some(fixed_dts));
@@ -973,7 +1044,11 @@ fn convert_and_crop_to_yuv420p(
         let dst_y = (*cropped.ptr).data[0];
         let dst_ys = (*cropped.ptr).linesize[0] as usize;
         for row in 0..ch {
-            ptr::copy_nonoverlapping(src_y.add((cy + row) * src_ys + cx), dst_y.add(row * dst_ys), cw);
+            ptr::copy_nonoverlapping(
+                src_y.add((cy + row) * src_ys + cx),
+                dst_y.add(row * dst_ys),
+                cw,
+            );
         }
         // Copy U and V planes (half resolution)
         for plane in 1..=2 {
@@ -991,6 +1066,51 @@ fn convert_and_crop_to_yuv420p(
         }
     }
     Ok(cropped)
+}
+
+/// Convert a `YUV420P` frame to `NV12` (required by Intel QuickSync `h264_qsv` / `hevc_qsv` encoders).
+fn convert_yuv420p_to_nv12(src: &AvFrm) -> Result<AvFrm, String> {
+    let w = src.width();
+    let h = src.height();
+    let sws = unsafe {
+        ffi::sws_getContext(
+            w,
+            h,
+            ffi::AV_PIX_FMT_YUV420P,
+            w,
+            h,
+            ffi::AV_PIX_FMT_NV12,
+            ffi::SWS_BILINEAR as i32,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null(),
+        )
+    };
+    if sws.is_null() {
+        return Err("sws_getContext failed converting to NV12.".to_string());
+    }
+    let dst = AvFrm::new()?;
+    unsafe {
+        (*dst.ptr).format = ffi::AV_PIX_FMT_NV12 as i32;
+        (*dst.ptr).width = w;
+        (*dst.ptr).height = h;
+        let buf_ret = ffi::av_frame_get_buffer(dst.ptr, 0);
+        if buf_ret < 0 {
+            ffi::sws_freeContext(sws);
+            return Err(ff_err(buf_ret, "av_frame_get_buffer (nv12) failed"));
+        }
+        ffi::sws_scale(
+            sws,
+            (*src.ptr).data.as_ptr() as *const *const u8,
+            (*src.ptr).linesize.as_ptr(),
+            0,
+            h,
+            (*dst.ptr).data.as_mut_ptr(),
+            (*dst.ptr).linesize.as_mut_ptr(),
+        );
+        ffi::sws_freeContext(sws);
+    }
+    Ok(dst)
 }
 
 // ---------------------------------------------------------------------------

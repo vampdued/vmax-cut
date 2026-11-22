@@ -333,7 +333,10 @@ impl ShotHarnessApp {
         if let Ok(file) = File::create(&dest) {
             let mut writer = BufWriter::new(file);
             let mut enc = JpegEncoder::new_with_quality(&mut writer, self.args.quality);
-            if enc.encode(&rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8).is_ok() {
+            if enc
+                .encode(&rgb, w as u32, h as u32, image::ExtendedColorType::Rgb8)
+                .is_ok()
+            {
                 let bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                 self.captured.push((filename.to_string(), w, h, bytes));
             }
@@ -361,14 +364,22 @@ impl eframe::App for ShotHarnessApp {
             self.settle_frames = 4;
 
             if self.step_idx >= CaptureStep::ALL.len() {
-                let total_kb: f64 = self.captured.iter().map(|(_, _, _, b)| *b as f64).sum::<f64>() / 1024.0;
+                let total_kb: f64 = self
+                    .captured
+                    .iter()
+                    .map(|(_, _, _, b)| *b as f64)
+                    .sum::<f64>()
+                    / 1024.0;
                 println!(
                     "\nCaptured {} JPEG screenshots (quality={}, total={total_kb:.1} KB):",
                     self.captured.len(),
                     self.args.quality
                 );
                 for (name, w, h, bytes) in &self.captured {
-                    println!("  - {name:<32} {w}x{h}  ({:6.1} KB)", *bytes as f64 / 1024.0);
+                    println!(
+                        "  - {name:<32} {w}x{h}  ({:6.1} KB)",
+                        *bytes as f64 / 1024.0
+                    );
                 }
                 println!("\nSaved to: {}", self.args.out_dir.display());
                 ctx.send_viewport_cmd(ViewportCommand::Close);

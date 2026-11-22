@@ -147,7 +147,11 @@ impl SegmentStore {
     }
 
     /// Validate and return two child segments produced by splitting `uid` at `split_sec`.
-    pub fn compute_split(&mut self, uid: &str, split_sec: f64) -> Result<(Segment, Segment), String> {
+    pub fn compute_split(
+        &mut self,
+        uid: &str,
+        split_sec: f64,
+    ) -> Result<(Segment, Segment), String> {
         let seg = self
             .get_by_uid(uid)
             .map(|(_, s)| s.clone())
@@ -158,8 +162,18 @@ impl SegmentStore {
         {
             return Err("Playhead must be strictly inside the segment to split.".to_string());
         }
-        let left = Segment::new(seg.start_sec, split_sec, seg.color.clone(), format!("{} (1)", seg.name));
-        let right = Segment::new(split_sec, seg.end_sec, self.next_color(), format!("{} (2)", seg.name));
+        let left = Segment::new(
+            seg.start_sec,
+            split_sec,
+            seg.color.clone(),
+            format!("{} (1)", seg.name),
+        );
+        let right = Segment::new(
+            split_sec,
+            seg.end_sec,
+            self.next_color(),
+            format!("{} (2)", seg.name),
+        );
         Ok((left, right))
     }
 
@@ -292,7 +306,8 @@ impl SegmentStore {
     pub fn export_csv(&self, path: &Path) -> Result<(), String> {
         let mut ordered: Vec<&Segment> = self.segments.iter().collect();
         ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        let mut wtr = csv::Writer::from_path(path).map_err(|e| format!("Failed to open CSV: {e}"))?;
+        let mut wtr =
+            csv::Writer::from_path(path).map_err(|e| format!("Failed to open CSV: {e}"))?;
         wtr.write_record(["start_sec", "end_sec", "name"])
             .map_err(|e| format!("CSV header error: {e}"))?;
         for seg in ordered {
@@ -318,7 +333,10 @@ impl SegmentStore {
             return Ok(Vec::new());
         }
 
-        let header: Vec<String> = rows[0].iter().map(|c| c.trim().to_ascii_lowercase()).collect();
+        let header: Vec<String> = rows[0]
+            .iter()
+            .map(|c| c.trim().to_ascii_lowercase())
+            .collect();
         let is_frame_csv =
             header.iter().any(|h| h == "start_frame") && header.iter().any(|h| h == "end_frame");
         let start_row = usize::from(
@@ -332,7 +350,8 @@ impl SegmentStore {
             if row.len() < 2 {
                 continue;
             }
-            let (Ok(mut v0), Ok(mut v1)) = (row[0].trim().parse::<f64>(), row[1].trim().parse::<f64>())
+            let (Ok(mut v0), Ok(mut v1)) =
+                (row[0].trim().parse::<f64>(), row[1].trim().parse::<f64>())
             else {
                 continue;
             };
@@ -402,8 +421,12 @@ mod tests {
     #[test]
     fn test_cut_mode_inversion() {
         let mut store = SegmentStore::new();
-        store.add(Segment::new(10.0, 20.0, "#2F5BFF", ""), None).unwrap();
-        store.add(Segment::new(40.0, 50.0, "#00B4D8", ""), None).unwrap();
+        store
+            .add(Segment::new(10.0, 20.0, "#2F5BFF", ""), None)
+            .unwrap();
+        store
+            .add(Segment::new(40.0, 50.0, "#00B4D8", ""), None)
+            .unwrap();
         store.cut_mode = CutMode::Cut;
         assert_eq!(
             store.export_ranges(60.0),
@@ -414,9 +437,13 @@ mod tests {
     #[test]
     fn test_json_roundtrip_and_v1_migration() {
         let mut store = SegmentStore::new();
-        store.add(Segment::new(1.5, 4.25, "#2F5BFF", "Intro"), None).unwrap();
+        store
+            .add(Segment::new(1.5, 4.25, "#2F5BFF", "Intro"), None)
+            .unwrap();
         let tmp = std::env::temp_dir().join(format!("vmax_test_{}.json", uuid::Uuid::new_v4()));
-        store.save_project_json(&tmp, Path::new("clip.mp4")).unwrap();
+        store
+            .save_project_json(&tmp, Path::new("clip.mp4"))
+            .unwrap();
 
         let (vid, mode, loaded) = SegmentStore::load_project_json(&tmp, 0.0).unwrap();
         let _ = fs::remove_file(&tmp);

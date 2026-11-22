@@ -139,7 +139,12 @@ pub struct Segment {
 }
 
 impl Segment {
-    pub fn new(start_sec: f64, end_sec: f64, color: impl Into<String>, name: impl Into<String>) -> Self {
+    pub fn new(
+        start_sec: f64,
+        end_sec: f64,
+        color: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
         let start = start_sec.max(0.0);
         let end = end_sec.max(start);
         let raw_name = name.into();

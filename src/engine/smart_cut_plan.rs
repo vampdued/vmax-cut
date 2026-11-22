@@ -77,13 +77,15 @@ pub fn rescale_offset_ts(
 }
 
 pub fn add_ratios_safe(a: Ratio<i64>, b: Ratio<i64>) -> Ratio<i64> {
-    let num = (*a.numer() as i128) * (*b.denom() as i128) + (*b.numer() as i128) * (*a.denom() as i128);
+    let num =
+        (*a.numer() as i128) * (*b.denom() as i128) + (*b.numer() as i128) * (*a.denom() as i128);
     let den = (*a.denom() as i128) * (*b.denom() as i128);
     reduce_i128_ratio(num, den)
 }
 
 pub fn sub_ratios_safe(a: Ratio<i64>, b: Ratio<i64>) -> Ratio<i64> {
-    let num = (*a.numer() as i128) * (*b.denom() as i128) - (*b.numer() as i128) * (*a.denom() as i128);
+    let num =
+        (*a.numer() as i128) * (*b.denom() as i128) - (*b.numer() as i128) * (*a.denom() as i128);
     let den = (*a.denom() as i128) * (*b.denom() as i128);
     reduce_i128_ratio(num, den)
 }
@@ -110,7 +112,10 @@ fn reduce_i128_ratio(mut num: i128, mut den: i128) -> Ratio<i64> {
     // Clamp denominator into i64 microsecond precision if an exotic product ever overflows i64
     if num.abs() > i64::MAX as i128 || den > i64::MAX as i128 {
         let us = (num * 1_000_000) / den;
-        return Ratio::new(us.clamp(i64::MIN as i128, i64::MAX as i128) as i64, 1_000_000);
+        return Ratio::new(
+            us.clamp(i64::MIN as i128, i64::MAX as i128) as i64,
+            1_000_000,
+        );
     }
     Ratio::new(num as i64, den as i64)
 }
@@ -131,10 +136,15 @@ pub fn make_adjusted_segment_times(
             if s <= eps {
                 s = -pad;
             }
-            if container_duration > Ratio::from_integer(0) && e >= sub_ratios_safe(container_duration, eps) {
+            if container_duration > Ratio::from_integer(0)
+                && e >= sub_ratios_safe(container_duration, eps)
+            {
                 e = add_ratios_safe(container_duration, pad);
             }
-            (add_ratios_safe(s, container_start), add_ratios_safe(e, container_start))
+            (
+                add_ratios_safe(s, container_start),
+                add_ratios_safe(e, container_start),
+            )
         })
         .collect()
 }
@@ -163,7 +173,10 @@ pub fn make_cut_segments(
     }
 
     let tail_pad = Ratio::new(1, 10_000);
-    let end_sentinel = add_ratios_safe(add_ratios_safe(container_start, container_duration), tail_pad);
+    let end_sentinel = add_ratios_safe(
+        add_ratios_safe(container_start, container_duration),
+        tail_pad,
+    );
     let mut source_cutpoints = Vec::with_capacity(n + 1);
     source_cutpoints.extend_from_slice(&gop_start_times_pts_s[..n]);
     let last_gop_start = gop_start_times_pts_s[n - 1];
@@ -259,7 +272,12 @@ impl PacketTimestampFixer {
     /// 2. Enforces strict `dts > last_dts`.
     /// 3. Enforces `pts >= dts` when PTS is present.
     /// 4. Backfills missing/zero `duration` using the most recent valid frame duration.
-    pub fn fix(&mut self, pts: Option<i64>, mut dts: Option<i64>, duration: i64) -> (Option<i64>, i64, i64) {
+    pub fn fix(
+        &mut self,
+        pts: Option<i64>,
+        mut dts: Option<i64>,
+        duration: i64,
+    ) -> (Option<i64>, i64, i64) {
         if let Some(d) = dts
             && (!(-900_000..=1_000_000_000_000).contains(&d))
         {
@@ -341,13 +359,19 @@ mod tests {
 
         assert_eq!(segs.len(), 4);
         assert!(segs[0].require_recode);
-        assert_eq!((segs[0].start_time, segs[0].end_time), (Ratio::from_integer(1), Ratio::from_integer(2)));
+        assert_eq!(
+            (segs[0].start_time, segs[0].end_time),
+            (Ratio::from_integer(1), Ratio::from_integer(2))
+        );
         assert!(!segs[1].require_recode);
         assert_eq!(segs[1].gop_index, 1);
         assert!(!segs[2].require_recode);
         assert_eq!(segs[2].gop_index, 2);
         assert!(segs[3].require_recode);
-        assert_eq!((segs[3].start_time, segs[3].end_time), (Ratio::from_integer(6), Ratio::new(13, 2)));
+        assert_eq!(
+            (segs[3].start_time, segs[3].end_time),
+            (Ratio::from_integer(6), Ratio::new(13, 2))
+        );
     }
 
     #[test]

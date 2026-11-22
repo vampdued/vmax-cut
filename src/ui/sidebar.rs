@@ -12,7 +12,10 @@ use crate::theme::{self, Icon};
 
 #[derive(Debug, Clone)]
 pub enum SidebarAction {
-    SelectSegment { uid: String, additive: bool },
+    SelectSegment {
+        uid: String,
+        additive: bool,
+    },
     JumpTo(f64),
     PlayClip(String),
     PreviewAll,
@@ -73,7 +76,11 @@ pub fn show_sidebar(
 
     // Header: `Clips` + fixed-width right-aligned count badge (zero shift as count grows)
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Clips").strong().color(theme::TEXT_PRIMARY));
+        ui.label(
+            egui::RichText::new("Clips")
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let count_lbl = match segments.len() {
                 0 => "0 clips".to_string(),
@@ -107,7 +114,10 @@ pub fn show_sidebar(
                     if segments.is_empty() {
                         ui.add_space(list_height * 0.34);
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("No clips marked.").color(theme::TEXT_SECONDARY));
+                            ui.label(
+                                egui::RichText::new("No clips marked.")
+                                    .color(theme::TEXT_SECONDARY),
+                            );
                             ui.label(
                                 egui::RichText::new("Press I and O to mark a clip range.")
                                     .small()
@@ -117,7 +127,11 @@ pub fn show_sidebar(
                     }
                     for seg in segments {
                         let selected = selected_uids.contains(&seg.uid);
-                        let fill = if selected { theme::ACCENT } else { theme::BG_ELEVATED };
+                        let fill = if selected {
+                            theme::ACCENT
+                        } else {
+                            theme::BG_ELEVATED
+                        };
                         let sub_col = if selected {
                             theme::TEXT_MUTED_ON_ACCENT
                         } else {
@@ -137,25 +151,41 @@ pub fn show_sidebar(
                         let resp = frame
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let (swatch_rect, _) =
-                                        ui.allocate_exact_size(Vec2::new(4.0, 30.0), egui::Sense::hover());
+                                    let (swatch_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(4.0, 30.0),
+                                        egui::Sense::hover(),
+                                    );
                                     let swatch_col = if selected {
                                         theme::TEXT_PRIMARY
                                     } else {
                                         theme::parse_hex_color(&seg.color)
                                     };
-                                    ui.painter().rect_filled(swatch_rect, CornerRadius::same(2), swatch_col);
+                                    ui.painter().rect_filled(
+                                        swatch_rect,
+                                        CornerRadius::same(2),
+                                        swatch_col,
+                                    );
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(&seg.name).strong().color(theme::TEXT_PRIMARY));
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(format!("{:.2}s", seg.duration()))
+                                            ui.label(
+                                                egui::RichText::new(&seg.name)
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{:.2}s",
+                                                            seg.duration()
+                                                        ))
                                                         .monospace()
                                                         .small()
                                                         .color(sub_col),
-                                                );
-                                            });
+                                                    );
+                                                },
+                                            );
                                         });
                                         ui.label(
                                             egui::RichText::new(format!(
@@ -177,7 +207,9 @@ pub fn show_sidebar(
                             resp.scroll_to_me(Some(egui::Align::Center));
                         }
                         if resp.clicked() {
-                            let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift);
+                            let additive = ui.input(|i| {
+                                i.modifiers.ctrl || i.modifiers.command || i.modifiers.shift
+                            });
                             actions.push(SidebarAction::SelectSegment {
                                 uid: seg.uid.clone(),
                                 additive,
@@ -204,7 +236,10 @@ pub fn show_sidebar(
                                 ui.horizontal(|ui| {
                                     for hex in SEGMENT_PALETTE {
                                         let col = theme::parse_hex_color(hex);
-                                        let (r, b) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+                                        let (r, b) = ui.allocate_exact_size(
+                                            Vec2::splat(18.0),
+                                            egui::Sense::click(),
+                                        );
                                         ui.painter().rect_filled(r, CornerRadius::same(4), col);
                                         if b.clicked() {
                                             if !selected {
@@ -213,7 +248,9 @@ pub fn show_sidebar(
                                                     additive: false,
                                                 });
                                             }
-                                            actions.push(SidebarAction::RecolorSelected(hex.to_string()));
+                                            actions.push(SidebarAction::RecolorSelected(
+                                                hex.to_string(),
+                                            ));
                                             ui.close_menu();
                                         }
                                     }
@@ -254,14 +291,23 @@ pub fn show_sidebar(
     let col_btn_w = ((ui.available_width() - 8.0) * 0.5).max(100.0);
     ui.horizontal(|ui| {
         let play_enabled = has_media && single_uid.is_some();
-        if theme::secondary_icon_label_button(ui, Icon::Play, "Play Clip", col_btn_w, play_enabled).clicked()
+        if theme::secondary_icon_label_button(ui, Icon::Play, "Play Clip", col_btn_w, play_enabled)
+            .clicked()
             && let Some(uid) = &single_uid
         {
             actions.push(SidebarAction::PlayClip(uid.clone()));
         }
 
         let prev_enabled = has_media && !segments.is_empty();
-        if theme::secondary_icon_label_button(ui, Icon::PreviewAll, "Preview All", col_btn_w, prev_enabled).clicked() {
+        if theme::secondary_icon_label_button(
+            ui,
+            Icon::PreviewAll,
+            "Preview All",
+            col_btn_w,
+            prev_enabled,
+        )
+        .clicked()
+        {
             actions.push(SidebarAction::PreviewAll);
         }
     });
@@ -274,7 +320,12 @@ pub fn show_sidebar(
         .and_then(|uid| segments.iter().find(|s| s.uid == uid));
     inspector.sync_from(single_seg);
 
-    ui.label(egui::RichText::new("Inspector").small().strong().color(theme::TEXT_SECONDARY));
+    ui.label(
+        egui::RichText::new("Inspector")
+            .small()
+            .strong()
+            .color(theme::TEXT_SECONDARY),
+    );
     ui.add_space(2.0);
     egui::Frame::new()
         .fill(theme::BG_ELEVATED)
@@ -284,7 +335,8 @@ pub fn show_sidebar(
             let enabled = single_seg.is_some();
             ui.add_enabled_ui(enabled, |ui| {
                 ui.horizontal(|ui| {
-                    let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
+                    let (lbl_r, _) =
+                        ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
                     ui.painter().text(
                         Pos2::new(lbl_r.left(), lbl_r.center().y),
                         Align2::LEFT_CENTER,
@@ -297,7 +349,8 @@ pub fn show_sidebar(
                             .hint_text("Clip name")
                             .desired_width(f32::INFINITY),
                     );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    if resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && let Some(seg) = single_seg
                     {
                         try_apply_inspector(seg, inspector, &mut actions);
@@ -305,7 +358,8 @@ pub fn show_sidebar(
                 });
 
                 ui.horizontal(|ui| {
-                    let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
+                    let (lbl_r, _) =
+                        ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
                     ui.painter().text(
                         Pos2::new(lbl_r.left(), lbl_r.center().y),
                         Align2::LEFT_CENTER,
@@ -318,17 +372,34 @@ pub fn show_sidebar(
                             .font(egui::TextStyle::Monospace)
                             .desired_width(124.0),
                     );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    if resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && let Some(seg) = single_seg
                     {
                         try_apply_inspector(seg, inspector, &mut actions);
                     }
-                    if theme::icon_button(ui, Icon::Pin, Vec2::splat(28.0), false, enabled, "Set In to playhead").clicked()
+                    if theme::icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(28.0),
+                        false,
+                        enabled,
+                        "Set In to playhead",
+                    )
+                    .clicked()
                         && let Some(seg) = single_seg
                     {
                         actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
                     }
-                    if theme::icon_button(ui, Icon::Jump, Vec2::splat(28.0), false, enabled, "Jump to In").clicked()
+                    if theme::icon_button(
+                        ui,
+                        Icon::Jump,
+                        Vec2::splat(28.0),
+                        false,
+                        enabled,
+                        "Jump to In",
+                    )
+                    .clicked()
                         && let Some(seg) = single_seg
                     {
                         actions.push(SidebarAction::JumpTo(seg.start_sec));
@@ -336,7 +407,8 @@ pub fn show_sidebar(
                 });
 
                 ui.horizontal(|ui| {
-                    let (lbl_r, _) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
+                    let (lbl_r, _) =
+                        ui.allocate_exact_size(Vec2::new(42.0, 22.0), egui::Sense::hover());
                     ui.painter().text(
                         Pos2::new(lbl_r.left(), lbl_r.center().y),
                         Align2::LEFT_CENTER,
@@ -349,17 +421,34 @@ pub fn show_sidebar(
                             .font(egui::TextStyle::Monospace)
                             .desired_width(124.0),
                     );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    if resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
                         && let Some(seg) = single_seg
                     {
                         try_apply_inspector(seg, inspector, &mut actions);
                     }
-                    if theme::icon_button(ui, Icon::Pin, Vec2::splat(28.0), false, enabled, "Set Out to playhead").clicked()
+                    if theme::icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(28.0),
+                        false,
+                        enabled,
+                        "Set Out to playhead",
+                    )
+                    .clicked()
                         && let Some(seg) = single_seg
                     {
                         actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
                     }
-                    if theme::icon_button(ui, Icon::Jump, Vec2::splat(28.0), false, enabled, "Jump to Out").clicked()
+                    if theme::icon_button(
+                        ui,
+                        Icon::Jump,
+                        Vec2::splat(28.0),
+                        false,
+                        enabled,
+                        "Jump to Out",
+                    )
+                    .clicked()
                         && let Some(seg) = single_seg
                     {
                         actions.push(SidebarAction::JumpTo(seg.end_sec));
@@ -374,7 +463,12 @@ pub fn show_sidebar(
                     } else {
                         "Length:  --".to_string()
                     };
-                    ui.label(egui::RichText::new(len_text).monospace().small().color(theme::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new(len_text)
+                            .monospace()
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
                     if let Some(seg) = single_seg {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Apply").clicked() {
@@ -384,7 +478,10 @@ pub fn show_sidebar(
                     }
                 });
 
-                let (err_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), egui::Sense::hover());
+                let (err_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 16.0),
+                    egui::Sense::hover(),
+                );
                 if let Some(err) = &inspector.error {
                     ui.painter().text(
                         Pos2::new(err_rect.left(), err_rect.center().y),
@@ -400,8 +497,15 @@ pub fn show_sidebar(
     actions
 }
 
-fn try_apply_inspector(seg: &Segment, inspector: &mut InspectorDraft, actions: &mut Vec<SidebarAction>) {
-    match (parse_timecode(&inspector.start_text), parse_timecode(&inspector.end_text)) {
+fn try_apply_inspector(
+    seg: &Segment,
+    inspector: &mut InspectorDraft,
+    actions: &mut Vec<SidebarAction>,
+) {
+    match (
+        parse_timecode(&inspector.start_text),
+        parse_timecode(&inspector.end_text),
+    ) {
         (Ok(s), Ok(e)) if e - s >= 0.01 => {
             inspector.error = None;
             actions.push(SidebarAction::UpdateSegment {

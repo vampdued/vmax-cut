@@ -315,7 +315,9 @@ mod tests {
         assert!(!is_annexb(&avcc));
 
         // Annex-B 4-byte + 3-byte start codes: AUD(9) + non-IDR(1)
-        let annexb = vec![0x00, 0x00, 0x00, 0x01, 0x09, 0xF0, 0x00, 0x00, 0x01, 0x41, 0x9A];
+        let annexb = vec![
+            0x00, 0x00, 0x00, 0x01, 0x09, 0xF0, 0x00, 0x00, 0x01, 0x41, 0x9A,
+        ];
         assert!(is_annexb(&annexb));
         assert_eq!(get_h264_nal_unit_type(&annexb), Some(1));
         assert!(!is_safe_h264_keyframe_nal(Some(1)));

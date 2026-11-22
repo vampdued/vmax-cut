@@ -29,7 +29,9 @@ use num_rational::Ratio;
 use rsmpeg::ffi;
 
 use crate::core::models::{ExportJobConfig, TrackInfo};
-use crate::engine::av_util::{AvFrm, AvPkt, BsfCtx, CodecCtx, InputCtx, OutputCtx, codec_name_from_id, ff_err, is_eagain};
+use crate::engine::av_util::{
+    AvFrm, AvPkt, BsfCtx, CodecCtx, InputCtx, OutputCtx, codec_name_from_id, ff_err, is_eagain,
+};
 use crate::engine::export_plan::{plan_export_jobs, resolve_selected_tracks};
 use crate::engine::nal_tools::{
     build_x265_params_from_extradata, get_h264_nal_unit_type, get_h265_nal_unit_type, is_annexb,
@@ -65,7 +67,10 @@ impl PartialOrd for FrameHeapItem {
 impl Ord for FrameHeapItem {
     fn cmp(&self, other: &Self) -> CmpOrdering {
         // Reverse ordering so BinaryHeap acts as a min-heap on (pts, seq).
-        other.pts.cmp(&self.pts).then_with(|| other.seq.cmp(&self.seq))
+        other
+            .pts
+            .cmp(&self.pts)
+            .then_with(|| other.seq.cmp(&self.seq))
     }
 }
 
@@ -86,7 +91,6 @@ struct ScannedContainer {
     gop_leading_end_dts: Vec<Option<i64>>,
     gop_has_rasl: Vec<bool>,
 }
-
 
 fn scan_container(
     path: &Path,
@@ -158,7 +162,9 @@ fn scan_container(
 
         if manual_duration_calc && pkt.duration() > 0 {
             let end_pts = pts.saturating_add(pkt.duration());
-            let entry = max_end_pts_by_stream.entry(pkt.stream_index()).or_insert(end_pts);
+            let entry = max_end_pts_by_stream
+                .entry(pkt.stream_index())
+                .or_insert(end_pts);
             if end_pts > *entry {
                 *entry = end_pts;
             }
@@ -284,7 +290,13 @@ fn scan_container(
         }
     }
 
-    on_progress(0.15, format!("Indexed {} GOPs for Smart Cut...", gop_start_times_dts.len()));
+    on_progress(
+        0.15,
+        format!(
+            "Indexed {} GOPs for Smart Cut...",
+            gop_start_times_dts.len()
+        ),
+    );
 
     Ok(ScannedContainer {
         video_stream_idx,
@@ -374,21 +386,28 @@ impl VideoCutter {
         };
 
         // Select remux bitstream filter (SmartCut invariant #3)
-        let bsf_name = if orig_codec_name == "h264" && !is_annexb(&in_extradata) {
-            "h264_mp4toannexb"
-        } else if (orig_codec_name == "hevc" || orig_codec_name == "h265") && !is_annexb(&in_extradata) {
-            "hevc_mp4toannexb"
-        } else if matches!(
-            orig_codec_name.as_str(),
-            "mpeg4" | "msmpeg4v3" | "msmpeg4v2" | "msmpeg4v1"
-        ) {
-            "dump_extra"
-        } else {
-            "null"
-        };
+        let bsf_name =
+            if orig_codec_name == "h264" && !in_extradata.is_empty() && !is_annexb(&in_extradata) {
+                "h264_mp4toannexb"
+            } else if (orig_codec_name == "hevc" || orig_codec_name == "h265")
+                && !in_extradata.is_empty()
+                && !is_annexb(&in_extradata)
+            {
+                "hevc_mp4toannexb"
+            } else if matches!(
+                orig_codec_name.as_str(),
+                "mpeg4" | "msmpeg4v3" | "msmpeg4v2" | "msmpeg4v1"
+            ) {
+                "dump_extra"
+            } else {
+                "null"
+            };
 
         let in_tb_av = unsafe { (*in_st).time_base };
         let bsf = BsfCtx::new(bsf_name, in_par, in_tb_av)?;
+        if bsf_name != "null" {
+            bsf.copy_par_out_to(unsafe { (*out_st).codecpar })?;
+        }
 
         // Normalize output codec tag for MP4/MOV/MKV compatibility (SmartCut invariant #4)
         normalize_output_codec_tag(out_st, out_ctx, in_par, &orig_codec_name);
@@ -396,7 +415,9 @@ impl VideoCutter {
         // Open video decoder with frame-level multithreading
         let dec = unsafe { ffi::avcodec_find_decoder(in_codec_id) };
         if dec.is_null() {
-            return Err(format!("No FFmpeg decoder found for codec '{orig_codec_name}'."));
+            return Err(format!(
+                "No FFmpeg decoder found for codec '{orig_codec_name}'."
+            ));
         }
         let mut decoder = CodecCtx::alloc(dec)?;
         let par_ret = unsafe { ffi::avcodec_parameters_to_context(decoder.ptr, in_par) };
@@ -438,7 +459,9 @@ impl VideoCutter {
             is_first_remuxed_segment: true,
             enc_width: unsafe { (*out_par).width },
             enc_height: unsafe { (*out_par).height },
-            enc_pix_fmt: unsafe { std::mem::transmute::<i32, ffi::AVPixelFormat>((*out_par).format) },
+            enc_pix_fmt: unsafe {
+                std::mem::transmute::<i32, ffi::AVPixelFormat>((*out_par).format)
+            },
             enc_sar: unsafe { (*out_par).sample_aspect_ratio },
             enc_rate: guessed_rate,
             enc_bit_rate: unsafe { (*out_par).bit_rate },
@@ -639,7 +662,8 @@ impl VideoCutter {
         let dst_fmt = unsafe { (*enc.ptr).pix_fmt };
         let src_w = frame.width();
         let src_h = frame.height();
-        let src_fmt = unsafe { std::mem::transmute::<i32, ffi::AVPixelFormat>((*frame.ptr).format) };
+        let src_fmt =
+            unsafe { std::mem::transmute::<i32, ffi::AVPixelFormat>((*frame.ptr).format) };
         if src_w == dst_w && src_h == dst_h && src_fmt == dst_fmt {
             return Ok(frame);
         }
@@ -866,7 +890,8 @@ impl VideoCutter {
         self.ensure_encoder()?;
 
         let seg_start_pts = seconds_to_ticks(s.start_time, self.in_tb.0, self.in_tb.1);
-        let decoder_priming_dts = (s.gop_index > 0).then(|| scanned.gop_start_times_dts[s.gop_index - 1]);
+        let decoder_priming_dts =
+            (s.gop_index > 0).then(|| scanned.gop_start_times_dts[s.gop_index - 1]);
 
         let mut collected_packets: Vec<AvPkt> = Vec::new();
         let all_frames = self.fetch_frames(
@@ -969,9 +994,14 @@ impl VideoCutter {
             }
             let in_dts = pkt.dts().unwrap_or(NO_DTS_SENTINEL);
             if pkt.pts().is_none() || in_dts < target_dts {
-                let diff_sec = pts_to_seconds(target_dts.saturating_sub(in_dts), self.in_tb.0, self.in_tb.1);
+                let diff_sec = pts_to_seconds(
+                    target_dts.saturating_sub(in_dts),
+                    self.in_tb.0,
+                    self.in_tb.1,
+                );
                 if in_dts > 0 && diff_sec > Ratio::from_integer(120) {
-                    let back_ticks = seconds_to_ticks(Ratio::from_integer(30), self.in_tb.0, self.in_tb.1);
+                    let back_ticks =
+                        seconds_to_ticks(Ratio::from_integer(30), self.in_tb.0, self.in_tb.1);
                     let seek_ts = target_dts.saturating_sub(back_ticks);
                     let _ = self.input.seek_stream(self.in_stream_idx as i32, seek_ts);
                     self.saved_pkt = None;
@@ -1118,7 +1148,10 @@ impl VideoCutter {
     }
 }
 
-fn find_video_encoder(codec_name: &str, codec_id: ffi::AVCodecID) -> Result<*const ffi::AVCodec, String> {
+fn find_video_encoder(
+    codec_name: &str,
+    codec_id: ffi::AVCodecID,
+) -> Result<*const ffi::AVCodec, String> {
     let preferred_name = match codec_name {
         "h264" => Some("libx264"),
         "hevc" | "h265" => Some("libx265"),
@@ -1136,7 +1169,9 @@ fn find_video_encoder(codec_name: &str, codec_id: ffi::AVCodecID) -> Result<*con
     }
     let enc = unsafe { ffi::avcodec_find_encoder(codec_id) };
     if enc.is_null() {
-        Err(format!("No FFmpeg video encoder available for '{codec_name}'."))
+        Err(format!(
+            "No FFmpeg video encoder available for '{codec_name}'."
+        ))
     } else {
         Ok(enc)
     }
@@ -1165,7 +1200,10 @@ fn normalize_output_codec_tag(
     in_codec_name: &str,
 ) {
     let fmt = out_ctx.format_name();
-    let is_mp4_mov_mkv = fmt.contains("mp4") || fmt.contains("mov") || fmt.contains("matroska") || fmt.contains("webm");
+    let is_mp4_mov_mkv = fmt.contains("mp4")
+        || fmt.contains("mov")
+        || fmt.contains("matroska")
+        || fmt.contains("webm");
     let is_mp4_or_mov = fmt.contains("mp4") || fmt.contains("mov");
     let in_tag = unsafe { (*in_par).codec_tag };
     let out_par = unsafe { (*out_st).codecpar };
@@ -1316,7 +1354,8 @@ impl AudioSubStreamer {
             Some(prev) => sub_ratios_safe(s.start_time, prev) > Ratio::from_integer(10),
         };
         if should_seek {
-            let seek_sec = sub_ratios_safe(s.start_time, Ratio::from_integer(2)).max(Ratio::from_integer(0));
+            let seek_sec =
+                sub_ratios_safe(s.start_time, Ratio::from_integer(2)).max(Ratio::from_integer(0));
             let seek_ts = seconds_to_ticks(seek_sec, 1, ffi::AV_TIME_BASE as i64);
             if self.input.seek_stream(-1, seek_ts).is_ok() {
                 for st in self.tracks.values_mut() {
@@ -1345,7 +1384,13 @@ impl AudioSubStreamer {
                     st.lookahead.pop_front();
                 } else if p_pts < end_pts {
                     if let Some(pkt) = st.lookahead.pop_front()
-                        && let Some(shifted) = shift_audio_or_sub_pkt(pkt, st, s, end_pts, self.segment_start_in_output)
+                        && let Some(shifted) = shift_audio_or_sub_pkt(
+                            pkt,
+                            st,
+                            s,
+                            end_pts,
+                            self.segment_start_in_output,
+                        )
                     {
                         out_packets.push(shifted);
                     }
@@ -1361,7 +1406,11 @@ impl AudioSubStreamer {
         // once all audio tracks—or container read position—pass end_time, we stop.)
         let mut pkt = AvPkt::new()?;
         let all_audio_done = |tracks: &HashMap<i32, StreamTrackState>| -> bool {
-            active_audio_count > 0 && tracks.values().filter(|t| !t.is_subtitle).all(|t| t.reached_segment_end)
+            active_audio_count > 0
+                && tracks
+                    .values()
+                    .filter(|t| !t.is_subtitle)
+                    .all(|t| t.reached_segment_end)
         };
 
         while !self.eof && !all_audio_done(&self.tracks) {
@@ -1406,7 +1455,13 @@ impl AudioSubStreamer {
                 st.lookahead.push_back(pkt.clone_clean()?);
                 continue;
             }
-            if let Some(shifted) = shift_audio_or_sub_pkt(pkt.clone_clean()?, st, s, end_pts, self.segment_start_in_output) {
+            if let Some(shifted) = shift_audio_or_sub_pkt(
+                pkt.clone_clean()?,
+                st,
+                s,
+                end_pts,
+                self.segment_start_in_output,
+            ) {
                 out_packets.push(shifted);
             }
         }
@@ -1444,8 +1499,20 @@ fn shift_audio_or_sub_pkt(
     let orig_dts = pkt.dts().unwrap_or(orig_pts);
 
     let seg_start_in = seconds_to_ticks(s.start_time, st.in_tb.0, st.in_tb.1);
-    let mut new_pts = rescale_offset_ts(orig_pts, seg_start_in, st.in_tb, st.out_tb, segment_start_in_output);
-    let mut new_dts = rescale_offset_ts(orig_dts, seg_start_in, st.in_tb, st.out_tb, segment_start_in_output);
+    let mut new_pts = rescale_offset_ts(
+        orig_pts,
+        seg_start_in,
+        st.in_tb,
+        st.out_tb,
+        segment_start_in_output,
+    );
+    let mut new_dts = rescale_offset_ts(
+        orig_dts,
+        seg_start_in,
+        st.in_tb,
+        st.out_tb,
+        segment_start_in_output,
+    );
 
     if st.is_subtitle {
         if new_pts < st.prev_pts {
@@ -1484,7 +1551,6 @@ fn shift_audio_or_sub_pkt(
 // Public Entrypoint wired directly into `export_runner.rs`
 // ---------------------------------------------------------------------------
 
-
 /// Run native in-process SmartCut export for all segments in `cfg`.
 /// - When `cfg.merge == true`, stitches all segments into a single output file in one pass (no temp files / concat).
 /// - When `cfg.merge == false`, writes one SmartCut output file per segment.
@@ -1509,8 +1575,11 @@ pub fn run_smart_cut_export(
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
     fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
 
-    let selected =
-        resolve_selected_tracks(&cfg.media.tracks, &cfg.selected_track_ids, &cfg.lang_priority);
+    let selected = resolve_selected_tracks(
+        &cfg.media.tracks,
+        &cfg.selected_track_ids,
+        &cfg.lang_priority,
+    );
     let selected_audio = selected.audio;
     let selected_subs = selected.subtitles;
 
@@ -1534,7 +1603,8 @@ pub fn run_smart_cut_export(
             return Err("Export cancelled by user.".to_string());
         }
 
-        let adjusted = make_adjusted_segment_times(&raw_ranges, scanned.start_time, scanned.duration);
+        let adjusted =
+            make_adjusted_segment_times(&raw_ranges, scanned.start_time, scanned.duration);
         let cut_segments = make_cut_segments(
             &scanned.gop_start_times_pts_s,
             &scanned.gop_start_times_dts,
@@ -1609,7 +1679,8 @@ fn execute_single_smart_cut_file(
         None
     };
 
-    let mut audio_sub = AudioSubStreamer::new(input_path, selected_audio, selected_subs, &mut out_ctx)?;
+    let mut audio_sub =
+        AudioSubStreamer::new(input_path, selected_audio, selected_subs, &mut out_ctx)?;
 
     out_ctx.write_header()?;
 
@@ -1624,7 +1695,11 @@ fn execute_single_smart_cut_file(
         if cancel.load(Ordering::Acquire) {
             return Err("Export cancelled by user.".to_string());
         }
-        let action = if seg.require_recode { "Re-encoding edge" } else { "Remuxing GOP" };
+        let action = if seg.require_recode {
+            "Re-encoding edge"
+        } else {
+            "Remuxing GOP"
+        };
         on_progress(
             idx as f32 / total as f32,
             format!("Smart Cut: {action} {} of {}...", idx + 1, total),

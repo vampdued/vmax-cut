@@ -18,7 +18,11 @@ pub fn clamp_time(seconds: f64, duration: f64) -> f64 {
 
 /// Format PTS seconds into `HH:MM:SS.mmm` (or `HH:MM:SS`) without negative-zero glitches.
 pub fn format_timecode(seconds: f64, include_ms: bool) -> String {
-    let sec = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    let sec = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
     let total_ms = (sec * 1000.0).round() as u64;
     let ms = total_ms % 1000;
     let total_sec = total_ms / 1000;
@@ -49,14 +53,24 @@ pub fn parse_timecode(text: &str) -> Result<f64, String> {
     let parts: Vec<&str> = stripped.split(':').collect();
     let (hours, minutes, secs) = match parts.as_slice() {
         [m_str, s_str] => {
-            let m: u64 = m_str.parse().map_err(|_| format!("Invalid minutes in '{text}'"))?;
-            let s: f64 = s_str.parse().map_err(|_| format!("Invalid seconds in '{text}'"))?;
+            let m: u64 = m_str
+                .parse()
+                .map_err(|_| format!("Invalid minutes in '{text}'"))?;
+            let s: f64 = s_str
+                .parse()
+                .map_err(|_| format!("Invalid seconds in '{text}'"))?;
             (0u64, m, s)
         }
         [h_str, m_str, s_str] => {
-            let h: u64 = h_str.parse().map_err(|_| format!("Invalid hours in '{text}'"))?;
-            let m: u64 = m_str.parse().map_err(|_| format!("Invalid minutes in '{text}'"))?;
-            let s: f64 = s_str.parse().map_err(|_| format!("Invalid seconds in '{text}'"))?;
+            let h: u64 = h_str
+                .parse()
+                .map_err(|_| format!("Invalid hours in '{text}'"))?;
+            let m: u64 = m_str
+                .parse()
+                .map_err(|_| format!("Invalid minutes in '{text}'"))?;
+            let s: f64 = s_str
+                .parse()
+                .map_err(|_| format!("Invalid seconds in '{text}'"))?;
             (h, m, s)
         }
         _ => return Err(format!("Invalid timecode format: '{text}'")),
@@ -162,10 +176,22 @@ mod tests {
     #[test]
     fn test_keyframe_snapping_directions() {
         let kfs = [0.0, 2.0, 4.0, 6.0, 8.0];
-        assert_eq!(snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::Nearest), 4.0);
-        assert_eq!(snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::Before), 2.0);
-        assert_eq!(snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::After), 4.0);
-        assert_eq!(snap_to_nearest_keyframe(3.7, &kfs, Some(0.1), SnapDirection::Nearest), 3.7);
+        assert_eq!(
+            snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::Nearest),
+            4.0
+        );
+        assert_eq!(
+            snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::Before),
+            2.0
+        );
+        assert_eq!(
+            snap_to_nearest_keyframe(3.7, &kfs, None, SnapDirection::After),
+            4.0
+        );
+        assert_eq!(
+            snap_to_nearest_keyframe(3.7, &kfs, Some(0.1), SnapDirection::Nearest),
+            3.7
+        );
     }
 
     #[test]

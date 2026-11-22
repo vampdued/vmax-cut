@@ -18,9 +18,7 @@ use rsmpeg::ffi;
 
 use crate::config::thumbnail_cache_dir;
 use crate::core::models::MediaGenerationId;
-use crate::engine::av_util::{
-    AvFrm, AvPkt, CodecCtx, InputCtx, av_rational_to_f64, is_eagain,
-};
+use crate::engine::av_util::{AvFrm, AvPkt, CodecCtx, InputCtx, av_rational_to_f64, is_eagain};
 use crate::engine::{WorkerMessage, media_cache_key};
 
 const THUMB_HEIGHT: i32 = 56;
@@ -157,11 +155,8 @@ pub fn spawn_thumbnail_worker(
                             completed_count.fetch_add(1, Ordering::AcqRel) + 1
                         };
 
-                        let should_emit = done == 4
-                            || done == 8
-                            || done == 16
-                            || done % 12 == 0
-                            || done == count;
+                        let should_emit =
+                            done == 4 || done == 8 || done == 16 || done % 12 == 0 || done == count;
                         if should_emit && !cancel.load(Ordering::Acquire) {
                             let snapshot: Vec<(f64, Vec<u8>, u32, u32)> = {
                                 let map = results.lock().unwrap();
@@ -309,7 +304,12 @@ fn scale_frame_to_rgba(frm: &AvFrm, dst_h: i32) -> Option<(Vec<u8>, u32, u32)> {
 
     let stride = dst_w * 4;
     let mut rgba = vec![0u8; (stride as usize) * (dst_h as usize)];
-    let mut dst_data = [rgba.as_mut_ptr(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()];
+    let mut dst_data = [
+        rgba.as_mut_ptr(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+        ptr::null_mut(),
+    ];
     let dst_linesize = [stride, 0, 0, 0];
 
     unsafe {

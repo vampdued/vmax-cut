@@ -149,11 +149,21 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = Vec2::new(6.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
     style.spacing.window_margin = egui::Margin::same(14);
-    style.text_styles.insert(TextStyle::Heading, FontId::proportional(17.0));
-    style.text_styles.insert(TextStyle::Body, FontId::proportional(13.0));
-    style.text_styles.insert(TextStyle::Button, FontId::proportional(12.5));
-    style.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
-    style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, FontId::proportional(17.0));
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(12.5));
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::proportional(11.5));
+    style
+        .text_styles
+        .insert(TextStyle::Monospace, FontId::monospace(12.5));
     ctx.set_style(style);
 }
 
@@ -305,11 +315,19 @@ fn icon_button_styled(
     enabled: bool,
     tooltip: &str,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let fill = if active && enabled {
         if subtle_active {
-            if resp.hovered() { BG_CONTROL_ACTIVE } else { BG_CONTROL }
+            if resp.hovered() {
+                BG_CONTROL_ACTIVE
+            } else {
+                BG_CONTROL
+            }
         } else if resp.hovered() {
             ACCENT_HOVER
         } else {
@@ -378,10 +396,21 @@ pub fn icon_label_button(
     enabled: bool,
 ) -> Response {
     let font = FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, TEXT_PRIMARY);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, TEXT_PRIMARY);
     let w = 28.0 + galley.size().x + 12.0;
     let h = 30.0;
-    icon_label_button_sized(ui, icon, label, Vec2::new(w, h), active, primary, false, enabled)
+    icon_label_button_sized(
+        ui,
+        icon,
+        label,
+        Vec2::new(w, h),
+        active,
+        primary,
+        false,
+        enabled,
+    )
 }
 
 /// Fixed-width centered tonal NLE Phosphor icon + label button (zero shift when cycling short labels).
@@ -393,11 +422,19 @@ pub fn icon_label_button_fixed(
     active: bool,
     enabled: bool,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), sense);
 
     let fill = if active && enabled {
-        if resp.hovered() { BG_CONTROL_HOVER } else { BG_CONTROL }
+        if resp.hovered() {
+            BG_CONTROL_HOVER
+        } else {
+            BG_CONTROL
+        }
     } else if enabled && resp.is_pointer_button_down_on() {
         BG_CONTROL_ACTIVE
     } else if enabled && resp.hovered() {
@@ -442,7 +479,9 @@ pub fn icon_label_button_fixed(
     };
 
     let font = FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, text_fg);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, text_fg);
     let icon_w = 15.0_f32;
     let gap = 5.0_f32;
     let total_w = icon_w + gap + galley.size().x;
@@ -456,7 +495,10 @@ pub fn icon_label_button_fixed(
         icon_fg,
     );
     ui.painter().galley(
-        Pos2::new(start_x + icon_w + gap, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(
+            start_x + icon_w + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
         text_fg,
     );
@@ -471,7 +513,16 @@ pub fn secondary_icon_label_button(
     width: f32,
     enabled: bool,
 ) -> Response {
-    icon_label_button_sized(ui, icon, label, Vec2::new(width, 30.0), false, false, true, enabled)
+    icon_label_button_sized(
+        ui,
+        icon,
+        label,
+        Vec2::new(width, 30.0),
+        false,
+        false,
+        true,
+        enabled,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -485,7 +536,11 @@ fn icon_label_button_sized(
     secondary_filled: bool,
     enabled: bool,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
 
     let fill = if primary && enabled {
@@ -580,13 +635,7 @@ pub fn fixed_mono_badge(
     } else {
         FontId::monospace(11.5)
     };
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        text_color,
-    );
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, text_color);
     rect
 }
 

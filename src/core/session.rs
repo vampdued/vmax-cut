@@ -58,7 +58,11 @@ impl EditingSession {
     }
 
     /// Load a VMAX Cut JSON project file, replacing segments and returning the referenced video path.
-    pub fn load_project_from_file(&mut self, path: &Path, fallback_fps: f64) -> Result<PathBuf, String> {
+    pub fn load_project_from_file(
+        &mut self,
+        path: &Path,
+        fallback_fps: f64,
+    ) -> Result<PathBuf, String> {
         let (video_path, cut_mode, segments) = SegmentStore::load_project_json(path, fallback_fps)?;
         self.current_project_path = Some(path.to_path_buf());
         self.pending_in = None;
@@ -124,8 +128,13 @@ impl EditingSession {
         let color = self.store.next_color();
         let seg = Segment::new(s, e, color, "");
         let uid = seg.uid.clone();
-        self.undo
-            .push(UndoCommand::Add { segment: seg, index: None }, &mut self.store)?;
+        self.undo.push(
+            UndoCommand::Add {
+                segment: seg,
+                index: None,
+            },
+            &mut self.store,
+        )?;
         self.selected_uids.clear();
         self.selected_uids.insert(uid.clone());
         Ok(uid)
@@ -203,9 +212,17 @@ impl EditingSession {
             return Ok(0);
         }
         let count = cmds.len();
-        let label = format!("Recolor {count} {}", if count == 1 { "Clip" } else { "Clips" });
-        self.undo
-            .push(UndoCommand::Batch { label, commands: cmds }, &mut self.store)?;
+        let label = format!(
+            "Recolor {count} {}",
+            if count == 1 { "Clip" } else { "Clips" }
+        );
+        self.undo.push(
+            UndoCommand::Batch {
+                label,
+                commands: cmds,
+            },
+            &mut self.store,
+        )?;
         Ok(count)
     }
 
@@ -279,7 +296,12 @@ mod tests {
         assert_eq!(session.store.len(), 2);
 
         // Select both and merge -> back to 1 clip [2..10]
-        session.selected_uids = session.store.segments().iter().map(|s| s.uid.clone()).collect();
+        session.selected_uids = session
+            .store
+            .segments()
+            .iter()
+            .map(|s| s.uid.clone())
+            .collect();
         let merged_uid = session.merge_selected().unwrap();
         assert_eq!(session.store.len(), 1);
         assert!(session.selected_uids.contains(&merged_uid));
@@ -333,12 +355,18 @@ mod tests {
 
         // Single clip loop
         assert_eq!(session.queue_clip(&u1), Some(2.0));
-        assert_eq!(session.tick_playback_queue(4.98, true), QueueStep::SeekAndPlay(2.0));
+        assert_eq!(
+            session.tick_playback_queue(4.98, true),
+            QueueStep::SeekAndPlay(2.0)
+        );
         assert_eq!(session.tick_playback_queue(4.98, false), QueueStep::Pause);
 
         // Multi-clip preview_all
         assert_eq!(session.queue_preview_all(60.0), Some(2.0));
-        assert_eq!(session.tick_playback_queue(4.99, false), QueueStep::SeekAndPlay(10.0));
+        assert_eq!(
+            session.tick_playback_queue(4.99, false),
+            QueueStep::SeekAndPlay(10.0)
+        );
         assert_eq!(session.tick_playback_queue(13.99, false), QueueStep::Pause);
     }
 }

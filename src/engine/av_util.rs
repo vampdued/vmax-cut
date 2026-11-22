@@ -219,7 +219,8 @@ impl OutputCtx {
         if out_st.is_null() {
             return Err("Failed to create output stream.".to_string());
         }
-        let ret = unsafe { ffi::avcodec_parameters_copy((*out_st).codecpar, (*in_stream).codecpar) };
+        let ret =
+            unsafe { ffi::avcodec_parameters_copy((*out_st).codecpar, (*in_stream).codecpar) };
         if ret < 0 {
             return Err(ff_err(ret, "avcodec_parameters_copy failed"));
         }
@@ -354,7 +355,11 @@ impl CodecCtx {
         Ok(ctx)
     }
 
-    pub fn open(&mut self, codec: *const ffi::AVCodec, options: &[(&str, &str)]) -> Result<(), String> {
+    pub fn open(
+        &mut self,
+        codec: *const ffi::AVCodec,
+        options: &[(&str, &str)],
+    ) -> Result<(), String> {
         let mut dict: *mut ffi::AVDictionary = ptr::null_mut();
         for &(k, v) in options {
             if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
@@ -497,6 +502,18 @@ impl BsfCtx {
             return Err(ff_err(init_ret, "av_bsf_init failed"));
         }
         Ok(Self { ptr })
+    }
+
+    pub fn copy_par_out_to(&self, out_par: *mut ffi::AVCodecParameters) -> Result<(), String> {
+        let ret = unsafe { ffi::avcodec_parameters_copy(out_par, (*self.ptr).par_out) };
+        if ret < 0 {
+            Err(ff_err(
+                ret,
+                "avcodec_parameters_copy from BSF par_out failed",
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn filter_packet(&mut self, pkt: Option<AvPkt>) -> Result<Vec<AvPkt>, String> {

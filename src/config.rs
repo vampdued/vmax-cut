@@ -88,7 +88,10 @@ pub fn app_root() -> PathBuf {
     if let Ok(exe) = env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        if parent.join("bin").exists() || parent.join("assets").exists() || parent.join("portable_mode").exists() {
+        if parent.join("bin").exists()
+            || parent.join("assets").exists()
+            || parent.join("portable_mode").exists()
+        {
             return parent.to_path_buf();
         }
     }
