@@ -1,5 +1,5 @@
-//! Integration tests for native in-process media workers:
-//! `probe.rs`, `thumbnails.rs`, `waveform.rs`, `cropdetect`, and `av_util::is_eagain`.
+//! Integration tests for Hybrid CLI media workers:
+//! `probe.rs`, `thumbnails.rs`, `waveform.rs`, and `detect_black_bars_cancellable`.
 
 mod common;
 
@@ -11,8 +11,7 @@ use crossbeam_channel::unbounded;
 
 use vmax_cut::core::models::MediaGenerationId;
 use vmax_cut::engine::WorkerMessage;
-use vmax_cut::engine::export_runner::detect_black_bars_cancellable;
-use vmax_cut::engine::probe::probe_media_cancellable;
+use vmax_cut::engine::probe::{detect_black_bars_cancellable, probe_media_cancellable};
 use vmax_cut::engine::thumbnails::spawn_thumbnail_worker;
 use vmax_cut::engine::waveform::{WAVEFORM_BUCKETS, spawn_waveform_worker};
 

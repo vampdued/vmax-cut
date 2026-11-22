@@ -246,7 +246,7 @@ pub fn show_export_dialog(
                             &mut state.video_mode,
                             ExportMode::SmartCut,
                             "Smart Cut",
-                            "Re-encodes only cut edges · built-in engine",
+                            "Re-encodes only cut edges · smart-media-cutter",
                             media.smart_cut_supported(),
                         );
                         mode_radio_row(

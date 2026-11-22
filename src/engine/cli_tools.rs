@@ -5,16 +5,50 @@
 //! so no other engine module touches `std::process::Command`.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use crate::config::resolve_tool;
+use crate::config::app_root;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Resolve an external tool binary (`ffmpeg`, `ffprobe`, `mpv`, `smart-media-cutter`, `smartcut`),
+/// preferring bundled `bin/` over `PATH`.
+pub fn resolve_tool(tool_name: &str) -> PathBuf {
+    let bin_dir = app_root().join("bin");
+    #[cfg(windows)]
+    {
+        if !tool_name.to_ascii_lowercase().ends_with(".exe") {
+            let exe = bin_dir.join(format!("{tool_name}.exe"));
+            if exe.is_file() {
+                return exe;
+            }
+        }
+    }
+    let direct = bin_dir.join(tool_name);
+    if direct.is_file() {
+        return direct;
+    }
+    PathBuf::from(tool_name)
+}
+
+/// Resolve external `mpv` player preferring bundled `bin/mpv(.exe)` then `PATH`.
+pub fn resolve_mpv() -> PathBuf {
+    resolve_tool("mpv")
+}
+
+/// Spawn a detached external GUI process (e.g. external `mpv` EDL preview) without capturing stdio.
+pub fn spawn_detached(program: &Path, args: &[String]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch '{}': {e}", program.display()))
+}
 
 /// Resolve `ffmpeg` preferring bundled `bin/ffmpeg(.exe)` then `PATH`.
 pub fn resolve_ffmpeg() -> PathBuf {

@@ -2,6 +2,7 @@
 //! external `ffmpeg`/`ffprobe` in `PATH` and `smart-media-cutter`/`smartcut` via `cli_tools`.
 
 pub mod cli_tools;
+pub mod coordinator;
 pub mod export_plan;
 pub mod export_runner;
 pub mod probe;

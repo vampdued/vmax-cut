@@ -242,25 +242,6 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))
 }
 
-/// Resolve an external tool binary (`ffmpeg`, `ffprobe`, `mpv`, `smartcut`), preferring bundled `bin/`.
-pub fn resolve_tool(tool_name: &str) -> PathBuf {
-    let bin_dir = app_root().join("bin");
-    #[cfg(windows)]
-    {
-        if !tool_name.to_ascii_lowercase().ends_with(".exe") {
-            let exe = bin_dir.join(format!("{tool_name}.exe"));
-            if exe.is_file() {
-                return exe;
-            }
-        }
-    }
-    let direct = bin_dir.join(tool_name);
-    if direct.is_file() {
-        return direct;
-    }
-    PathBuf::from(tool_name)
-}
-
 /// Cross-platform folder reveal (Audit Fix #7: works on Windows, macOS, and Linux).
 pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     let target = if path.is_file() {

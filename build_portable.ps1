@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-    Build a self-contained portable Windows release of VMAX Cut (Rust).
-    Zero external ffmpeg.exe, ffprobe.exe, or smartcut.exe binaries required.
+    Build a portable Windows release of VMAX Cut v3 (Rust).
+    Bundles vmax-cut.exe + libmpv-2.dll; uses ffmpeg/ffprobe (and optional smart-media-cutter)
+    from PATH or an optional sibling bin/ directory.
 .EXAMPLE
     .\build_portable.ps1 -Clean
 #>
 param(
     [switch]$Clean,
     [string]$MpvLibDir = "D:\libs\mpv",
-    [string]$FfmpegRoot = "D:\libs\ffmpeg",
     [string]$BinSourceDir = "bin"
 )
 
@@ -20,19 +20,6 @@ $ZipPath  = Join-Path $DistRoot "VMAXCut-v$Version-win64-portable.zip"
 
 if ($Clean -and (Test-Path $DistRoot)) {
     Remove-Item -Recurse -Force $DistRoot
-}
-
-# Auto-wire FFmpeg dev headers & import libs for rsmpeg/rusty_ffmpeg if not already in env
-if (-not $env:FFMPEG_LIBS_DIR -and (Test-Path (Join-Path $FfmpegRoot "lib"))) {
-    $env:FFMPEG_LIBS_DIR = Join-Path $FfmpegRoot "lib"
-}
-if (-not $env:FFMPEG_INCLUDE_DIR -and (Test-Path (Join-Path $FfmpegRoot "include"))) {
-    $env:FFMPEG_INCLUDE_DIR = Join-Path $FfmpegRoot "include"
-}
-$ffmpegBinDir = Join-Path $FfmpegRoot "bin"
-if (Test-Path $ffmpegBinDir) {
-    # Ensure FFmpeg runtime DLLs are discoverable during `cargo test`
-    $env:PATH = "$ffmpegBinDir;$env:PATH"
 }
 
 Write-Host "[1/4] Running unit tests..." -ForegroundColor Cyan
@@ -61,17 +48,8 @@ if (Test-Path $mpvDll) {
     Copy-Item (Join-Path $BinSourceDir "libmpv-2.dll") $StageDir -Force
 }
 
-# Copy FFmpeg shared runtime DLLs next to vmax-cut.exe (powers probe, thumbnails, waveform, SmartCut & all exports)
-if (Test-Path $ffmpegBinDir) {
-    foreach ($pattern in @("avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll", "avfilter-*.dll", "avdevice-*.dll", "postproc-*.dll")) {
-        Get-ChildItem -Path $ffmpegBinDir -Filter $pattern -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName $StageDir -Force
-        }
-    }
-}
-
 Write-Host "[4/4] Packaging $ZipPath..." -ForegroundColor Cyan
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 Compress-Archive -Path $StageDir -DestinationPath $ZipPath -CompressionLevel Optimal
 
-Write-Host "Done! Self-contained portable release ready at: $ZipPath" -ForegroundColor Green
+Write-Host "Done! Portable release ready at: $ZipPath" -ForegroundColor Green

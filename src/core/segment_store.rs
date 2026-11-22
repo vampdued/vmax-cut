@@ -88,7 +88,7 @@ impl SegmentStore {
     }
 
     pub fn add(&mut self, segment: Segment, index: Option<usize>) -> Result<usize, String> {
-        if segment.duration() < MIN_SEGMENT_DURATION {
+        if segment.duration() < MIN_SEGMENT_DURATION - 1e-9 {
             return Err("Segment duration must be at least 10 ms.".to_string());
         }
         let inserted = match index {
@@ -131,7 +131,7 @@ impl SegmentStore {
     }
 
     pub fn update(&mut self, uid: &str, mut updated: Segment) -> Result<Option<Segment>, String> {
-        if updated.duration() < MIN_SEGMENT_DURATION {
+        if updated.duration() < MIN_SEGMENT_DURATION - 1e-9 {
             return Err("Segment end time must be greater than start time.".to_string());
         }
         let Some(idx) = self.segments.iter().position(|s| s.uid == uid) else {

@@ -11,7 +11,9 @@ use serde::Deserialize;
 
 use crate::core::models::{MediaGenerationId, MediaInfo, TrackInfo};
 use crate::engine::WorkerMessage;
-use crate::engine::cli_tools::{resolve_ffprobe, run_cancellable_command, tail_error};
+use crate::engine::cli_tools::{
+    resolve_ffmpeg, resolve_ffprobe, run_cancellable_command, tail_error,
+};
 
 pub fn spawn_probe_worker(
     path: PathBuf,
@@ -232,4 +234,64 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         tracks,
         keyframes,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CropRect {
+    pub w: u32,
+    pub h: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+/// Detect letterbox/pillarbox black bars via `ffmpeg -vf cropdetect=24:16:0`.
+pub fn detect_black_bars_cancellable(
+    video_path: &Path,
+    duration: f64,
+    cancel: &AtomicBool,
+) -> Result<Option<CropRect>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Black-bar detection canceled.".to_string());
+    }
+    let ffmpeg = resolve_ffmpeg();
+    let probe_start = (duration * 0.25).max(0.0);
+    let args = vec![
+        "-ss".to_string(),
+        format!("{probe_start:.3}"),
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+        "-t".to_string(),
+        "3".to_string(),
+        "-an".to_string(),
+        "-sn".to_string(),
+        "-vf".to_string(),
+        "cropdetect=24:16:0".to_string(),
+        "-f".to_string(),
+        "null".to_string(),
+        "-".to_string(),
+    ];
+
+    let out = run_cancellable_command(&ffmpeg, &args, cancel, "Black-bar detection canceled.")?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut counts: HashMap<CropRect, usize> = HashMap::new();
+    for line in stderr.lines() {
+        if let Some(pos) = line.find("crop=") {
+            let token = line[pos + 5..].split_whitespace().next().unwrap_or("");
+            let nums: Vec<u32> = token.split(':').filter_map(|p| p.parse().ok()).collect();
+            if nums.len() == 4 && nums[0] >= 32 && nums[1] >= 32 {
+                let rect = CropRect {
+                    w: nums[0],
+                    h: nums[1],
+                    x: nums[2],
+                    y: nums[3],
+                };
+                *counts.entry(rect).or_insert(0) += 1;
+            }
+        }
+    }
+
+    Ok(counts
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(rect, _)| rect))
 }

@@ -8,7 +8,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::core::models::{CutMode, Segment};
-use crate::core::segment_store::SegmentStore;
+use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 use crate::core::timecode::{SnapDirection, clamp_time, snap_to_nearest_keyframe};
 use crate::core::undo::{UndoCommand, UndoStack};
 
@@ -23,13 +23,13 @@ pub enum QueueStep {
 /// Complete non-UI editing state for an open VMAX Cut project.
 #[derive(Debug, Default)]
 pub struct EditingSession {
-    pub store: SegmentStore,
-    pub undo: UndoStack,
-    pub selected_uids: HashSet<String>,
-    pub selection_anchor_uid: Option<String>,
-    pub pending_in: Option<f64>,
-    pub playback_queue: VecDeque<(f64, f64)>,
-    pub current_project_path: Option<PathBuf>,
+    store: SegmentStore,
+    undo: UndoStack,
+    selected_uids: HashSet<String>,
+    selection_anchor_uid: Option<String>,
+    pending_in: Option<f64>,
+    playback_queue: VecDeque<(f64, f64)>,
+    current_project_path: Option<PathBuf>,
 }
 
 impl EditingSession {
@@ -57,6 +57,220 @@ impl EditingSession {
 
     pub fn set_cut_mode(&mut self, mode: CutMode) {
         self.store.cut_mode = mode;
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        self.store.segments()
+    }
+
+    pub fn segment_count(&self) -> usize {
+        self.store.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.store.is_empty()
+    }
+
+    pub fn enabled_count(&self) -> usize {
+        self.store.enabled_count()
+    }
+
+    pub fn enabled_duration(&self) -> f64 {
+        self.store.enabled_duration()
+    }
+
+    pub fn cut_mode(&self) -> CutMode {
+        self.store.cut_mode
+    }
+
+    pub fn selected_uids(&self) -> &HashSet<String> {
+        &self.selected_uids
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected_uids.len()
+    }
+
+    pub fn is_selected(&self, uid: &str) -> bool {
+        self.selected_uids.contains(uid)
+    }
+
+    pub fn first_selected_uid(&self) -> Option<&str> {
+        self.selected_uids.iter().next().map(String::as_str)
+    }
+
+    pub fn get_segment(&self, uid: &str) -> Option<&Segment> {
+        self.store.get_by_uid(uid).map(|(_, s)| s)
+    }
+
+    pub fn pending_in(&self) -> Option<f64> {
+        self.pending_in
+    }
+
+    pub fn cancel_pending_in(&mut self) {
+        self.pending_in = None;
+    }
+
+    pub fn set_pending_in(&mut self, value: Option<f64>) {
+        self.pending_in = value;
+    }
+
+    pub fn current_project_path(&self) -> Option<&Path> {
+        self.current_project_path.as_deref()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    pub fn export_ranges(&self, media_duration: f64) -> Vec<(f64, f64)> {
+        self.store.export_ranges(media_duration)
+    }
+
+    pub fn export_ranges_with_scope(
+        &self,
+        media_duration: f64,
+        checked_only: bool,
+    ) -> Vec<(f64, f64)> {
+        self.store
+            .export_ranges_with_scope(media_duration, checked_only)
+    }
+
+    pub fn active_intervals(&self, media_duration: f64) -> Vec<(f64, f64)> {
+        self.store.active_intervals(media_duration)
+    }
+
+    /// Return the nearest segment boundary strictly before `time_pos`.
+    pub fn prev_boundary(&self, time_pos: f64) -> Option<f64> {
+        self.store
+            .sorted_boundaries()
+            .into_iter()
+            .rev()
+            .find(|&b| b < time_pos - 0.05)
+    }
+
+    /// Return the nearest segment boundary strictly after `time_pos`.
+    pub fn next_boundary(&self, time_pos: f64) -> Option<f64> {
+        self.store
+            .sorted_boundaries()
+            .into_iter()
+            .find(|&b| b > time_pos + 0.05)
+    }
+
+    /// Export all segments to CSV and return the number of exported clips.
+    pub fn export_csv_to_file(&self, path: &Path) -> Result<usize, String> {
+        if self.store.is_empty() {
+            return Err("No clips to export.".to_string());
+        }
+        self.store.export_csv(path)?;
+        Ok(self.store.len())
+    }
+
+    /// Replace segments and select the first clip (used by automated screenshot/demo harness).
+    pub fn load_demo_segments(&mut self, segments: Vec<Segment>) {
+        self.store.replace_all(segments);
+        self.undo.clear();
+        self.selected_uids.clear();
+        self.selection_anchor_uid = None;
+        if let Some(first) = self.store.segments().first() {
+            self.selected_uids.insert(first.uid.clone());
+            self.selection_anchor_uid = Some(first.uid.clone());
+        }
+    }
+
+    /// Undoably trim an existing segment's `[start_sec, end_sec]` bounds.
+    pub fn trim_segment(&mut self, uid: &str, start_sec: f64, end_sec: f64) -> Result<(), String> {
+        let (_, existing) = self
+            .store
+            .get_by_uid(uid)
+            .ok_or_else(|| "Segment not found.".to_string())?;
+        let mut updated = existing.clone();
+        updated.start_sec = start_sec;
+        updated.end_sec = end_sec;
+        self.undo.push(
+            UndoCommand::Update {
+                uid: uid.to_string(),
+                new_segment: updated,
+                old_segment: None,
+            },
+            &mut self.store,
+        )
+    }
+
+    /// Undoably update a segment's name and `[start_sec, end_sec]` bounds from the Inspector.
+    pub fn update_segment(
+        &mut self,
+        uid: &str,
+        name: String,
+        start_sec: f64,
+        end_sec: f64,
+    ) -> Result<(f64, f64), String> {
+        let (_, existing) = self
+            .store
+            .get_by_uid(uid)
+            .ok_or_else(|| "Segment not found.".to_string())?;
+        let mut updated = existing.clone();
+        updated.name = name;
+        updated.start_sec = start_sec;
+        updated.end_sec = end_sec;
+        self.undo.push(
+            UndoCommand::Update {
+                uid: uid.to_string(),
+                new_segment: updated,
+                old_segment: None,
+            },
+            &mut self.store,
+        )?;
+        Ok((start_sec, end_sec))
+    }
+
+    /// Undoably pin a segment's In point to `playhead_sec`, preserving `MIN_SEGMENT_DURATION`.
+    pub fn pin_start_to_playhead(&mut self, uid: &str, playhead_sec: f64) -> Result<(), String> {
+        let (_, existing) = self
+            .store
+            .get_by_uid(uid)
+            .ok_or_else(|| "Segment not found.".to_string())?;
+        let mut updated = existing.clone();
+        updated.start_sec = playhead_sec
+            .min(updated.end_sec - MIN_SEGMENT_DURATION)
+            .max(0.0);
+        self.undo.push(
+            UndoCommand::Update {
+                uid: uid.to_string(),
+                new_segment: updated,
+                old_segment: None,
+            },
+            &mut self.store,
+        )
+    }
+
+    /// Undoably pin a segment's Out point to `playhead_sec`, clamped to `duration`.
+    pub fn pin_end_to_playhead(
+        &mut self,
+        uid: &str,
+        playhead_sec: f64,
+        duration: f64,
+    ) -> Result<(), String> {
+        let (_, existing) = self
+            .store
+            .get_by_uid(uid)
+            .ok_or_else(|| "Segment not found.".to_string())?;
+        let mut updated = existing.clone();
+        updated.end_sec = playhead_sec
+            .max(updated.start_sec + MIN_SEGMENT_DURATION)
+            .min(duration);
+        self.undo.push(
+            UndoCommand::Update {
+                uid: uid.to_string(),
+                new_segment: updated,
+                old_segment: None,
+            },
+            &mut self.store,
+        )
     }
 
     /// Load a VMAX Cut JSON project file, replacing segments and returning the referenced video path.
@@ -422,6 +636,10 @@ impl EditingSession {
     }
 
     /// Queue a single clip for playback and return its start timestamp.
+    pub fn clear_playback_queue(&mut self) {
+        self.playback_queue.clear();
+    }
+
     pub fn queue_clip(&mut self, uid: &str) -> Option<f64> {
         let (_, seg) = self.store.get_by_uid(uid)?;
         let (s, e) = (seg.start_sec, seg.end_sec);
@@ -622,5 +840,36 @@ mod tests {
         assert_eq!(session.store.enabled_count(), 1);
         session.undo().unwrap();
         assert_eq!(session.store.enabled_count(), 3);
+    }
+
+    #[test]
+    fn test_sealed_trim_pin_and_boundary_navigation() {
+        let mut session = EditingSession::new();
+        session.mark_in(5.0, 60.0, false, &[]);
+        let u1 = session.mark_out(15.0, 60.0).unwrap();
+
+        // Trim via sealed seam
+        session.trim_segment(&u1, 6.0, 14.0).unwrap();
+        assert!((session.get_segment(&u1).unwrap().start_sec - 6.0).abs() < 1e-6);
+        assert!((session.get_segment(&u1).unwrap().end_sec - 14.0).abs() < 1e-6);
+
+        // Pin start past end -> clamped to end - MIN_SEGMENT_DURATION
+        session.pin_start_to_playhead(&u1, 20.0).unwrap();
+        assert!(
+            (session.get_segment(&u1).unwrap().start_sec - (14.0 - MIN_SEGMENT_DURATION)).abs()
+                < 1e-6
+        );
+
+        // Undo restores [6.0, 14.0]
+        session.undo().unwrap();
+        assert!((session.get_segment(&u1).unwrap().start_sec - 6.0).abs() < 1e-6);
+
+        // Pin end past duration -> clamped to duration
+        session.pin_end_to_playhead(&u1, 90.0, 60.0).unwrap();
+        assert!((session.get_segment(&u1).unwrap().end_sec - 60.0).abs() < 1e-6);
+
+        // Boundary navigation
+        assert_eq!(session.prev_boundary(10.0), Some(6.0));
+        assert_eq!(session.next_boundary(10.0), Some(60.0));
     }
 }

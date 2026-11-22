@@ -29,50 +29,36 @@ jobs:
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
-      - name: Cache FFmpeg 8.0 shared & libmpv dev libs
+      - name: Cache libmpv dev libs
         id: cache-native-libs
         uses: actions/cache@v4
         with:
           path: C:\vmax-native-libs
-          key: vmax-native-libs-ffmpeg8-mpv-v1
+          key: vmax-native-libs-mpv-v2
 
-      - name: Download FFmpeg 8.0 shared & libmpv dev libs (on cache miss)
+      - name: Download libmpv dev libs (on cache miss)
         if: steps.cache-native-libs.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path C:\vmax-native-libs\ffmpeg | Out-Null
           New-Item -ItemType Directory -Force -Path C:\vmax-native-libs\mpv | Out-Null
-
-          # FFmpeg 8.0 GPL Shared (headers + import libs + runtime DLLs)
-          $ffZip = "$env:RUNNER_TEMP\ffmpeg8.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.0-latest-win64-gpl-shared-8.0.zip" -OutFile $ffZip
-          Expand-Archive -Path $ffZip -DestinationPath "$env:RUNNER_TEMP\ffmpeg8" -Force
-          $ffInner = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg8" -Directory | Select-Object -First 1
-          Copy-Item -Path "$($ffInner.FullName)\*" -Destination "C:\vmax-native-libs\ffmpeg" -Recurse -Force
-
-          # libmpv dev archive (mpv.lib + libmpv-2.dll + headers)
-          choco install -y 7zip llvm
+          choco install -y 7zip
           $mpv7z = "$env:RUNNER_TEMP\mpv-dev.7z"
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
           $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mpv7z
           7z x $mpv7z -o"C:\vmax-native-libs\mpv" -y | Out-Null
 
-      - name: Ensure LLVM/Clang for bindgen
+      - name: Ensure ffmpeg CLI in PATH
         shell: pwsh
         run: |
-          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
-            choco install -y llvm
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install -y ffmpeg
           }
 
-      - name: Run full guardrail (fmt, clippy, test, purity, FFI locality)
+      - name: Run full guardrail (fmt, clippy, test, purity, subprocess seam)
         shell: pwsh
         env:
-          FFMPEG_INCLUDE_DIR: C:\vmax-native-libs\ffmpeg\include
-          FFMPEG_LIBS_DIR: C:\vmax-native-libs\ffmpeg\lib
-          FFMPEG_BINDING_PATH: ""
           MPV_LIB_DIR: C:\vmax-native-libs\mpv
-          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |
-          $env:PATH = "C:\vmax-native-libs\ffmpeg\bin;C:\vmax-native-libs\mpv;$env:PATH"
+          $env:PATH = "C:\vmax-native-libs\mpv;$env:PATH"
           .\scripts\check.ps1

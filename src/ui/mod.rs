@@ -1,8 +1,10 @@
-//! `egui` UI layer: application state, focus-safe shortcuts, viewport, 60 fps timeline, sidebar, and dialogs.
+//! Pro NLE `egui` user interface modules.
 
 pub mod app;
 pub mod dialogs;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod timeline;
+pub mod top_bar;
+pub mod transport;
 pub mod viewport;

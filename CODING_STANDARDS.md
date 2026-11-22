@@ -1,6 +1,6 @@
 # VMAX Cut v3 — Coding Standards (Review Guide)
 
-Mechanical rules (`cargo fmt`, `cargo clippy -D warnings`, `src/core/` purity, FFmpeg FFI locality, zero subprocess spawns) are enforced by `.\scripts\check.ps1`. Use this file during review for judgement calls no linter can catch.
+Mechanical rules (`cargo fmt`, `cargo clippy -D warnings`, `src/core/` purity, zero `unsafe` in `src/engine/`, and single subprocess seam in `src/engine/cli_tools.rs`) are enforced by `.\scripts\check.ps1`. Use this file during review for judgement calls no linter can catch.
 
 ## 1. Zero-Shift UI Layout (`src/ui/`)
 
@@ -16,16 +16,11 @@ Mechanical rules (`cargo fmt`, `cargo clippy -D warnings`, `src/core/` purity, F
 - Render filmstrip `V1` tiles aspect-locked and un-stretched (`O(visible_tiles * log N)`), and cull keyframe diamonds by pixel density (`>= 7 px` spacing).
 - Coalesce backward frame steps and relative seeks as single-flight requests so 4K HEVC GOP decoding never piles up.
 
-## 3. SmartCut Frame-Precision Invariants (`src/engine/smart_cut.rs`, `nal_tools.rs`, `smart_cut_plan.rs`)
+## 3. Hybrid CLI Engine & Subprocess Seam (`src/engine/`)
 
-Preserve all 7 invariants on any SmartCut change:
-1. Parse both 4-byte length-prefixed (AVCC/HVCC) and Annex-B start codes for H.264/HEVC NAL filtering.
-2. Hybrid-recode HEVC CRA GOPs with RASL frames when a cut discontinuity precedes them (prime from `gop_index - 1`, re-encode only `PTS < CRA_PTS`, remux CRA + trailing untouched).
-3. Apply remux bitstream filters (`h264_mp4toannexb`, `hevc_mp4toannexb`, `dump_extra`) when input extradata is not Annex-B.
-4. Prevent parameter-set collisions (`sps-id=3` for H.264; x265 extradata options + `repeat-headers=1:info=0` + `hev1` tag for HEVC in MP4/MOV; MPEG-TS tag normalization).
-5. Buffer decoded frames in a 15-frame min-heap by PTS and release only when `frame_pts <= current_dts`.
-6. Normalize output packets through `PacketTimestampFixer` (drop bogus flush DTS, enforce `dts > last_dts` and `pts >= dts`, backfill duration, strip `AV_PKT_FLAG_DISCARD`).
-7. Keep timestamp arithmetic in exact `Ratio<i64>` (`num-rational`), stream audio in O(1) RAM, and clamp subtitle cue durations to `segment_end_pts - orig_pts`.
+- Route every external process spawn (`ffmpeg`, `ffprobe`, `smart-media-cutter`/`smartcut`, external `mpv`) through `src/engine/cli_tools.rs` so Windows `CREATE_NO_WINDOW`, `AtomicBool` cancellation, and `stderr` diagnostics stay localized.
+- Keep `src/engine/` 100% safe Rust (zero `unsafe` blocks).
+- For Smart Cut, delegate frame-accurate GOP cutting to `smart-media-cutter` (falling back to `smartcut`) and run a lossless `ffmpeg -c copy -map` post-pass only when track selection or language order differs from the source.
 
 ## 4. Track Selection & UX Copy
 

@@ -47,16 +47,20 @@ try {
         throw "src/core/ purity violation detected."
     }
 
-    Write-Host "[5/5] Verifying engine safety & CLI subprocess locality (0 unsafe in src/engine/, Command::new only in cli_tools.rs)..." -ForegroundColor Cyan
+    Write-Host "[5/5] Verifying engine safety & repo-wide CLI subprocess seam (0 unsafe in src/engine/, Command::new only in cli_tools.rs)..." -ForegroundColor Cyan
     $engViolations = @()
-    Get-ChildItem -Path "src\engine" -Filter "*.rs" -Recurse | ForEach-Object {
+    Get-ChildItem -Path "src" -Filter "*.rs" -Recurse | ForEach-Object {
+        $inEngine = $_.FullName -match "[\\/]src[\\/]engine[\\/]"
         $lineNo = 0
         foreach ($line in Get-Content $_.FullName) {
             $lineNo++
             $trimmed = $line.Trim()
             if ($trimmed.StartsWith("//")) { continue }
-            if ($trimmed -match "\b(rsmpeg|unsafe)\b") {
-                $engViolations += "$($_.Name):${lineNo}: Disallowed FFI/unsafe in src/engine/: $trimmed"
+            if ($trimmed -match "\brsmpeg\b") {
+                $engViolations += "$($_.Name):${lineNo}: Disallowed rsmpeg reference: $trimmed"
+            }
+            if ($inEngine -and $trimmed -match "\bunsafe\b") {
+                $engViolations += "$($_.Name):${lineNo}: Disallowed unsafe in src/engine/: $trimmed"
             }
             if ($_.Name -ne "cli_tools.rs" -and $trimmed -match "Command::new\(") {
                 $engViolations += "$($_.Name):${lineNo}: Subprocess spawning must go through src/engine/cli_tools.rs."

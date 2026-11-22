@@ -5,12 +5,11 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
 
-use crate::config::resolve_tool;
+use crate::engine::cli_tools::{resolve_mpv, spawn_detached};
 
 const TAG_SCRUB_SEEK: u64 = 1001;
 const TAG_EXACT_SEEK: u64 = 1002;
@@ -613,11 +612,7 @@ impl MpvEngine {
             })
             .collect();
         let edl_uri = format!("edl://{}", parts.join(";"));
-        Command::new(resolve_tool("mpv"))
-            .arg(edl_uri)
-            .spawn()
-            .map_err(|e| format!("Failed to launch external mpv: {e}"))?;
-        Ok(())
+        spawn_detached(&resolve_mpv(), &[edl_uri])
     }
 }
 

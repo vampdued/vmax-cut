@@ -6,7 +6,6 @@
 //!   `filter_complex` (`trim`/`atrim`/`aresample=async=1`/`concat`) for freeze-free merged cuts.
 //! - `ExportMode::Ffv1`: archival lossless FFV1 (level 3, GOP=1) + lossless FLAC.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,17 +17,10 @@ use uuid::Uuid;
 
 use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo, VideoEncoder};
 use crate::engine::WorkerMessage;
-use crate::engine::cli_tools::{resolve_ffmpeg, run_cancellable_command, run_ffmpeg_with_progress};
+use crate::engine::cli_tools::run_ffmpeg_with_progress;
 use crate::engine::export_plan::{plan_export_jobs, resolve_selected_tracks};
+use crate::engine::probe::{CropRect, detect_black_bars_cancellable};
 use crate::engine::smart_cut::run_smart_cut_export;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CropRect {
-    pub w: u32,
-    pub h: u32,
-    pub x: u32,
-    pub y: u32,
-}
 
 pub fn spawn_export_worker(
     config: ExportJobConfig,
@@ -432,56 +424,4 @@ fn run_cli_transcode_file(
     run_ffmpeg_with_progress(&args, total_dur, cancel, &|f| {
         on_progress(f, label.to_string());
     })
-}
-
-/// Detect letterbox/pillarbox black bars via `ffmpeg -vf cropdetect=24:16:0`.
-pub fn detect_black_bars_cancellable(
-    video_path: &Path,
-    duration: f64,
-    cancel: &AtomicBool,
-) -> Result<Option<CropRect>, String> {
-    if cancel.load(Ordering::Acquire) {
-        return Err("Black-bar detection canceled.".to_string());
-    }
-    let ffmpeg = resolve_ffmpeg();
-    let probe_start = (duration * 0.25).max(0.0);
-    let args = vec![
-        "-ss".to_string(),
-        format!("{probe_start:.3}"),
-        "-i".to_string(),
-        video_path.to_string_lossy().into_owned(),
-        "-t".to_string(),
-        "3".to_string(),
-        "-an".to_string(),
-        "-sn".to_string(),
-        "-vf".to_string(),
-        "cropdetect=24:16:0".to_string(),
-        "-f".to_string(),
-        "null".to_string(),
-        "-".to_string(),
-    ];
-
-    let out = run_cancellable_command(&ffmpeg, &args, cancel, "Black-bar detection canceled.")?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let mut counts: HashMap<CropRect, usize> = HashMap::new();
-    for line in stderr.lines() {
-        if let Some(pos) = line.find("crop=") {
-            let token = line[pos + 5..].split_whitespace().next().unwrap_or("");
-            let nums: Vec<u32> = token.split(':').filter_map(|p| p.parse().ok()).collect();
-            if nums.len() == 4 && nums[0] >= 32 && nums[1] >= 32 {
-                let rect = CropRect {
-                    w: nums[0],
-                    h: nums[1],
-                    x: nums[2],
-                    y: nums[3],
-                };
-                *counts.entry(rect).or_insert(0) += 1;
-            }
-        }
-    }
-
-    Ok(counts
-        .into_iter()
-        .max_by_key(|(_, c)| *c)
-        .map(|(rect, _)| rect))
 }

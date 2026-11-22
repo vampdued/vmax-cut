@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo};
+use crate::core::models::{ExportJobConfig, ExportMode, MediaInfo, TrackInfo};
 use crate::core::timecode::{SnapDirection, snap_to_nearest_keyframe};
 
 /// Ordered audio and subtitle tracks chosen for an export job.
@@ -192,12 +192,77 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
     Ok((out_dir, jobs))
 }
 
+/// Parse comma-separated language priority string (e.g. `"eng, jpn, hin"`) into normalized tags.
+pub fn parse_lang_priority(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Estimate output byte size proportionally from source file size and exported duration.
+pub fn estimate_output_bytes(
+    input_path: &Path,
+    media_duration: f64,
+    export_duration: f64,
+) -> Option<u64> {
+    if media_duration <= 0.0 || export_duration <= 0.0 {
+        return None;
+    }
+    let src_bytes = std::fs::metadata(input_path).ok()?.len();
+    let ratio = (export_duration / media_duration).clamp(0.0, 1.0);
+    Some((src_bytes as f64 * ratio).round() as u64)
+}
+
+/// Inputs collected from the Export Media modal (or CLI) to build a validated `ExportJobConfig`.
+pub struct ExportConfigInput<'a> {
+    pub media: std::sync::Arc<MediaInfo>,
+    pub ranges: Vec<(f64, f64)>,
+    pub video_mode: ExportMode,
+    pub video_encoder: crate::core::models::VideoEncoder,
+    pub crf: u8,
+    pub merge: bool,
+    pub autocrop: bool,
+    pub snap_to_keyframes: bool,
+    pub output_template: &'a str,
+    pub output_dir: &'a str,
+    pub lang_order_csv: &'a str,
+    pub selected_track_ids: Vec<usize>,
+}
+
+/// Validate export inputs and assemble a ready-to-run `ExportJobConfig`.
+pub fn build_export_job_config(input: ExportConfigInput<'_>) -> Result<ExportJobConfig, String> {
+    if input.ranges.is_empty() {
+        return Err("No clips to export.".to_string());
+    }
+    let output_dir = if input.output_dir.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(input.output_dir.trim()))
+    };
+    Ok(ExportJobConfig {
+        media: input.media,
+        segments: input.ranges,
+        video_mode: input.video_mode,
+        video_encoder: input.video_encoder,
+        crf: input.crf,
+        merge: input.merge,
+        autocrop: input.autocrop,
+        output_template: input.output_template.to_string(),
+        output_file: None,
+        output_dir,
+        selected_track_ids: input.selected_track_ids,
+        lang_priority: parse_lang_priority(input.lang_order_csv),
+        snap_to_keyframes: input.snap_to_keyframes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::core::models::{MediaInfo, VideoEncoder};
+    use crate::core::models::VideoEncoder;
 
     fn sample_media() -> Arc<MediaInfo> {
         Arc::new(MediaInfo {
@@ -333,5 +398,48 @@ mod tests {
             PathBuf::from("/out/director's cut_02.mkv")
         );
         assert_eq!(split_jobs[0].ranges, vec![(3.2, 8.0)]);
+    }
+
+    #[test]
+    fn test_parse_lang_priority_and_build_export_job_config() {
+        assert_eq!(
+            parse_lang_priority(" ENG, jpn , , Hin "),
+            vec!["eng".to_string(), "jpn".to_string(), "hin".to_string()]
+        );
+
+        let media = sample_media();
+        let empty_err = build_export_job_config(ExportConfigInput {
+            media: std::sync::Arc::clone(&media),
+            ranges: Vec::new(),
+            video_mode: ExportMode::Copy,
+            video_encoder: crate::core::models::VideoEncoder::Libx264,
+            crf: 18,
+            merge: true,
+            autocrop: false,
+            snap_to_keyframes: true,
+            output_template: "{filename}_cut",
+            output_dir: "",
+            lang_order_csv: "eng,jpn",
+            selected_track_ids: vec![1],
+        });
+        assert!(empty_err.is_err());
+
+        let cfg = build_export_job_config(ExportConfigInput {
+            media,
+            ranges: vec![(1.0, 5.0)],
+            video_mode: ExportMode::SmartCut,
+            video_encoder: crate::core::models::VideoEncoder::Libx264,
+            crf: 18,
+            merge: true,
+            autocrop: false,
+            snap_to_keyframes: false,
+            output_template: "{filename}_cut",
+            output_dir: "out",
+            lang_order_csv: "jpn, eng",
+            selected_track_ids: vec![1, 2],
+        })
+        .unwrap();
+        assert_eq!(cfg.lang_priority, vec!["jpn", "eng"]);
+        assert_eq!(cfg.output_dir, Some(PathBuf::from("out")));
     }
 }

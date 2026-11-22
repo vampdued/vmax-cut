@@ -4,10 +4,10 @@ Native, PTS-accurate lossless and smart video trimmer written in Rust.
 
 ## Features
 
-- **Native Smart Cut Engine**: In-process GOP-aware boundary re-encoding for H.264 and HEVC/H.265 with exact rational timestamp alignment.
+- **Hybrid CLI Media Engine**: Native zero-copy `libmpv2` OpenGL FBO playback paired with `ffmpeg` / `ffprobe` in `PATH` and optional `smart-media-cutter` / `smartcut` CLI for frame-accurate Smart Cut exports.
 - **Hardware Acceleration**: GPU and CPU encoding support (NVENC, QSV, AMF, VAAPI, VideoToolbox, and libx264/libx265).
-- **Pro NLE UI**: GPU-composited viewport via `egui` (glow) and `libmpv2`, playhead-anchored timeline zoom, and multithreaded progressive filmstrip thumbnails.
-- **Native Waveform**: In-process audio resampling via `libswresample` with continuous background peak aggregation.
+- **Pro NLE UI**: GPU-composited viewport via `egui` (glow), playhead-anchored timeline zoom, customizable `Std | Focus | Triage` layouts, and multithreaded progressive filmstrip thumbnails.
+- **Streaming Waveform**: Background 4 kHz mono peak aggregation via `ffmpeg` with disk caching.
 - **Lossless Stream Copy**: Direct packet remuxing without generation loss.
 
 ## Building
@@ -15,15 +15,15 @@ Native, PTS-accurate lossless and smart video trimmer written in Rust.
 ### Requirements
 
 - Rust 1.85+ (Edition 2024)
-- libmpv development libraries (`D:/libs/mpv` on Windows)
-- FFmpeg 8.0 shared libraries (`D:/libs/ffmpeg`)
-- LLVM / Clang for bindgen
+- `libmpv` development libraries (`D:/libs/mpv` on Windows)
+- `ffmpeg` and `ffprobe` in `PATH` (or bundled under `bin/`)
+- Optional: `smart-media-cutter` (or `smartcut`) in `PATH` or `bin/` for Smart Cut mode
 
 ### Quick Start
 
 ```powershell
-# Run the test suite
-cargo test
+# Run full guardrail (fmt, clippy, tests, purity & seam checks)
+.\scripts\check.ps1
 
 # Launch the application
 cargo run --bin vmax-cut
