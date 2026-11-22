@@ -48,3 +48,7 @@ src/
     ├── sidebar.rs           # Multi-select clip cards, context menu, clip Inspector
     └── dialogs.rs           # Fixed-height 2-column Export Media, 3-tab Preferences, Progress, About
 ```
+
+## Hybrid CLI Media Engine (ADR-0002)
+- `src/engine/cli_tools.rs` is the sole subprocess seam (`ffmpeg`/`ffprobe` in `PATH` + `smart-media-cutter`/`smartcut` CLI).
+- Zero `rsmpeg` and zero `unsafe` blocks in `src/engine/`; native `libmpv2` OpenGL FBO remains in `src/player/`.

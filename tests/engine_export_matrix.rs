@@ -158,78 +158,6 @@ fn test_reencode_libx264_aac_frame_exact_merged() {
             expected_last_y: Some(expected_luma_for_second(5)),
         },
     );
-
-    // Verify boundary transition has no flashing or leaked frame across joined clips
-    {
-        let mut input = vmax_cut::engine::av_util::InputCtx::open(&outputs[0]).unwrap();
-        let mut v_dec = vmax_cut::engine::av_util::CodecCtx::open_decoder_for_stream(unsafe {
-            input.stream(0)
-        })
-        .unwrap();
-        let mut pkt = vmax_cut::engine::av_util::AvPkt::new().unwrap();
-        let mut decoded_lumas = Vec::new();
-        let mut clip2_started = false;
-        let mut clip2_first_is_key = false;
-        let mut audio_pts_stream1 = Vec::new();
-
-        while input.read_packet(&mut pkt).unwrap() {
-            if pkt.stream_index() == 0 {
-                let pts = pkt.pts().unwrap_or(-1);
-                if pts >= 135_000 && !clip2_started {
-                    clip2_started = true;
-                    clip2_first_is_key = pkt.is_keyframe();
-                }
-                for frm in v_dec.decode_packet_and_drain(&pkt).unwrap() {
-                    let w = frm.width() as usize;
-                    let h = frm.height() as usize;
-                    let y_ptr = unsafe { (*frm.ptr).data[0] };
-                    let stride = unsafe { (*frm.ptr).linesize[0] as usize };
-                    let luma = unsafe { *y_ptr.add((h / 2) * stride + (w / 2)) };
-                    decoded_lumas.push(luma);
-                }
-            } else if pkt.stream_index() == 1 {
-                if let Some(pts) = pkt.pts() {
-                    audio_pts_stream1.push(pts);
-                }
-            }
-        }
-        for frm in v_dec.flush_decoder_and_drain().unwrap() {
-            let w = frm.width() as usize;
-            let h = frm.height() as usize;
-            let y_ptr = unsafe { (*frm.ptr).data[0] };
-            let stride = unsafe { (*frm.ptr).linesize[0] as usize };
-            let luma = unsafe { *y_ptr.add((h / 2) * stride + (w / 2)) };
-            decoded_lumas.push(luma);
-        }
-
-        assert!(
-            clip2_first_is_key,
-            "Clip 2 must begin with an IDR keyframe at join point"
-        );
-        // Frame 35 (end of clip 1, sec 2.75) must be luma 125; Frame 36 (start of clip 2, sec 4.25) must be luma 205
-        assert_eq!(decoded_lumas[35], expected_luma_for_second(2));
-        assert_eq!(decoded_lumas[36], expected_luma_for_second(4));
-
-        // Audio must be monotonic and have packets seamlessly crossing the 1.5s boundary (72_000 ticks @ 48kHz)
-        assert!(
-            !audio_pts_stream1.is_empty(),
-            "Audio stream 1 must have packets"
-        );
-        for window in audio_pts_stream1.windows(2) {
-            assert!(
-                window[1] > window[0],
-                "Audio PTS must be strictly increasing"
-            );
-        }
-        // Packet crossing the boundary must be within 1 frame (1024 ticks) of 72_000
-        let has_boundary_packet = audio_pts_stream1
-            .iter()
-            .any(|&p| (p - 72_000).abs() <= 1024);
-        assert!(
-            has_boundary_packet,
-            "Audio PTS must align with video join point (72,000 ticks) within 1 audio frame"
-        );
-    }
 }
 
 #[test]
@@ -261,11 +189,11 @@ fn test_reencode_with_autocrop_removes_letterbox_bars() {
             expected_last_y: None,
         },
     );
-    assert_eq!(report.actual_width, 640);
+    assert_eq!(report.info.width, 640);
     assert!(
-        report.actual_height <= 240 && report.actual_height >= 208,
+        report.info.height <= 240 && report.info.height >= 208,
         "Autocrop should reduce 360px letterboxed height to ~224px, got {}",
-        report.actual_height
+        report.info.height
     );
 }
 

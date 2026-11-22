@@ -31,9 +31,6 @@ portable_mode
 /ui_screenshots/
 /shots_output/
 
-# Machine-specific native library paths (see .cargo/config.toml.example)
-/.cargo/config.toml
-
 # Operating System files
 .DS_Store
 Thumbs.db

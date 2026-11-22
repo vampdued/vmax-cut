@@ -13,9 +13,6 @@ egui-phosphor = "0.9"
 glow = "0.16"
 libmpv2 = { version = "4", features = ["render"] }
 libmpv2-sys = "4"
-# Native FFmpeg C library bindings (defaults to FFmpeg 8.*; for FFmpeg 7.* use default-features = false, features = ["ffmpeg7"]).
-rsmpeg = "0.18"
-num-rational = "0.4"
 rfd = "0.15"
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
@@ -61,4 +58,3 @@ arc_with_non_send_sync = "allow"
 needless_range_loop = "allow"
 ptr_arg = "allow"
 len_without_is_empty = "allow"
-

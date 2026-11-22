@@ -1,26 +1,22 @@
-//! Streaming in-process waveform peak reducer (`rsmpeg::ffi` + `libswresample`) with OS disk cache.
-//!
-//! Decodes audio packets directly in memory (zero `ffmpeg.exe` subprocesses), resamples to 4 kHz
-//! mono `S16` via `swr_alloc_set_opts2` + `swr_convert`, folds samples incrementally into 900 peak
-//! buckets, and caches the resulting 3.6 KB `f32` peak array on disk.
+//! Streaming waveform peak reducer powered by `ffmpeg` stdout PCM pipe (4 kHz mono S16LE)
+//! with progressive UI updates and binary `.peaks` OS disk cache.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crossbeam_channel::Sender;
-use rsmpeg::ffi;
 
 use crate::config::waveform_cache_dir;
 use crate::core::models::MediaGenerationId;
-use crate::engine::av_util::{AvFrm, AvPkt, CodecCtx, InputCtx, ff_err, is_eagain};
+use crate::engine::cli_tools::{resolve_ffmpeg, spawn_hidden};
 use crate::engine::{WorkerMessage, media_cache_key};
 
 pub const WAVEFORM_BUCKETS: usize = 900;
-const OUT_SAMPLE_RATE: i32 = 4000;
+const OUT_SAMPLE_RATE: usize = 4000;
 
 pub fn spawn_waveform_worker(
     video_path: PathBuf,
@@ -72,163 +68,110 @@ fn stream_waveform_peaks(
     tx: &Sender<WorkerMessage>,
     egui_ctx: &egui::Context,
 ) -> Result<Vec<f32>, String> {
-    let mut input = InputCtx::open(video_path)?;
+    let ffmpeg = resolve_ffmpeg();
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-vn".to_string(),
+        "-sn".to_string(),
+        "-dn".to_string(),
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "0:a:0?".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-ar".to_string(),
+        OUT_SAMPLE_RATE.to_string(),
+        "-f".to_string(),
+        "s16le".to_string(),
+        "pipe:1".to_string(),
+    ];
 
-    let mut audio_idx = None;
-    for i in 0..input.nb_streams() {
-        let st = unsafe { input.stream(i) };
-        let par = unsafe { (*st).codecpar };
-        if unsafe { (*par).codec_type } == ffi::AVMEDIA_TYPE_AUDIO {
-            audio_idx = Some(i);
-            break;
-        }
-    }
-    let Some(audio_idx) = audio_idx else {
-        return Ok(vec![0.0; WAVEFORM_BUCKETS]);
-    };
+    let mut child = spawn_hidden(&ffmpeg, &args)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to capture ffmpeg waveform stdout.".to_string())?;
 
-    let audio_st = unsafe { input.stream(audio_idx) };
-    let decoder = CodecCtx::open_decoder_for_stream(audio_st)?;
+    let expected_samples = (duration * (OUT_SAMPLE_RATE as f64)).max(1.0);
+    let samples_per_bucket = (expected_samples / (WAVEFORM_BUCKETS as f64)).max(1.0);
 
-    let mut out_ch_layout: ffi::AVChannelLayout = unsafe { std::mem::zeroed() };
-    unsafe { ffi::av_channel_layout_default(&mut out_ch_layout, 1) };
-
-    let mut swr: *mut ffi::SwrContext = ptr::null_mut();
-    let swr_ret = unsafe {
-        ffi::swr_alloc_set_opts2(
-            &mut swr,
-            &out_ch_layout,
-            ffi::AV_SAMPLE_FMT_S16,
-            OUT_SAMPLE_RATE,
-            &(*decoder.ptr).ch_layout,
-            (*decoder.ptr).sample_fmt,
-            (*decoder.ptr).sample_rate,
-            0,
-            ptr::null_mut(),
-        )
-    };
-    unsafe { ffi::av_channel_layout_uninit(&mut out_ch_layout) };
-    if swr_ret < 0 || swr.is_null() {
-        return Err(ff_err(swr_ret, "swr_alloc_set_opts2 failed"));
-    }
-    let init_ret = unsafe { ffi::swr_init(swr) };
-    if init_ret < 0 {
-        unsafe { ffi::swr_free(&mut swr) };
-        return Err(ff_err(init_ret, "swr_init failed"));
-    }
-
-    let expected_samples = (duration * (OUT_SAMPLE_RATE as f64)).max(WAVEFORM_BUCKETS as f64);
-    let samples_per_bucket = (expected_samples / WAVEFORM_BUCKETS as f64).max(1.0);
-    let mut peaks = vec![0.0f32; WAVEFORM_BUCKETS];
+    let mut peaks = vec![0.0_f32; WAVEFORM_BUCKETS];
     let mut sample_index: u64 = 0;
-    let mut scratch: Vec<i16> = Vec::new();
-    let mut frames_seen: usize = 0;
+    let mut buf = [0u8; 8192];
+    let mut carry: Option<u8> = None;
+    let mut chunks_read = 0usize;
 
-    let mut pkt = AvPkt::new()?;
-    let mut frm = AvFrm::new()?;
-
-    let fold_frame =
-        |frm: &AvFrm, peaks: &mut [f32], sample_index: &mut u64, scratch: &mut Vec<i16>| {
-            let in_samples = unsafe { (*frm.ptr).nb_samples };
-            if in_samples <= 0 {
-                return;
-            }
-            let max_out = unsafe { ffi::swr_get_out_samples(swr, in_samples) }.max(0) as usize;
-            if max_out == 0 {
-                return;
-            }
-            if scratch.len() < max_out {
-                scratch.resize(max_out, 0);
-            }
-            let mut out_ptr = scratch.as_mut_ptr() as *mut u8;
-            let converted = unsafe {
-                ffi::swr_convert(
-                    swr,
-                    &mut out_ptr,
-                    max_out as i32,
-                    (*frm.ptr).extended_data as *mut *const u8,
-                    in_samples,
-                )
-            };
-            if converted <= 0 {
-                return;
-            }
-            for &s in &scratch[..converted as usize] {
-                let amp = (f32::from(s.saturating_abs())) / 32768.0;
-                let bucket = ((*sample_index as f64 / samples_per_bucket) as usize)
-                    .min(WAVEFORM_BUCKETS - 1);
-                if amp > peaks[bucket] {
-                    peaks[bucket] = amp;
-                }
-                *sample_index += 1;
-            }
-        };
-
-    let mut res = Ok(());
-    while input.read_packet(&mut pkt)? {
+    loop {
         if cancel.load(Ordering::Acquire) {
-            res = Err("Waveform canceled.".to_string());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Waveform canceled.".to_string());
+        }
+        let n = stdout
+            .read(&mut buf)
+            .map_err(|e| format!("Waveform read error: {e}"))?;
+        if n == 0 {
             break;
         }
-        if pkt.stream_index() as usize != audio_idx {
-            continue;
+
+        let mut offset = 0usize;
+        if let Some(prev_byte) = carry.take() {
+            let sample = i16::from_le_bytes([prev_byte, buf[0]]);
+            fold_sample(sample, samples_per_bucket, &mut sample_index, &mut peaks);
+            offset = 1;
         }
-        let send_ret = unsafe { ffi::avcodec_send_packet(decoder.ptr, pkt.ptr) };
-        if send_ret < 0 && !is_eagain(send_ret) && send_ret != ffi::AVERROR_EOF {
-            continue;
+        while offset + 1 < n {
+            let sample = i16::from_le_bytes([buf[offset], buf[offset + 1]]);
+            fold_sample(sample, samples_per_bucket, &mut sample_index, &mut peaks);
+            offset += 2;
         }
-        loop {
-            frm.unref();
-            let recv_ret = unsafe { ffi::avcodec_receive_frame(decoder.ptr, frm.ptr) };
-            if is_eagain(recv_ret) || recv_ret == ffi::AVERROR_EOF || recv_ret < 0 {
-                break;
-            }
-            fold_frame(&frm, &mut peaks, &mut sample_index, &mut scratch);
-            frames_seen += 1;
-            if frames_seen.is_multiple_of(128) {
-                let _ = tx.send(WorkerMessage::WaveformProgress {
-                    generation,
-                    peaks: peaks.clone(),
-                    finished: false,
-                });
-                egui_ctx.request_repaint();
-            }
+        if offset < n {
+            carry = Some(buf[offset]);
+        }
+
+        chunks_read += 1;
+        if chunks_read.is_multiple_of(8) {
+            let _ = tx.send(WorkerMessage::WaveformProgress {
+                generation,
+                peaks: peaks.clone(),
+                finished: false,
+            });
+            egui_ctx.request_repaint();
         }
     }
 
-    if res.is_ok() {
-        // Flush decoder & resampler
-        let _ = unsafe { ffi::avcodec_send_packet(decoder.ptr, ptr::null()) };
-        loop {
-            frm.unref();
-            let recv_ret = unsafe { ffi::avcodec_receive_frame(decoder.ptr, frm.ptr) };
-            if is_eagain(recv_ret) || recv_ret == ffi::AVERROR_EOF || recv_ret < 0 {
-                break;
-            }
-            fold_frame(&frm, &mut peaks, &mut sample_index, &mut scratch);
-        }
-    }
+    let _ = child.wait();
+    Ok(peaks)
+}
 
-    unsafe { ffi::swr_free(&mut swr) };
-    res.map(|()| peaks)
+#[inline]
+fn fold_sample(sample: i16, samples_per_bucket: f64, sample_index: &mut u64, peaks: &mut [f32]) {
+    let amp = f32::from(sample.saturating_abs()) / 32768.0;
+    let bucket = ((*sample_index as f64 / samples_per_bucket) as usize).min(WAVEFORM_BUCKETS - 1);
+    if amp > peaks[bucket] {
+        peaks[bucket] = amp;
+    }
+    *sample_index += 1;
 }
 
 fn load_cached_peaks(path: &Path) -> Option<Vec<f32>> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() != WAVEFORM_BUCKETS * 4 {
+    let raw = fs::read(path).ok()?;
+    if raw.len() != WAVEFORM_BUCKETS * 4 {
         return None;
     }
-    let peaks = bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-    Some(peaks)
+    let mut out = Vec::with_capacity(WAVEFORM_BUCKETS);
+    for chunk in raw.chunks_exact(4) {
+        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Some(out)
 }
 
-fn save_cached_peaks(path: &Path, peaks: &[f32]) -> Result<(), std::io::Error> {
-    let mut bytes = Vec::with_capacity(peaks.len() * 4);
+fn save_cached_peaks(path: &Path, peaks: &[f32]) -> Result<(), String> {
+    let mut raw = Vec::with_capacity(peaks.len() * 4);
     for &p in peaks {
-        bytes.extend_from_slice(&p.to_le_bytes());
+        raw.extend_from_slice(&p.to_le_bytes());
     }
-    fs::write(path, bytes)
+    fs::write(path, raw).map_err(|e| format!("Failed to save waveform cache: {e}"))
 }

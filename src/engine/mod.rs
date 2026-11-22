@@ -1,12 +1,11 @@
-//! Background media workers (probe, thumbnails, streaming waveform, export) & native FFmpeg engine.
+//! Background media workers (probe, thumbnails, streaming waveform, export, Smart Cut) powered by
+//! external `ffmpeg`/`ffprobe` in `PATH` and `smart-media-cutter`/`smartcut` via `cli_tools`.
 
-pub mod av_util;
+pub mod cli_tools;
 pub mod export_plan;
 pub mod export_runner;
-pub mod nal_tools;
 pub mod probe;
 pub mod smart_cut;
-pub mod smart_cut_plan;
 pub mod thumbnails;
 pub mod waveform;
 

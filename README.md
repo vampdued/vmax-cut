@@ -15,17 +15,9 @@ Native, PTS-accurate lossless and smart video trimmer written in Rust.
 ### Requirements
 
 - Rust 1.85+ (Edition 2024)
-- libmpv development libraries plus an MSVC `mpv.lib` import library
-- FFmpeg 8.x shared libraries (headers, import libraries, and runtime DLLs)
+- libmpv development libraries (`D:/libs/mpv` on Windows)
+- FFmpeg 8.0 shared libraries (`D:/libs/ffmpeg`)
 - LLVM / Clang for bindgen
-
-### Native Library Configuration
-
-Native paths are read from `FFMPEG_INCLUDE_DIR`, `FFMPEG_LIBS_DIR`, and
-`MPV_LIB_DIR`. Keep them in an untracked `.cargo/config.toml`
-(see [`.cargo/config.toml.example`](.cargo/config.toml.example)) or export them
-in your shell; a committed `[env]` block would point CI at paths that only
-exist on a developer machine.
 
 ### Quick Start
 

@@ -11,21 +11,12 @@ use crossbeam_channel::unbounded;
 
 use vmax_cut::core::models::MediaGenerationId;
 use vmax_cut::engine::WorkerMessage;
-use vmax_cut::engine::av_util::is_eagain;
 use vmax_cut::engine::export_runner::detect_black_bars_cancellable;
 use vmax_cut::engine::probe::probe_media_cancellable;
 use vmax_cut::engine::thumbnails::spawn_thumbnail_worker;
 use vmax_cut::engine::waveform::{WAVEFORM_BUCKETS, spawn_waveform_worker};
 
 use common::{FixtureSpec, TempTestDir, generate_synthetic_fixture};
-
-#[test]
-fn test_av_util_is_eagain_handles_windows_and_posix() {
-    assert!(is_eagain(-11), "Windows MinGW/MSVC AVERROR(EAGAIN) == -11");
-    assert!(is_eagain(-35), "POSIX AVERROR(EAGAIN) == -35");
-    assert!(!is_eagain(0));
-    assert!(!is_eagain(-1));
-}
 
 #[test]
 fn test_probe_h264_mp4_tracks_duration_and_keyframes() {

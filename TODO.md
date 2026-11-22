@@ -144,3 +144,7 @@
 - [x] Added `SegmentStore::export_ranges_with_scope` and Export Media header scope toggle (`Checked (N)` vs `All (M)`).
 - [x] Added estimated output size pill (`~MB`/`~GB`) and zero-clip Start Export guard in `src/ui/dialogs.rs`.
 - [x] Updated About shortcuts grid and added `10_workspace_triage_mode.jpg` & `11_batch_selection_bar.jpg` to `vmax-cut-shots`.
+
+## Hybrid CLI Engine Rearchitecture (ADR-0002 — Completed)
+- [x] Replaced in-process `rsmpeg` C FFI (`av_util.rs`, `nal_tools.rs`, `smart_cut_plan.rs`, 5,524 LOC / 286 `unsafe`) with deep `src/engine/cli_tools.rs` subprocess seam + safe `ffmpeg`/`ffprobe`/`smart-media-cutter` adapters (1,890 LOC / 0 `unsafe`).
+- [x] Removed `rsmpeg` & `num-rational` from `Cargo.toml` and FFmpeg SDK link paths from `build.rs`; preserved native `libmpv2` OpenGL FBO playback and updated `scripts/check.ps1` + CLI test oracle.

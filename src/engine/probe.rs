@@ -1,21 +1,17 @@
-//! Generation-tagged, cancellable native in-process media probe & keyframe indexer (`rsmpeg::ffi`).
-//!
-//! Opens the container once via `libavformat` (zero external `ffprobe.exe` spawns), reads all
-//! video/audio/subtitle stream metadata, and scans primary video keyframes with instant cancellation.
+//! Generation-tagged, cancellable media probe & keyframe indexer powered by `ffprobe` via `cli_tools`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crossbeam_channel::Sender;
-use rsmpeg::ffi;
+use serde::Deserialize;
 
 use crate::core::models::{MediaGenerationId, MediaInfo, TrackInfo};
 use crate::engine::WorkerMessage;
-use crate::engine::av_util::{
-    AvPkt, InputCtx, av_rational_to_f64, codec_name_from_id, dict_get_string, profile_name_from_id,
-};
+use crate::engine::cli_tools::{resolve_ffprobe, run_cancellable_command, tail_error};
 
 pub fn spawn_probe_worker(
     path: PathBuf,
@@ -25,138 +21,202 @@ pub fn spawn_probe_worker(
     egui_ctx: egui::Context,
 ) {
     thread::spawn(move || {
-        let result = probe_media_cancellable(&path, &cancel).map(Arc::new);
+        let res = probe_media_cancellable(&path, &cancel).map(Arc::new);
         if !cancel.load(Ordering::Acquire) {
-            let _ = tx.send(WorkerMessage::ProbeComplete { generation, result });
+            let _ = tx.send(WorkerMessage::ProbeComplete {
+                generation,
+                result: res,
+            });
             egui_ctx.request_repaint();
         }
     });
 }
 
+#[derive(Deserialize)]
+struct FfprobeOutput {
+    #[serde(default)]
+    format: FfprobeFormat,
+    #[serde(default)]
+    streams: Vec<FfprobeStream>,
+}
+
+#[derive(Default, Deserialize)]
+struct FfprobeFormat {
+    duration: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeStream {
+    index: usize,
+    codec_type: Option<String>,
+    codec_name: Option<String>,
+    profile: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
+    duration: Option<String>,
+    #[serde(default)]
+    disposition: HashMap<String, i64>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+fn parse_rate(raw: Option<&str>) -> f64 {
+    let Some(s) = raw else {
+        return 0.0;
+    };
+    if let Some((n, d)) = s.split_once('/') {
+        let num = n.trim().parse::<f64>().unwrap_or(0.0);
+        let den = d.trim().parse::<f64>().unwrap_or(0.0);
+        if den > 0.0 {
+            return num / den;
+        }
+    }
+    s.trim().parse::<f64>().unwrap_or(0.0)
+}
+
+/// Probe media container metadata and primary video keyframes via `ffprobe`.
 pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Probe canceled.".to_string());
     }
 
-    let mut input = InputCtx::open(path)?;
+    let ffprobe = resolve_ffprobe();
+    let path_str = path.to_string_lossy().into_owned();
+    let meta_args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-print_format".to_string(),
+        "json".to_string(),
+        "-show_format".to_string(),
+        "-show_streams".to_string(),
+        path_str.clone(),
+    ];
 
-    let raw_dur = unsafe { (*input.ptr).duration };
-    let mut duration = if raw_dur != ffi::AV_NOPTS_VALUE && raw_dur > 0 {
-        (raw_dur as f64) / (ffi::AV_TIME_BASE as f64)
-    } else {
-        0.0
-    };
+    let out = run_cancellable_command(&ffprobe, &meta_args, cancel, "Probe canceled.")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffprobe failed: {}", tail_error(&err)));
+    }
 
-    let mut tracks = Vec::new();
-    let mut primary_video_idx: Option<usize> = None;
-    let mut primary_video_tb = 0.0f64;
+    let parsed: FfprobeOutput = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Failed to parse ffprobe JSON: {e}"))?;
+
+    let mut duration = parsed
+        .format
+        .duration
+        .as_deref()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(0.0);
+
     let mut width = 0u32;
     let mut height = 0u32;
     let mut avg_fps = 0.0f64;
     let mut r_fps = 0.0f64;
     let mut video_codec = String::new();
     let mut video_profile = String::new();
+    let mut has_video = false;
+    let mut tracks = Vec::new();
+    let mut type_counts: HashMap<String, usize> = HashMap::new();
 
-    let mut v_id = 0usize;
-    let mut a_id = 0usize;
-    let mut s_id = 0usize;
-
-    for i in 0..input.nb_streams() {
-        let st = unsafe { input.stream(i) };
-        let par = unsafe { (*st).codecpar };
-        let codec_type_raw = unsafe { (*par).codec_type };
-        let codec_type = if codec_type_raw == ffi::AVMEDIA_TYPE_VIDEO {
-            "video"
-        } else if codec_type_raw == ffi::AVMEDIA_TYPE_AUDIO {
-            "audio"
-        } else if codec_type_raw == ffi::AVMEDIA_TYPE_SUBTITLE {
-            "subtitle"
-        } else {
+    for st in &parsed.streams {
+        let ctype = st.codec_type.as_deref().unwrap_or("");
+        if !matches!(ctype, "video" | "audio" | "subtitle") {
             continue;
+        }
+        let codec_name = st.codec_name.clone().unwrap_or_default();
+        let profile = st.profile.clone().unwrap_or_default();
+        let track_id = {
+            let entry = type_counts.entry(ctype.to_string()).or_insert(0);
+            let id = *entry;
+            *entry += 1;
+            id
         };
 
-        let codec_id = unsafe { (*par).codec_id };
-        let codec_name = codec_name_from_id(codec_id);
-        let profile = profile_name_from_id(codec_id, unsafe { (*par).profile });
-        let meta = unsafe { (*st).metadata };
-        let language = dict_get_string(meta, "language").unwrap_or_else(|| "und".to_string());
-        let title = dict_get_string(meta, "title").unwrap_or_default();
-        let default = unsafe { ((*st).disposition & (ffi::AV_DISPOSITION_DEFAULT as i32)) != 0 };
+        if ctype == "video" && !has_video {
+            has_video = true;
+            width = st.width.unwrap_or(0);
+            height = st.height.unwrap_or(0);
+            avg_fps = parse_rate(st.avg_frame_rate.as_deref());
+            r_fps = parse_rate(st.r_frame_rate.as_deref());
+            video_codec = codec_name.clone();
+            video_profile = profile.clone();
+            if duration <= 0.0
+                && let Some(st_dur) = st.duration.as_deref().and_then(|s| s.parse::<f64>().ok())
+                && st_dur.is_finite()
+                && st_dur > 0.0
+            {
+                duration = st_dur;
+            }
+        }
 
-        let track_id = match codec_type {
-            "video" => {
-                v_id += 1;
-                if v_id == 1 {
-                    primary_video_idx = Some(i);
-                    primary_video_tb = av_rational_to_f64(unsafe { (*st).time_base });
-                    width = unsafe { (*par).width.max(0) as u32 };
-                    height = unsafe { (*par).height.max(0) as u32 };
-                    avg_fps = av_rational_to_f64(unsafe { (*st).avg_frame_rate });
-                    r_fps = av_rational_to_f64(unsafe { (*st).r_frame_rate });
-                    video_codec = codec_name.clone();
-                    video_profile = profile.clone();
-                }
-                v_id
-            }
-            "audio" => {
-                a_id += 1;
-                a_id
-            }
-            _ => {
-                s_id += 1;
-                s_id
-            }
-        };
+        let language = st
+            .tags
+            .get("language")
+            .or_else(|| st.tags.get("LANGUAGE"))
+            .cloned()
+            .unwrap_or_else(|| "und".to_string());
+        let title = st
+            .tags
+            .get("title")
+            .or_else(|| st.tags.get("TITLE"))
+            .cloned()
+            .unwrap_or_default();
+        let is_default = st.disposition.get("default").copied().unwrap_or(0) != 0;
 
         tracks.push(TrackInfo {
-            stream_index: i,
+            stream_index: st.index,
             track_id,
-            codec_type: codec_type.to_string(),
+            codec_type: ctype.to_string(),
             codec_name,
             language,
             title,
             profile,
-            default,
+            default: is_default,
         });
     }
 
     let is_vfr = avg_fps > 0.0 && r_fps > 0.0 && (avg_fps - r_fps).abs() > 0.05;
 
-    // Single-pass packet scan for primary video keyframes (replaces second `ffprobe` subprocess)
+    // Fast keyframe PTS scan via ffprobe (`-skip_frame nokey` skips non-keyframes)
     let mut keyframes = Vec::new();
-    let mut max_pts_sec = 0.0f64;
-
-    if let Some(v_idx) = primary_video_idx
-        && primary_video_tb > 0.0
-    {
-        let mut pkt = AvPkt::new()?;
-        let mut seen = 0usize;
-        while input.read_packet(&mut pkt)? {
-            seen += 1;
-            if seen.is_multiple_of(2048) && cancel.load(Ordering::Acquire) {
-                return Err("Probe canceled.".to_string());
-            }
-            if pkt.stream_index() as usize != v_idx {
-                continue;
-            }
-            if let Some(pts) = pkt.pts() {
-                let ts = (pts as f64) * primary_video_tb;
-                if ts.is_finite() && ts >= 0.0 {
-                    if ts > max_pts_sec {
-                        max_pts_sec = ts;
-                    }
-                    if pkt.is_keyframe() {
-                        keyframes.push(ts);
-                    }
+    if has_video {
+        let kf_args = vec![
+            "-v".to_string(),
+            "error".to_string(),
+            "-select_streams".to_string(),
+            "v:0".to_string(),
+            "-skip_frame".to_string(),
+            "nokey".to_string(),
+            "-show_entries".to_string(),
+            "packet=pts_time,flags".to_string(),
+            "-of".to_string(),
+            "csv=p=0".to_string(),
+            path_str,
+        ];
+        if let Ok(kf_out) = run_cancellable_command(&ffprobe, &kf_args, cancel, "Probe canceled.")
+            && kf_out.status.success()
+        {
+            let text = String::from_utf8_lossy(&kf_out.stdout);
+            for line in text.lines() {
+                let mut parts = line.split(',');
+                let pts_str = parts.next().unwrap_or("").trim();
+                let flags = parts.next().unwrap_or("").trim();
+                if !flags.is_empty() && !flags.contains('K') {
+                    continue;
+                }
+                if let Ok(ts) = pts_str.parse::<f64>()
+                    && ts.is_finite()
+                    && ts >= 0.0
+                {
+                    keyframes.push(ts);
                 }
             }
+            keyframes.sort_by(|a, b| a.total_cmp(b));
+            keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
         }
-        keyframes.sort_by(|a, b| a.total_cmp(b));
-        keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    }
-
-    if duration <= 0.0 && max_pts_sec > 0.0 {
-        duration = max_pts_sec;
     }
 
     Ok(MediaInfo {

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use vmax_cut::core::models::{ExportJobConfig, ExportMode, MediaInfo, VideoEncoder};
+use vmax_cut::engine::cli_tools::resolve_smartcut;
 use vmax_cut::engine::export_runner::run_export_job_headless;
 use vmax_cut::engine::probe::probe_media_cancellable;
 
@@ -48,6 +49,12 @@ fn smart_cut_cfg(
 
 #[test]
 fn test_smart_cut_h264_non_keyframe_edges_and_interior_remux() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
     let dir = TempTestDir::new("sc_h264_edges");
     let src = dir.join("h264_source.mp4");
     generate_synthetic_fixture(&src, &FixtureSpec::h264_mp4_dual_audio()).unwrap();
@@ -76,6 +83,12 @@ fn test_smart_cut_h264_non_keyframe_edges_and_interior_remux() {
 
 #[test]
 fn test_smart_cut_h264_multi_clip_single_pass_merge() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
     let dir = TempTestDir::new("sc_h264_merge");
     let src = dir.join("h264_source.mp4");
     generate_synthetic_fixture(&src, &FixtureSpec::h264_mp4_dual_audio()).unwrap();
@@ -109,6 +122,12 @@ fn test_smart_cut_h264_multi_clip_single_pass_merge() {
 
 #[test]
 fn test_smart_cut_h264_split_mode_and_single_track_selection() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
     let dir = TempTestDir::new("sc_h264_split");
     let src = dir.join("h264_source.mp4");
     generate_synthetic_fixture(&src, &FixtureSpec::h264_mp4_dual_audio()).unwrap();
@@ -158,6 +177,12 @@ fn test_smart_cut_h264_split_mode_and_single_track_selection() {
 
 #[test]
 fn test_smart_cut_hevc_open_gop_cra_rasl_non_keyframe_cut() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
     let dir = TempTestDir::new("sc_hevc_open_gop");
     let src = dir.join("hevc_open_gop.mkv");
     generate_synthetic_fixture(&src, &FixtureSpec::hevc_open_gop_mkv()).unwrap();
@@ -186,6 +211,12 @@ fn test_smart_cut_hevc_open_gop_cra_rasl_non_keyframe_cut() {
 
 #[test]
 fn test_smart_cut_hevc_open_gop_multi_clip_discontinuity() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
     let dir = TempTestDir::new("sc_hevc_cra_disc");
     let src = dir.join("hevc_open_gop.mkv");
     generate_synthetic_fixture(&src, &FixtureSpec::hevc_open_gop_mkv()).unwrap();
@@ -213,6 +244,47 @@ fn test_smart_cut_hevc_open_gop_multi_clip_discontinuity() {
             expected_dims: Some((320, 240)),
             expected_first_y: Some(expected_luma_for_second(0)),
             expected_last_y: Some(expected_luma_for_second(5)),
+        },
+    );
+}
+
+#[test]
+fn test_smart_cut_same_gop_multi_cut_no_still_frames() {
+    if resolve_smartcut().is_none() {
+        eprintln!(
+            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
+        );
+        return;
+    }
+    let dir = TempTestDir::new("sc_same_gop_multi");
+    let src = dir.join("h264_source.mp4");
+    generate_synthetic_fixture(&src, &FixtureSpec::h264_mp4_dual_audio()).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let media = Arc::new(probe_media_cancellable(&src, &cancel).unwrap());
+    // Two non-adjacent clips inside the SAME 1.0s GOP (GOP 1: [1.0..2.0]) plus a third clip in GOP 4.
+    // Previously caused fetch_frames early-return packet drop -> 0 video frames / still frame on clip 2.
+    let cfg = smart_cut_cfg(
+        media,
+        vec![(1.10, 1.45), (1.60, 1.95), (4.20, 4.90)],
+        dir.join("out"),
+        true,
+    );
+
+    let outputs =
+        run_export_job_headless(&cfg, &cancel, &|_, _| {}).expect("SmartCut same-GOP multi");
+    assert_eq!(outputs.len(), 1);
+
+    verify_media_output(
+        &outputs[0],
+        &OracleExpectation {
+            expected_duration_sec: 1.40,
+            duration_tolerance_sec: 0.25,
+            expected_audio_tracks: 2,
+            expected_video_codec: Some("h264"),
+            expected_dims: Some((320, 240)),
+            expected_first_y: Some(expected_luma_for_second(1)),
+            expected_last_y: Some(expected_luma_for_second(4)),
         },
     );
 }
