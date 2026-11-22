@@ -323,15 +323,66 @@ impl PacketTimestampFixer {
 
         (out_pts, out_dts, out_dur)
     }
+
+    /// Normalize subtitle `(pts, dts, duration)`:
+    /// Never backfill missing duration with a previous cue's duration, preventing
+    /// cut boundary duration blowups that freeze media players.
+    pub fn fix_subtitle(
+        &mut self,
+        pts: Option<i64>,
+        mut dts: Option<i64>,
+        duration: i64,
+    ) -> (Option<i64>, i64, i64) {
+        if let Some(d) = dts
+            && (!(-900_000..=1_000_000_000_000).contains(&d))
+        {
+            dts = None;
+        }
+
+        let mut out_pts = pts;
+        let out_dts = match dts {
+            Some(mut d) => {
+                if d <= self.last_dts {
+                    d = self.last_dts + 1;
+                }
+                if let Some(p) = out_pts
+                    && p < d
+                {
+                    out_pts = Some(d);
+                }
+                self.last_dts = d;
+                d
+            }
+            None => {
+                let fallback = if self.last_dts < 0 {
+                    out_pts.unwrap_or(0)
+                } else {
+                    self.last_dts + 1
+                };
+                if let Some(p) = out_pts
+                    && p < fallback
+                {
+                    out_pts = Some(fallback);
+                }
+                self.last_dts = fallback;
+                fallback
+            }
+        };
+
+        (out_pts, out_dts, duration.max(1))
+    }
 }
 
 /// Clamp a subtitle cue's duration so it never bleeds past the cut segment's end boundary.
+/// If `duration <= 0`, clamps to `(segment_end_pts - orig_pts).max(1)` so missing-duration
+/// cues stop cleanly at the cut point instead of persisting indefinitely or blowing up.
 pub fn clamp_subtitle_duration(orig_pts: i64, duration: i64, segment_end_pts: i64) -> i64 {
-    if duration <= 0 {
-        return duration;
-    }
     let max_dur = (segment_end_pts - orig_pts).max(1);
-    duration.min(max_dur)
+    if duration <= 0 {
+        max_dur
+    } else {
+        duration.min(max_dur)
+    }
 }
 
 #[cfg(test)]
@@ -395,5 +446,19 @@ mod tests {
         assert_eq!(clamp_subtitle_duration(1000, 5000, 2500), 1500);
         assert_eq!(clamp_subtitle_duration(1000, 800, 2500), 800);
         assert_eq!(clamp_subtitle_duration(2500, 800, 2500), 1);
+        // Duration <= 0 clamps to end boundary instead of blowing up into next clip
+        assert_eq!(clamp_subtitle_duration(1000, 0, 2500), 1500);
+        assert_eq!(clamp_subtitle_duration(1000, -1, 2500), 1500);
+    }
+
+    #[test]
+    fn test_fix_subtitle_never_backfills_typical_duration() {
+        let mut fixer = PacketTimestampFixer::default();
+        let _ = fixer.fix(Some(100), Some(100), 5000);
+        assert_eq!(fixer.typical_frame_duration, Some(5000));
+
+        // Subtitle fixer does not inherit the 5000ms duration from earlier cues
+        let (p, d, dur) = fixer.fix_subtitle(Some(200), Some(200), 150);
+        assert_eq!((p, d, dur), (Some(200), 200, 150));
     }
 }

@@ -170,6 +170,7 @@ fn test_reencode_libx264_aac_frame_exact_merged() {
         let mut decoded_lumas = Vec::new();
         let mut clip2_started = false;
         let mut clip2_first_is_key = false;
+        let mut audio_pts_stream1 = Vec::new();
 
         while input.read_packet(&mut pkt).unwrap() {
             if pkt.stream_index() == 0 {
@@ -185,6 +186,10 @@ fn test_reencode_libx264_aac_frame_exact_merged() {
                     let stride = unsafe { (*frm.ptr).linesize[0] as usize };
                     let luma = unsafe { *y_ptr.add((h / 2) * stride + (w / 2)) };
                     decoded_lumas.push(luma);
+                }
+            } else if pkt.stream_index() == 1 {
+                if let Some(pts) = pkt.pts() {
+                    audio_pts_stream1.push(pts);
                 }
             }
         }
@@ -204,6 +209,26 @@ fn test_reencode_libx264_aac_frame_exact_merged() {
         // Frame 35 (end of clip 1, sec 2.75) must be luma 125; Frame 36 (start of clip 2, sec 4.25) must be luma 205
         assert_eq!(decoded_lumas[35], expected_luma_for_second(2));
         assert_eq!(decoded_lumas[36], expected_luma_for_second(4));
+
+        // Audio must be monotonic and have packets seamlessly crossing the 1.5s boundary (72_000 ticks @ 48kHz)
+        assert!(
+            !audio_pts_stream1.is_empty(),
+            "Audio stream 1 must have packets"
+        );
+        for window in audio_pts_stream1.windows(2) {
+            assert!(
+                window[1] > window[0],
+                "Audio PTS must be strictly increasing"
+            );
+        }
+        // Packet crossing the boundary must be within 1 frame (1024 ticks) of 72_000
+        let has_boundary_packet = audio_pts_stream1
+            .iter()
+            .any(|&p| (p - 72_000).abs() <= 1024);
+        assert!(
+            has_boundary_packet,
+            "Audio PTS must align with video join point (72,000 ticks) within 1 audio frame"
+        );
     }
 }
 

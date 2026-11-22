@@ -286,6 +286,7 @@ fn run_native_copy_file(
         let _ = input.seek_stream(-1, seek_ts.max(0));
 
         let mut video_started = primary_video_idx.is_none();
+        let mut video_done = false;
         let mut actual_seg_start: Option<f64> = None;
         let mut pkt_count = 0usize;
 
@@ -319,9 +320,14 @@ fn run_native_copy_file(
             }
             if pts_sec >= end_sec {
                 if m.is_video {
-                    break;
+                    video_done = true;
                 }
                 continue;
+            }
+
+            // Once video is done, allow audio/subs up to end_sec to finish, then break once demuxer passes end_sec + 0.5s
+            if video_done && pts_sec > end_sec + 0.5 {
+                break;
             }
 
             let mut out_pkt = pkt.clone_clean()?;
@@ -345,8 +351,11 @@ fn run_native_copy_file(
                 out_dur = seconds_to_ticks(dur_sec, m.out_tb.0, m.out_tb.1).max(1);
             }
 
-            let (fixed_pts, fixed_dts, fixed_dur) =
-                m.fixer.fix(Some(new_pts), Some(new_dts), out_dur);
+            let (fixed_pts, fixed_dts, fixed_dur) = if m.is_subtitle {
+                m.fixer.fix_subtitle(Some(new_pts), Some(new_dts), out_dur)
+            } else {
+                m.fixer.fix(Some(new_pts), Some(new_dts), out_dur)
+            };
             out_pkt.set_stream_index(m.out_idx as i32);
             out_pkt.set_pts(fixed_pts);
             out_pkt.set_dts(Some(fixed_dts));
@@ -379,6 +388,10 @@ struct AudioTranscoder {
     out_sample_fmt: ffi::AVSampleFormat,
     out_sample_rate: i32,
     frame_size: i32,
+    seg_start_sec: f64,
+    seg_end_sec: f64,
+    seg_target_samples: usize,
+    seg_samples_pushed: usize,
 }
 
 impl AudioTranscoder {
@@ -486,14 +499,50 @@ impl AudioTranscoder {
             out_sample_fmt,
             out_sample_rate,
             frame_size,
+            seg_start_sec: 0.0,
+            seg_end_sec: 0.0,
+            seg_target_samples: 0,
+            seg_samples_pushed: 0,
         })
+    }
+
+    fn start_segment(&mut self, start_sec: f64, end_sec: f64, output_offset_sec: f64) {
+        self.seg_start_sec = start_sec;
+        self.seg_end_sec = end_sec;
+        self.seg_target_samples =
+            ((end_sec - start_sec).max(0.0) * (self.out_sample_rate as f64)).round() as usize;
+        self.seg_samples_pushed = 0;
+        let expected_pts = (output_offset_sec * (self.out_sample_rate as f64)).round() as i64;
+        if self.next_pts < expected_pts {
+            self.next_pts = expected_pts;
+        }
     }
 
     fn push_decoded_frame(&mut self, frm: &AvFrm, out_ctx: &mut OutputCtx) -> Result<(), String> {
         let in_samples = unsafe { (*frm.ptr).nb_samples };
-        if in_samples <= 0 {
+        if in_samples <= 0 || self.seg_samples_pushed >= self.seg_target_samples {
             return Ok(());
         }
+
+        let Some(frm_pts) = frm.pts() else {
+            return Ok(());
+        };
+        let f_start = (frm_pts as f64) * self.in_tb;
+        let f_dur = (in_samples as f64) / (self.out_sample_rate as f64);
+        let f_end = f_start + f_dur;
+
+        // Discard frames completely outside segment range
+        if f_end <= self.seg_start_sec || f_start >= self.seg_end_sec {
+            return Ok(());
+        }
+
+        let trim_lead = if f_start < self.seg_start_sec {
+            ((self.seg_start_sec - f_start) * (self.out_sample_rate as f64)).round() as usize
+        } else {
+            0
+        }
+        .min(in_samples as usize);
+
         let max_out = unsafe { ffi::swr_get_out_samples(self.swr, in_samples) }.max(0);
         if max_out == 0 {
             return Ok(());
@@ -540,6 +589,69 @@ impl AudioTranscoder {
             ffi::av_freep(&mut dst_data as *mut _ as *mut c_void);
         }
 
+        if converted > 0 {
+            // Discard leading samples that fell before seg_start_sec
+            if trim_lead > 0 {
+                let to_drain = (trim_lead as i32).min(converted);
+                unsafe { ffi::av_audio_fifo_drain(self.fifo, to_drain) };
+            }
+            let valid_added = (converted as usize).saturating_sub(trim_lead);
+            let remaining_needed = self
+                .seg_target_samples
+                .saturating_sub(self.seg_samples_pushed);
+            if valid_added > remaining_needed {
+                let excess = (valid_added - remaining_needed) as i32;
+                // Drain excess trailing samples that fall beyond seg_end_sec
+                unsafe { ffi::av_audio_fifo_drain(self.fifo, excess) };
+                self.seg_samples_pushed += remaining_needed;
+            } else {
+                self.seg_samples_pushed += valid_added;
+            }
+        }
+
+        self.drain_fifo(out_ctx, false)
+    }
+
+    fn end_segment(&mut self, out_ctx: &mut OutputCtx) -> Result<(), String> {
+        let shortfall = self
+            .seg_target_samples
+            .saturating_sub(self.seg_samples_pushed);
+        if shortfall > 0 {
+            let mut silence_data: *mut *mut u8 = ptr::null_mut();
+            let mut silence_linesize = 0i32;
+            let alloc_ret = unsafe {
+                ffi::av_samples_alloc_array_and_samples(
+                    &mut silence_data,
+                    &mut silence_linesize,
+                    self.out_channels,
+                    shortfall as i32,
+                    self.out_sample_fmt,
+                    0,
+                )
+            };
+            if alloc_ret >= 0 && !silence_data.is_null() {
+                unsafe {
+                    ffi::av_samples_set_silence(
+                        silence_data,
+                        0,
+                        shortfall as i32,
+                        self.out_channels,
+                        self.out_sample_fmt,
+                    );
+                    let cur = ffi::av_audio_fifo_size(self.fifo);
+                    if ffi::av_audio_fifo_realloc(self.fifo, cur + shortfall as i32) >= 0 {
+                        ffi::av_audio_fifo_write(
+                            self.fifo,
+                            silence_data as *mut *mut c_void,
+                            shortfall as i32,
+                        );
+                    }
+                    ffi::av_freep(silence_data as *mut c_void);
+                    ffi::av_freep(&mut silence_data as *mut _ as *mut c_void);
+                }
+                self.seg_samples_pushed += shortfall;
+            }
+        }
         self.drain_fifo(out_ctx, false)
     }
 
@@ -585,7 +697,42 @@ impl AudioTranscoder {
     }
 
     fn finish(&mut self, out_ctx: &mut OutputCtx) -> Result<(), String> {
-        self.drain_fifo(out_ctx, true)?;
+        self.drain_fifo(out_ctx, false)?;
+        let avail = unsafe { ffi::av_audio_fifo_size(self.fifo) };
+        if avail > 0 {
+            let out_frm = AvFrm::new()?;
+            unsafe {
+                (*out_frm.ptr).nb_samples = self.frame_size;
+                ffi::av_channel_layout_copy(
+                    &mut (*out_frm.ptr).ch_layout,
+                    &(*self.encoder.ptr).ch_layout,
+                );
+                (*out_frm.ptr).format = self.out_sample_fmt as i32;
+                (*out_frm.ptr).sample_rate = self.out_sample_rate;
+                let buf_ret = ffi::av_frame_get_buffer(out_frm.ptr, 0);
+                if buf_ret >= 0 {
+                    let chunk = avail.min(self.frame_size);
+                    ffi::av_audio_fifo_read(
+                        self.fifo,
+                        (*out_frm.ptr).data.as_mut_ptr() as *mut *mut c_void,
+                        chunk,
+                    );
+                    if chunk < self.frame_size {
+                        ffi::av_samples_set_silence(
+                            (*out_frm.ptr).extended_data,
+                            chunk,
+                            self.frame_size - chunk,
+                            self.out_channels,
+                            self.out_sample_fmt,
+                        );
+                    }
+                    (*out_frm.ptr).pts = self.next_pts;
+                    self.next_pts += self.frame_size as i64;
+                    let _ = ffi::avcodec_send_frame(self.encoder.ptr, out_frm.ptr);
+                    write_encoded_packets(&mut self.encoder, self.out_stream_idx, out_ctx)?;
+                }
+            }
+        }
         let _ = unsafe { ffi::avcodec_send_frame(self.encoder.ptr, ptr::null()) };
         write_encoded_packets(&mut self.encoder, self.out_stream_idx, out_ctx)
     }
@@ -766,6 +913,7 @@ fn run_native_transcode_file(
         v_decoder.flush_buffers();
         for at in audio_map.values_mut() {
             at.decoder.flush_buffers();
+            at.start_segment(start_sec, end_sec, output_offset_sec);
         }
 
         let mut video_done = false;
@@ -860,12 +1008,6 @@ fn run_native_transcode_file(
                     if is_eagain(r) || r == ffi::AVERROR_EOF || r < 0 {
                         break;
                     }
-                    if let Some(a_pts) = frm.pts() {
-                        let a_sec = (a_pts as f64) * at.in_tb;
-                        if a_sec < start_sec - 0.01 || a_sec >= end_sec {
-                            continue;
-                        }
-                    }
                     at.push_decoded_frame(&frm, &mut out_ctx)?;
                 }
             } else if let Some(sm) = sub_map.get_mut(&st_idx) {
@@ -893,7 +1035,7 @@ fn run_native_transcode_file(
                     out_dur = seconds_to_ticks(dur_sec, sm.out_tb.0, sm.out_tb.1).max(1);
                 }
                 let (fixed_pts, fixed_dts, fixed_dur) =
-                    sm.fixer.fix(Some(new_pts), Some(new_pts), out_dur);
+                    sm.fixer.fix_subtitle(Some(new_pts), Some(new_pts), out_dur);
                 out_pkt.set_stream_index(sm.out_idx as i32);
                 out_pkt.set_pts(fixed_pts);
                 out_pkt.set_dts(Some(fixed_dts));
@@ -918,6 +1060,11 @@ fn run_native_transcode_file(
         // Flush all delayed B-frames and lookahead for this segment to disk
         let _ = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, ptr::null()) };
         write_encoded_packets(&mut v_encoder, v_out_idx, &mut out_ctx)?;
+
+        // Ensure audio transcoders meet exact sample target for this segment
+        for at in audio_map.values_mut() {
+            at.end_segment(&mut out_ctx)?;
+        }
 
         // If there are more segments to transcode, recreate a fresh encoder so that the next
         // segment starts with a clean closed GOP beginning with an IDR keyframe and has zero

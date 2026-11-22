@@ -32,7 +32,7 @@ impl ExportModalState {
         let mut selected = HashSet::new();
         if let Some(m) = media {
             for t in &m.tracks {
-                // Default audio on; subtitles off when merging (prevents trailing subtitle cue freezes)
+                // Default audio on; subtitles off by default (user can toggle them; boundary clamping prevents trailing cue freezes)
                 if t.codec_type == "audio" {
                     selected.insert(t.stream_index);
                 }
