@@ -72,7 +72,7 @@ pub fn run_export_job_headless(
     send_progress: &impl Fn(f32, String),
 ) -> Result<Vec<PathBuf>, String> {
     if cfg.segments.is_empty() {
-        return Err("No segments to export.".to_string());
+        return Err("No clips to export.".to_string());
     }
 
     // 1. Native in-process Smart Cut
@@ -90,7 +90,7 @@ pub fn run_export_job_headless(
         };
 
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
-    fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
+    fs::create_dir_all(&out_dir).map_err(|e| format!("Couldn't create output folder: {e}"))?;
 
     let selected = resolve_selected_tracks(
         &cfg.media.tracks,
@@ -109,7 +109,7 @@ pub fn run_export_job_headless(
 
     for (job_idx, (out_path, ranges)) in jobs.into_iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
 
         let job_progress = |frac: f32, msg: String| {
@@ -275,7 +275,7 @@ fn run_native_copy_file(
 
     for (seg_idx, &(start_sec, end_sec)) in ranges.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
         on_progress(
             (output_offset_sec / total_dur) as f32,
@@ -292,7 +292,7 @@ fn run_native_copy_file(
         while input.read_packet(&mut pkt)? {
             pkt_count += 1;
             if pkt_count.is_multiple_of(1024) && cancel.load(Ordering::Acquire) {
-                return Err("Export cancelled by user.".to_string());
+                return Err("Export canceled.".to_string());
             }
 
             let st_idx = pkt.stream_index();
@@ -749,7 +749,7 @@ fn run_native_transcode_file(
 
     for (seg_idx, &(start_sec, end_sec)) in ranges.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
 
         // Seek slightly before start_sec so keyframe priming reaches frame-exact start_sec
@@ -767,7 +767,7 @@ fn run_native_transcode_file(
         while input.read_packet(&mut pkt)? {
             pkt_seen += 1;
             if pkt_seen.is_multiple_of(512) && cancel.load(Ordering::Acquire) {
-                return Err("Export cancelled by user.".to_string());
+                return Err("Export canceled.".to_string());
             }
 
             let st_idx = pkt.stream_index();
@@ -1148,7 +1148,7 @@ pub fn detect_black_bars_cancellable(
 
     while sampled < 48 && input.read_packet(&mut pkt)? {
         if cancel.load(Ordering::Acquire) {
-            return Err("Cropdetect cancelled.".to_string());
+            return Err("Black-bar detection canceled.".to_string());
         }
         if pkt.stream_index() as usize != v_idx {
             continue;

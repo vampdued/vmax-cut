@@ -167,7 +167,7 @@ fn stream_waveform_peaks(
     let mut res = Ok(());
     while input.read_packet(&mut pkt)? {
         if cancel.load(Ordering::Acquire) {
-            res = Err("Waveform cancelled.".to_string());
+            res = Err("Waveform canceled.".to_string());
             break;
         }
         if pkt.stream_index() as usize != audio_idx {

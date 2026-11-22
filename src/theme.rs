@@ -19,7 +19,7 @@ pub const BG_CONTROL_ACTIVE: Color32 = Color32::from_rgb(0x3B, 0x40, 0x4D);
 
 // Borders & focus
 pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x37);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x40, 0x46, 0x54);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(0x62, 0x6B, 0x80);
 pub const FOCUS_RING: Color32 = Color32::from_rgb(0x8F, 0xA8, 0xFF);
 
 // Typography colors (all WCAG >= 4.5:1 on target surfaces)
@@ -38,6 +38,8 @@ pub const KEYFRAME: Color32 = Color32::from_rgb(0x8F, 0xA8, 0xFF);
 pub const WAVEFORM_IDLE: Color32 = Color32::from_rgb(0x4A, 0x52, 0x63);
 pub const WAVEFORM_ACTIVE: Color32 = Color32::from_rgb(0x8F, 0xA8, 0xFF);
 pub const CUT_DANGER: Color32 = Color32::from_rgb(0xFF, 0x45, 0x3A);
+/// Darker WCAG AA danger fill (5.84:1 with white text) for filled Cut Mode button.
+pub const CUT_DANGER_FILL: Color32 = Color32::from_rgb(0xC8, 0x1E, 0x1E);
 
 // Fixed layout widths — prevent any dynamic text/value changes from shifting neighboring widgets.
 pub const TIMECODE_BOX_W: f32 = 104.0;
@@ -379,10 +381,11 @@ fn icon_button_styled(
         fg,
     );
 
-    if tooltip.is_empty() {
-        resp
-    } else {
+    if !tooltip.is_empty() {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
         resp.on_hover_text(tooltip)
+    } else {
+        resp
     }
 }
 
@@ -502,6 +505,7 @@ pub fn icon_label_button_fixed(
         galley,
         text_fg,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     resp
 }
 
@@ -608,6 +612,7 @@ fn icon_label_button_sized(
         FontId::proportional(12.5),
         fg,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     resp
 }
 
@@ -708,6 +713,8 @@ mod tests {
         assert!(contrast_ratio(TEXT_PRIMARY, ACCENT) >= 4.5);
         assert!(contrast_ratio(TEXT_MUTED_ON_ACCENT, ACCENT) >= 4.5);
         assert!(contrast_ratio(TEXT_DISABLED, BG_PANEL) >= 4.5);
+        assert!(contrast_ratio(TEXT_PRIMARY, CUT_DANGER_FILL) >= 4.5);
+        assert!(contrast_ratio(BORDER_STRONG, BG_PANEL) >= 3.0);
     }
 
     #[test]

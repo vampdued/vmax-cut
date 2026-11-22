@@ -61,3 +61,4 @@ arc_with_non_send_sync = "allow"
 needless_range_loop = "allow"
 ptr_arg = "allow"
 len_without_is_empty = "allow"
+

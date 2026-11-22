@@ -119,7 +119,7 @@ pub fn resolve_selected_tracks<'a>(
 /// Handles keyframe snapping (for `ExportMode::Copy`), filename templating, and merge-vs-split layout.
 pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOutputJob>), String> {
     if cfg.segments.is_empty() {
-        return Err("No segments to export.".to_string());
+        return Err("No clips to export.".to_string());
     }
 
     let input_stem = cfg

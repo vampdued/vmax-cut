@@ -1686,7 +1686,7 @@ impl eframe::App for VmaxCutApp {
                             .color(theme::TEXT_PRIMARY),
                     )
                     .fill(if is_cut {
-                        theme::CUT_DANGER
+                        theme::CUT_DANGER_FILL
                     } else {
                         theme::BG_CONTROL
                     })

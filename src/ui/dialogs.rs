@@ -263,7 +263,10 @@ pub fn show_export_dialog(
 
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("Folder:   ").color(theme::TEXT_SECONDARY));
-                            ui.add(egui::TextEdit::singleline(&mut state.output_dir).desired_width(175.0));
+                            let out_dir_resp = ui.add(egui::TextEdit::singleline(&mut state.output_dir).desired_width(175.0));
+                            if !state.output_dir.is_empty() {
+                                out_dir_resp.on_hover_text(&state.output_dir);
+                            }
                             if ui.button("Browse").clicked()
                                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
                             {
@@ -308,8 +311,8 @@ pub fn show_export_dialog(
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new("STREAMS").small().strong().color(theme::TEXT_SECONDARY));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut state.lang_order_csv).desired_width(92.0));
-                                ui.label(egui::RichText::new("Lang order:").small().color(theme::TEXT_SECONDARY));
+                                ui.add(egui::TextEdit::singleline(&mut state.lang_order_csv).desired_width(84.0));
+                                ui.label(egui::RichText::new("Language order:").small().color(theme::TEXT_SECONDARY));
                             });
                         });
                         ui.add_space(4.0);
@@ -345,7 +348,7 @@ pub fn show_export_dialog(
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(
-                                    "Subtitles default off when merging to prevent trailing cue freezes.",
+                                    "Subtitles are off by default when merging clips; check any track above to include it.",
                                 )
                                 .small()
                                 .color(theme::TEXT_DISABLED),
@@ -357,7 +360,21 @@ pub fn show_export_dialog(
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(state.video_mode.label()).small().color(theme::TEXT_SECONDARY));
+                let audio_count = media
+                    .tracks
+                    .iter()
+                    .filter(|t| t.codec_type == "audio" && state.selected_track_ids.contains(&t.stream_index))
+                    .count();
+                let clip_summary = if range_count == 1 {
+                    "1 clip".to_string()
+                } else {
+                    format!("{range_count} clips")
+                };
+                let footer_summary = format!(
+                    "{clip_summary} · {} · {audio_count} audio",
+                    format_timecode(total_duration_sec, false),
+                );
+                ui.label(egui::RichText::new(footer_summary).small().color(theme::TEXT_SECONDARY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if theme::primary_button(ui, "Start Export").clicked() {
                         outcome = ExportDialogOutcome::StartExport;
@@ -466,7 +483,12 @@ pub fn show_preferences_dialog(
                         PrefsTab::Export => {
                             ui.horizontal(|ui| {
                                 fixed_row_label(ui, 146.0, "Output folder:");
-                                ui.add(egui::TextEdit::singleline(&mut state.draft.default_output_dir).desired_width(250.0));
+                                let dir_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.draft.default_output_dir).desired_width(250.0),
+                                );
+                                if !state.draft.default_output_dir.is_empty() {
+                                    dir_resp.on_hover_text(&state.draft.default_output_dir);
+                                }
                                 if ui.add_sized(Vec2::new(72.0, 24.0), egui::Button::new("Browse...")).clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                                 {
@@ -474,25 +496,37 @@ pub fn show_preferences_dialog(
                                 }
                             });
                             ui.add_space(6.0);
-                            egui::ComboBox::from_label("Default Re-encode Encoder")
-                                .width(200.0)
-                                .selected_text(state.draft.default_encoder.label())
-                                .show_ui(ui, |ui| {
-                                    for enc in VideoEncoder::ALL {
-                                        ui.selectable_value(&mut state.draft.default_encoder, enc, enc.label());
-                                    }
-                                });
-                            ui.add(egui::Slider::new(&mut state.draft.default_crf, 10..=32).text("Default CRF / CQ"));
+                            ui.horizontal(|ui| {
+                                fixed_row_label(ui, 146.0, "Default encoder:");
+                                egui::ComboBox::from_id_salt("prefs_default_encoder")
+                                    .width(250.0)
+                                    .selected_text(state.draft.default_encoder.label())
+                                    .show_ui(ui, |ui| {
+                                        for enc in VideoEncoder::ALL {
+                                            ui.selectable_value(&mut state.draft.default_encoder, enc, enc.label());
+                                        }
+                                    });
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                fixed_row_label(ui, 146.0, "Default CRF / CQ:");
+                                ui.add(egui::Slider::new(&mut state.draft.default_crf, 10..=32));
+                            });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                fixed_row_label(ui, 146.0, "Preferred languages:");
+                                fixed_row_label(ui, 146.0, "Language order:");
                                 ui.add(egui::TextEdit::singleline(&mut state.lang_csv).desired_width(250.0));
                             });
                         }
                         PrefsTab::Snapshots => {
                             ui.horizontal(|ui| {
                                 fixed_row_label(ui, 146.0, "Quick snapshot folder:");
-                                ui.add(egui::TextEdit::singleline(&mut state.draft.quick_snapshot_dir).desired_width(250.0));
+                                let snap_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut state.draft.quick_snapshot_dir).desired_width(250.0),
+                                );
+                                if !state.draft.quick_snapshot_dir.is_empty() {
+                                    snap_resp.on_hover_text(&state.draft.quick_snapshot_dir);
+                                }
                                 if ui.add_sized(Vec2::new(72.0, 24.0), egui::Button::new("Browse...")).clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                                 {
@@ -599,7 +633,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
     if !state.open {
         return false;
     }
-    let mut cancelled = false;
+    let mut canceled = false;
     let mut keep_open = state.open;
     let mut close_clicked = false;
 
@@ -625,7 +659,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if state.running {
                     if ui.button("Cancel Export").clicked() {
-                        cancelled = true;
+                        canceled = true;
                     }
                 } else {
                     if ui.button("Close").clicked() {
@@ -644,7 +678,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
         keep_open = false;
     }
     state.open = keep_open || state.running;
-    cancelled
+    canceled
 }
 
 pub fn show_about_dialog(
@@ -687,7 +721,7 @@ pub fn show_about_dialog(
                 .spacing([18.0, 8.0])
                 .show(ui, |ui| {
                     for (cat, desc) in [
-                        ("Playback", "Space (Play/Pause) · , / . (Frame Step) · Speed & Loop on Transport"),
+                        ("Playback", "Space (Play/Pause) · , / . (Frame Step) · Speed & Loop in toolbar"),
                         ("Seeking", "Left/Right (±5s) · Up/Down (±1m) · Ctrl+Left/Right (Cut Boundaries) · Home / End"),
                         ("Trimming", "I (Mark In) · O (Mark Out) · Esc (Cancel) · S (Split) · M (Merge) · K (Snap) · Del (Delete)"),
                         ("Timeline", "Click (Exact Seek) · Drag (Scrub) · Drag clip edges to trim · Ctrl+Wheel / Ctrl+± / Ctrl+0 (Zoom)"),

@@ -35,7 +35,7 @@ pub fn spawn_probe_worker(
 
 pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, String> {
     if cancel.load(Ordering::Acquire) {
-        return Err("Probe cancelled.".to_string());
+        return Err("Probe canceled.".to_string());
     }
 
     let mut input = InputCtx::open(path)?;
@@ -134,7 +134,7 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         while input.read_packet(&mut pkt)? {
             seen += 1;
             if seen.is_multiple_of(2048) && cancel.load(Ordering::Acquire) {
-                return Err("Probe cancelled.".to_string());
+                return Err("Probe canceled.".to_string());
             }
             if pkt.stream_index() as usize != v_idx {
                 continue;

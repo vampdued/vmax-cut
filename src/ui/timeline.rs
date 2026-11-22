@@ -243,6 +243,16 @@ impl TimelineState {
             Vec2::new(ui.available_width().max(200.0), desired_height),
             Sense::click_and_drag(),
         );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Slider,
+                duration > 0.0,
+                format!(
+                    "Timeline playhead at {}",
+                    format_timecode(playhead_sec, true)
+                ),
+            )
+        });
 
         // Keep last_scrub_sec after release until mpv's playback catches up within 0.05s or 400ms expires
         if let Some(scrub_t) = self.last_scrub_sec {

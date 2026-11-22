@@ -203,6 +203,20 @@ pub fn show_sidebar(
                             .response
                             .interact(egui::Sense::click());
 
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Button,
+                                true,
+                                selected,
+                                format!(
+                                    "{} ({} to {})",
+                                    seg.name,
+                                    format_timecode(seg.start_sec, true),
+                                    format_timecode(seg.end_sec, true),
+                                ),
+                            )
+                        });
+
                         if scroll_to_uid == Some(seg.uid.as_str()) {
                             resp.scroll_to_me(Some(egui::Align::Center));
                         }

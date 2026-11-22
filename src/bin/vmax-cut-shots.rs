@@ -382,8 +382,7 @@ impl eframe::App for ShotHarnessApp {
                     );
                 }
                 println!("\nSaved to: {}", self.args.out_dir.display());
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                return;
+                std::process::exit(0);
             }
             self.apply_step(ctx, CaptureStep::ALL[self.step_idx]);
         }

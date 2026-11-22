@@ -153,7 +153,7 @@ fn scan_container(
     while input.read_packet(&mut pkt)? {
         pkt_count += 1;
         if pkt_count % 2048 == 0 && cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
 
         let Some(pts) = pkt.pts() else {
@@ -386,22 +386,20 @@ impl VideoCutter {
         };
 
         // Select remux bitstream filter (SmartCut invariant #3)
-        let bsf_name =
-            if orig_codec_name == "h264" && !in_extradata.is_empty() && !is_annexb(&in_extradata) {
-                "h264_mp4toannexb"
-            } else if (orig_codec_name == "hevc" || orig_codec_name == "h265")
-                && !in_extradata.is_empty()
-                && !is_annexb(&in_extradata)
-            {
-                "hevc_mp4toannexb"
-            } else if matches!(
-                orig_codec_name.as_str(),
-                "mpeg4" | "msmpeg4v3" | "msmpeg4v2" | "msmpeg4v1"
-            ) {
-                "dump_extra"
-            } else {
-                "null"
-            };
+        let bsf_name = if orig_codec_name == "h264" && !is_annexb(&in_extradata) {
+            "h264_mp4toannexb"
+        } else if (orig_codec_name == "hevc" || orig_codec_name == "h265")
+            && !is_annexb(&in_extradata)
+        {
+            "hevc_mp4toannexb"
+        } else if matches!(
+            orig_codec_name.as_str(),
+            "mpeg4" | "msmpeg4v3" | "msmpeg4v2" | "msmpeg4v1"
+        ) {
+            "dump_extra"
+        } else {
+            "null"
+        };
 
         let in_tb_av = unsafe { (*in_st).time_base };
         let bsf = BsfCtx::new(bsf_name, in_par, in_tb_av)?;
@@ -1560,7 +1558,7 @@ pub fn run_smart_cut_export(
     on_progress: &impl Fn(f32, String),
 ) -> Result<Vec<PathBuf>, String> {
     if cfg.segments.is_empty() {
-        return Err("No segments to export.".to_string());
+        return Err("No clips to export.".to_string());
     }
     if !cfg.media.smart_cut_supported() {
         return Err(
@@ -1569,11 +1567,11 @@ pub fn run_smart_cut_export(
         );
     }
 
-    on_progress(0.02, "Scanning GOP keyframes for Smart Cut...".to_string());
+    on_progress(0.02, "Analyzing keyframes for Smart Cut...".to_string());
     let scanned = scan_container(&cfg.media.path, cancel, on_progress)?;
 
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
-    fs::create_dir_all(&out_dir).map_err(|e| format!("Cannot create output dir: {e}"))?;
+    fs::create_dir_all(&out_dir).map_err(|e| format!("Couldn't create output folder: {e}"))?;
 
     let selected = resolve_selected_tracks(
         &cfg.media.tracks,
@@ -1600,7 +1598,7 @@ pub fn run_smart_cut_export(
 
     for (job_idx, (out_path, raw_ranges)) in jobs.into_iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
 
         let adjusted =
@@ -1693,7 +1691,7 @@ fn execute_single_smart_cut_file(
     let total = cut_segments.len().max(1);
     for (idx, seg) in cut_segments.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
-            return Err("Export cancelled by user.".to_string());
+            return Err("Export canceled.".to_string());
         }
         let action = if seg.require_recode {
             "Re-encoding edge"
