@@ -668,6 +668,10 @@ impl AvFrm {
         unsafe { (*self.ptr).pict_type = ffi::AV_PICTURE_TYPE_NONE };
     }
 
+    pub fn set_pict_type_i(&mut self) {
+        unsafe { (*self.ptr).pict_type = ffi::AV_PICTURE_TYPE_I };
+    }
+
     pub fn width(&self) -> i32 {
         unsafe { (*self.ptr).width }
     }

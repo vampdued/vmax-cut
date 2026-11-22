@@ -652,7 +652,6 @@ fn run_native_transcode_file(
     if v_enc_codec.is_null() {
         return Err(format!("FFmpeg video encoder '{enc_name}' not available."));
     }
-    let mut v_encoder = CodecCtx::alloc(v_enc_codec)?;
     let guessed_rate = unsafe { ffi::av_guess_frame_rate(input.ptr, v_in_st, ptr::null_mut()) };
     let enc_tb = ffi::AVRational {
         num: 1,
@@ -663,27 +662,35 @@ fn run_native_transcode_file(
     } else {
         ffi::AV_PIX_FMT_YUV420P
     };
-    unsafe {
-        (*v_encoder.ptr).width = out_w;
-        (*v_encoder.ptr).height = out_h;
-        (*v_encoder.ptr).pix_fmt = enc_pix_fmt;
-        (*v_encoder.ptr).time_base = enc_tb;
-        if guessed_rate.num > 0 && guessed_rate.den > 0 {
-            (*v_encoder.ptr).framerate = guessed_rate;
-        }
-        if mode == ExportMode::Ffv1 {
-            (*v_encoder.ptr).gop_size = 1;
-        }
-        (*v_encoder.ptr).thread_type = ffi::FF_THREAD_FRAME as i32;
-        if out_ctx.needs_global_header() {
-            (*v_encoder.ptr).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        }
-    }
     let opt_refs: Vec<(&str, &str)> = enc_opts
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    v_encoder.open(v_enc_codec, &opt_refs)?;
+    let needs_global_hdr = out_ctx.needs_global_header();
+
+    let create_video_encoder = || -> Result<CodecCtx, String> {
+        let mut enc = CodecCtx::alloc(v_enc_codec)?;
+        unsafe {
+            (*enc.ptr).width = out_w;
+            (*enc.ptr).height = out_h;
+            (*enc.ptr).pix_fmt = enc_pix_fmt;
+            (*enc.ptr).time_base = enc_tb;
+            if guessed_rate.num > 0 && guessed_rate.den > 0 {
+                (*enc.ptr).framerate = guessed_rate;
+            }
+            if mode == ExportMode::Ffv1 {
+                (*enc.ptr).gop_size = 1;
+            }
+            (*enc.ptr).thread_type = ffi::FF_THREAD_FRAME as i32;
+            if needs_global_hdr {
+                (*enc.ptr).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
+            }
+        }
+        enc.open(v_enc_codec, &opt_refs)?;
+        Ok(enc)
+    };
+
+    let mut v_encoder = create_video_encoder()?;
     let v_out_idx = out_ctx.new_stream_from_encoder(&v_encoder, Some(v_in_st), None)?;
 
     // 2. Audio transcoders (AAC 192k for ReEncode, lossless FLAC for FFV1)
@@ -762,6 +769,7 @@ fn run_native_transcode_file(
         }
 
         let mut video_done = false;
+        let mut is_first_seg_frame = true;
         let mut pkt_seen = 0usize;
 
         while input.read_packet(&mut pkt)? {
@@ -808,13 +816,22 @@ fn run_native_transcode_file(
                     let enc_frm = if enc_pix_fmt == ffi::AV_PIX_FMT_NV12 {
                         let mut nv12 = convert_yuv420p_to_nv12(&yuv_frm)?;
                         nv12.set_pts(out_pts);
-                        nv12.set_pict_type_none();
+                        if is_first_seg_frame {
+                            nv12.set_pict_type_i();
+                        } else {
+                            nv12.set_pict_type_none();
+                        }
                         nv12
                     } else {
                         yuv_frm.set_pts(out_pts);
-                        yuv_frm.set_pict_type_none();
+                        if is_first_seg_frame {
+                            yuv_frm.set_pict_type_i();
+                        } else {
+                            yuv_frm.set_pict_type_none();
+                        }
                         yuv_frm
                     };
+                    is_first_seg_frame = false;
                     let mut enc_ret =
                         unsafe { ffi::avcodec_send_frame(v_encoder.ptr, enc_frm.ptr) };
                     if is_eagain(enc_ret) {
@@ -898,12 +915,21 @@ fn run_native_transcode_file(
             }
         }
 
+        // Flush all delayed B-frames and lookahead for this segment to disk
+        let _ = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, ptr::null()) };
+        write_encoded_packets(&mut v_encoder, v_out_idx, &mut out_ctx)?;
+
+        // If there are more segments to transcode, recreate a fresh encoder so that the next
+        // segment starts with a clean closed GOP beginning with an IDR keyframe and has zero
+        // cross-clip lookahead/B-frame leakage.
+        if seg_idx + 1 < ranges.len() {
+            v_encoder = create_video_encoder()?;
+        }
+
         output_offset_sec += (end_sec - start_sec).max(0.01);
     }
 
-    // Flush video & audio encoders
-    let _ = unsafe { ffi::avcodec_send_frame(v_encoder.ptr, ptr::null()) };
-    write_encoded_packets(&mut v_encoder, v_out_idx, &mut out_ctx)?;
+    // Audio encoders flush and finish
     for at in audio_map.values_mut() {
         at.finish(&mut out_ctx)?;
     }

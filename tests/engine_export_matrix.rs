@@ -158,6 +158,53 @@ fn test_reencode_libx264_aac_frame_exact_merged() {
             expected_last_y: Some(expected_luma_for_second(5)),
         },
     );
+
+    // Verify boundary transition has no flashing or leaked frame across joined clips
+    {
+        let mut input = vmax_cut::engine::av_util::InputCtx::open(&outputs[0]).unwrap();
+        let mut v_dec = vmax_cut::engine::av_util::CodecCtx::open_decoder_for_stream(unsafe {
+            input.stream(0)
+        })
+        .unwrap();
+        let mut pkt = vmax_cut::engine::av_util::AvPkt::new().unwrap();
+        let mut decoded_lumas = Vec::new();
+        let mut clip2_started = false;
+        let mut clip2_first_is_key = false;
+
+        while input.read_packet(&mut pkt).unwrap() {
+            if pkt.stream_index() == 0 {
+                let pts = pkt.pts().unwrap_or(-1);
+                if pts >= 135_000 && !clip2_started {
+                    clip2_started = true;
+                    clip2_first_is_key = pkt.is_keyframe();
+                }
+                for frm in v_dec.decode_packet_and_drain(&pkt).unwrap() {
+                    let w = frm.width() as usize;
+                    let h = frm.height() as usize;
+                    let y_ptr = unsafe { (*frm.ptr).data[0] };
+                    let stride = unsafe { (*frm.ptr).linesize[0] as usize };
+                    let luma = unsafe { *y_ptr.add((h / 2) * stride + (w / 2)) };
+                    decoded_lumas.push(luma);
+                }
+            }
+        }
+        for frm in v_dec.flush_decoder_and_drain().unwrap() {
+            let w = frm.width() as usize;
+            let h = frm.height() as usize;
+            let y_ptr = unsafe { (*frm.ptr).data[0] };
+            let stride = unsafe { (*frm.ptr).linesize[0] as usize };
+            let luma = unsafe { *y_ptr.add((h / 2) * stride + (w / 2)) };
+            decoded_lumas.push(luma);
+        }
+
+        assert!(
+            clip2_first_is_key,
+            "Clip 2 must begin with an IDR keyframe at join point"
+        );
+        // Frame 35 (end of clip 1, sec 2.75) must be luma 125; Frame 36 (start of clip 2, sec 4.25) must be luma 205
+        assert_eq!(decoded_lumas[35], expected_luma_for_second(2));
+        assert_eq!(decoded_lumas[36], expected_luma_for_second(4));
+    }
 }
 
 #[test]
