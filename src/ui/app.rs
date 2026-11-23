@@ -975,6 +975,11 @@ impl eframe::App for VmaxCutApp {
                 );
                 for act in tl_actions {
                     match act {
+                        TimelineAction::PausePlayback => {
+                            if let Some(mpv) = self.mpv.as_mut() {
+                                mpv.set_paused(true);
+                            }
+                        }
                         TimelineAction::SeekScrub(t) => {
                             if let Some(mpv) = self.mpv.as_mut() {
                                 mpv.seek_scrub_throttled(t);

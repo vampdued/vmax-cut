@@ -52,6 +52,10 @@ pub struct SegmentInlineEditor {
     pub renaming_uid: Option<String>,
     pub rename_buf: String,
     rename_just_started: bool,
+    last_start_sec: f64,
+    last_end_sec: f64,
+    start_has_focus: bool,
+    end_has_focus: bool,
 }
 
 impl SegmentInlineEditor {
@@ -62,9 +66,24 @@ impl SegmentInlineEditor {
             if let Some(s) = seg {
                 self.start_text = format_timecode(s.start_sec, true);
                 self.end_text = format_timecode(s.end_sec, true);
+                self.last_start_sec = s.start_sec;
+                self.last_end_sec = s.end_sec;
             } else {
                 self.start_text.clear();
                 self.end_text.clear();
+                self.last_start_sec = 0.0;
+                self.last_end_sec = 0.0;
+            }
+            return;
+        }
+        if let Some(s) = seg {
+            if !self.start_has_focus && (s.start_sec - self.last_start_sec).abs() > 1e-4 {
+                self.start_text = format_timecode(s.start_sec, true);
+                self.last_start_sec = s.start_sec;
+            }
+            if !self.end_has_focus && (s.end_sec - self.last_end_sec).abs() > 1e-4 {
+                self.end_text = format_timecode(s.end_sec, true);
+                self.last_end_sec = s.end_sec;
             }
         }
     }
@@ -642,7 +661,8 @@ pub fn show_sidebar(
     // -----------------------------------------------------------------------
     // 3. RESPONSIVE SEGMENT GRID (flush right alignment; 0 double-subtracted scrollbar gap)
     // -----------------------------------------------------------------------
-    let footer_h = 104.0_f32;
+    let two_row_trim = ui.available_width() < 328.0;
+    let footer_h = if two_row_trim { 134.0_f32 } else { 104.0_f32 };
     let list_h = (ui.available_height() - footer_h).max(80.0);
 
     egui::ScrollArea::vertical()
@@ -720,22 +740,23 @@ pub fn show_sidebar(
                 return;
             }
 
-            // Responsive column count: flush right at 1 col, capped & symmetrical at 2–3 cols
+            // Responsive column count: flush right at 1 col, balanced 2–3 cols capped to visible count
             let grid_avail_w = (ui.available_width() - 2.0).floor().max(200.0);
-            let cols: usize = if grid_avail_w >= 800.0 {
+            let max_cols: usize = if grid_avail_w >= 820.0 {
                 3
             } else if grid_avail_w >= 520.0 {
                 2
             } else {
                 1
             };
+            let cols = max_cols.min(visible_indices.len().max(1));
             let col_gap = 6.0_f32;
             let raw_col_w =
                 ((grid_avail_w - col_gap * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
             let pill_w = if cols == 1 {
                 raw_col_w
             } else {
-                raw_col_w.min(380.0)
+                raw_col_w.min(420.0)
             };
 
             for chunk in visible_indices.chunks(cols) {
@@ -770,123 +791,178 @@ pub fn show_sidebar(
     ui.separator();
     ui.add_space(6.0);
 
-    // Row 1: Flush-aligned 2-half In / Out trim bar (right Pin aligned cleanly to right margin)
+    // Row 1: Atomic In / Out trim groups (side-by-side >= 328px, stacked < 328px; Pin always hugs input)
+    let mut s_lost_enter = false;
+    let mut e_lost_enter = false;
+    let mut s_focused = false;
+    let mut e_focused = false;
     ui.add_enabled_ui(single_selected.is_some(), |ui| {
-        let row_w = (ui.available_width() - 1.0).floor().max(240.0);
-        let mid_gap = 8.0_f32;
-        let half_w = ((row_w - mid_gap) * 0.5).floor().max(116.0);
         let label_w = 22.0_f32;
-        // Exact TextEdit budget: label (22) + gap (4) + gap (4) + Pin (24) + TextEdit internal margin (8) = 62 px
-        let input_w = (half_w - label_w - theme::BTN_H_SM - 16.0)
-            .floor()
-            .clamp(56.0, 140.0);
-
-        fixed_row(ui, theme::BTN_H_SM, |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.spacing_mut().interact_size.y = theme::BTN_H_SM;
-
-            let mut s_lost_enter = false;
-            let mut e_lost_enter = false;
-
-            // Left half: In + input + right-aligned Pin
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, theme::BTN_H_SM),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_sized(
-                        Vec2::new(label_w, theme::BTN_H_SM),
-                        egui::Label::new(
-                            egui::RichText::new("In")
-                                .size(11.0)
-                                .color(theme::TEXT_SECONDARY),
-                        ),
-                    );
-                    let s_resp = ui.add(
-                        egui::TextEdit::singleline(&mut editor.start_text)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(input_w),
-                    );
-                    if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        s_lost_enter = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Pin,
-                            Vec2::splat(theme::BTN_H_SM),
-                            false,
-                            single_selected.is_some(),
-                            "Set In to playhead",
-                        )
-                        .clicked()
-                            && let Some(seg) = single_selected
-                        {
-                            actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
-                        }
-                    });
-                },
-            );
-
-            ui.add_space(mid_gap);
-
-            // Right half: Out + input + flush right-aligned Pin
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, theme::BTN_H_SM),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_sized(
-                        Vec2::new(label_w, theme::BTN_H_SM),
-                        egui::Label::new(
-                            egui::RichText::new("Out")
-                                .size(11.0)
-                                .color(theme::TEXT_SECONDARY),
-                        ),
-                    );
-                    let e_resp = ui.add(
-                        egui::TextEdit::singleline(&mut editor.end_text)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(input_w),
-                    );
-                    if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        e_lost_enter = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Pin,
-                            Vec2::splat(theme::BTN_H_SM),
-                            false,
-                            single_selected.is_some(),
-                            "Set Out to playhead",
-                        )
-                        .clicked()
-                            && let Some(seg) = single_selected
-                        {
-                            actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
-                        }
-                    });
-                },
-            );
-
-            if (s_lost_enter || e_lost_enter)
-                && let Some(seg) = single_selected
-                && let (Ok(s), Ok(e)) = (
-                    parse_timecode(&editor.start_text),
-                    parse_timecode(&editor.end_text),
+        if two_row_trim {
+            let input_w = (ui.available_width() - label_w - theme::BTN_H_SM - 24.0)
+                .floor()
+                .clamp(98.0, 140.0);
+            fixed_row(ui, theme::BTN_H_SM, |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add_sized(
+                    Vec2::new(label_w, theme::BTN_H_SM),
+                    egui::Label::new(
+                        egui::RichText::new("In")
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    ),
+                );
+                let s_resp = ui.add(
+                    egui::TextEdit::singleline(&mut editor.start_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(input_w),
+                );
+                s_focused = s_resp.has_focus();
+                if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    s_lost_enter = true;
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Pin,
+                    Vec2::splat(theme::BTN_H_SM),
+                    false,
+                    single_selected.is_some(),
+                    "Set In to playhead",
                 )
-                && e > s + 0.01
-            {
-                actions.push(SidebarAction::UpdateSegment {
-                    uid: seg.uid.clone(),
-                    name: seg.name.clone(),
-                    start_sec: s,
-                    end_sec: e,
-                });
-            }
-        });
+                .clicked()
+                    && let Some(seg) = single_selected
+                {
+                    actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
+                }
+            });
+            ui.add_space(6.0);
+            fixed_row(ui, theme::BTN_H_SM, |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add_sized(
+                    Vec2::new(label_w, theme::BTN_H_SM),
+                    egui::Label::new(
+                        egui::RichText::new("Out")
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    ),
+                );
+                let e_resp = ui.add(
+                    egui::TextEdit::singleline(&mut editor.end_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(input_w),
+                );
+                e_focused = e_resp.has_focus();
+                if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    e_lost_enter = true;
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Pin,
+                    Vec2::splat(theme::BTN_H_SM),
+                    false,
+                    single_selected.is_some(),
+                    "Set Out to playhead",
+                )
+                .clicked()
+                    && let Some(seg) = single_selected
+                {
+                    actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
+                }
+            });
+        } else {
+            let avail_w = (ui.available_width() - 1.0).floor().max(320.0);
+            let input_w = (((avail_w - 12.0) * 0.5) - label_w - theme::BTN_H_SM - 18.0)
+                .floor()
+                .clamp(98.0, 114.0);
+            fixed_row(ui, theme::BTN_H_SM, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().interact_size.y = theme::BTN_H_SM;
+
+                // Atomic In group
+                ui.add_sized(
+                    Vec2::new(label_w, theme::BTN_H_SM),
+                    egui::Label::new(
+                        egui::RichText::new("In")
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    ),
+                );
+                let s_resp = ui.add(
+                    egui::TextEdit::singleline(&mut editor.start_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(input_w),
+                );
+                s_focused = s_resp.has_focus();
+                if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    s_lost_enter = true;
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Pin,
+                    Vec2::splat(theme::BTN_H_SM),
+                    false,
+                    single_selected.is_some(),
+                    "Set In to playhead",
+                )
+                .clicked()
+                    && let Some(seg) = single_selected
+                {
+                    actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
+                }
+
+                ui.add_space(10.0);
+
+                // Atomic Out group
+                ui.add_sized(
+                    Vec2::new(label_w, theme::BTN_H_SM),
+                    egui::Label::new(
+                        egui::RichText::new("Out")
+                            .size(11.0)
+                            .color(theme::TEXT_SECONDARY),
+                    ),
+                );
+                let e_resp = ui.add(
+                    egui::TextEdit::singleline(&mut editor.end_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(input_w),
+                );
+                e_focused = e_resp.has_focus();
+                if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    e_lost_enter = true;
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Pin,
+                    Vec2::splat(theme::BTN_H_SM),
+                    false,
+                    single_selected.is_some(),
+                    "Set Out to playhead",
+                )
+                .clicked()
+                    && let Some(seg) = single_selected
+                {
+                    actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
+                }
+            });
+        }
     });
+    editor.start_has_focus = s_focused;
+    editor.end_has_focus = e_focused;
+    if (s_lost_enter || e_lost_enter)
+        && let Some(seg) = single_selected
+        && let (Ok(s), Ok(e)) = (
+            parse_timecode(&editor.start_text),
+            parse_timecode(&editor.end_text),
+        )
+        && e > s + 0.01
+    {
+        actions.push(SidebarAction::UpdateSegment {
+            uid: seg.uid.clone(),
+            name: seg.name.clone(),
+            start_sec: s,
+            end_sec: e,
+        });
+    }
 
     ui.add_space(6.0);
 
@@ -898,7 +974,7 @@ pub fn show_sidebar(
         let trash_reserve = theme::BTN_H_MD + 6.0;
         let btn_w = (((ui.available_width() - trash_reserve) - 12.0) / 3.0)
             .floor()
-            .clamp(58.0, 140.0);
+            .clamp(62.0, 104.0);
 
         if theme::icon_label_button_fixed(ui, Icon::Split, "Split", btn_w, false, sel_count == 1)
             .on_hover_text("Split selected segment at playhead (S)")
@@ -912,16 +988,9 @@ pub fn show_sidebar(
         {
             actions.push(SidebarAction::MergeSelected);
         }
-        if theme::icon_label_button_fixed(
-            ui,
-            Icon::Check,
-            "Toggle check",
-            btn_w,
-            false,
-            sel_count > 0,
-        )
-        .on_hover_text("Toggle export checkbox for selected segments (X)")
-        .clicked()
+        if theme::icon_label_button_fixed(ui, Icon::Check, "Check", btn_w, false, sel_count > 0)
+            .on_hover_text("Check or uncheck selected segments (X)")
+            .clicked()
         {
             actions.push(SidebarAction::ToggleSelectedEnabled);
         }

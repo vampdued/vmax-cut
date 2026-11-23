@@ -20,6 +20,7 @@ const SETTLE_HOLD_MS: u64 = 220;
 
 #[derive(Debug, Clone)]
 pub enum TimelineAction {
+    PausePlayback,
     SeekScrub(f64),
     SeekExact(f64),
     SelectSegment {
@@ -57,6 +58,7 @@ pub struct TimelineState {
     settle_target: Option<(f64, Instant)>,
     last_scrub_dispatched: Option<f64>,
     trim_preview: Option<(String, f64, f64)>,
+    trim_origin_edge_sec: f64,
 }
 
 impl Default for TimelineState {
@@ -74,6 +76,7 @@ impl Default for TimelineState {
             settle_target: None,
             last_scrub_dispatched: None,
             trim_preview: None,
+            trim_origin_edge_sec: 0.0,
         }
     }
 }
@@ -208,7 +211,13 @@ impl TimelineState {
     }
 
     pub fn is_scrubbing(&self) -> bool {
-        matches!(self.drag_mode, DragMode::Scrub | DragMode::OverviewTeleport)
+        matches!(
+            self.drag_mode,
+            DragMode::Scrub
+                | DragMode::OverviewTeleport
+                | DragMode::TrimStart(_)
+                | DragMode::TrimEnd(_)
+        )
     }
 
     fn emit_scrub_if_changed(&mut self, t: f64, min_dt: f64, actions: &mut Vec<TimelineAction>) {
@@ -551,6 +560,32 @@ impl TimelineState {
                     }
                 }
                 if hit_edge != DragMode::None {
+                    if is_playing {
+                        actions.push(TimelineAction::PausePlayback);
+                    }
+                    match &hit_edge {
+                        DragMode::TrimStart(uid) => {
+                            if let Some(seg) = segments.iter().find(|s| &s.uid == uid) {
+                                self.trim_origin_edge_sec = seg.start_sec;
+                                self.trim_preview = Some((uid.clone(), seg.start_sec, seg.end_sec));
+                                self.scrub_preview_sec = Some(seg.start_sec);
+                                self.settle_target = None;
+                                self.last_scrub_dispatched = Some(seg.start_sec);
+                                actions.push(TimelineAction::SeekExact(seg.start_sec));
+                            }
+                        }
+                        DragMode::TrimEnd(uid) => {
+                            if let Some(seg) = segments.iter().find(|s| &s.uid == uid) {
+                                self.trim_origin_edge_sec = seg.end_sec;
+                                self.trim_preview = Some((uid.clone(), seg.start_sec, seg.end_sec));
+                                self.scrub_preview_sec = Some(seg.end_sec);
+                                self.settle_target = None;
+                                self.last_scrub_dispatched = Some(seg.end_sec);
+                                actions.push(TimelineAction::SeekExact(seg.end_sec));
+                            }
+                        }
+                        _ => {}
+                    }
                     self.drag_mode = hit_edge;
                 } else if ruler_rect.contains(pos) && self.zoom > 1.01 {
                     self.drag_mode = DragMode::RulerPan;
@@ -587,15 +622,63 @@ impl TimelineState {
                         ui.ctx().request_repaint();
                     }
                     DragMode::TrimStart(uid) => {
+                        if self.zoom > 1.01 {
+                            if pos.x < rect.left() + 18.0 {
+                                self.scroll_x =
+                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.manual_pan_hold = true;
+                            } else if pos.x > rect.right() - 18.0 {
+                                self.scroll_x =
+                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.manual_pan_hold = true;
+                            }
+                        }
+                        let trim_t = if pre_content_w > 0.0 {
+                            let frac =
+                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                    .clamp(0.0, 1.0);
+                            clamp_time(frac * duration, duration)
+                        } else {
+                            t
+                        };
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let s = t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
-                            self.trim_preview = Some((uid, s, seg.end_sec));
+                            let s_clamped = trim_t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
+                            self.trim_preview = Some((uid, s_clamped, seg.end_sec));
+                            self.scrub_preview_sec = Some(s_clamped);
+                            self.settle_target = None;
+                            self.emit_scrub_if_changed(s_clamped, detail_min_dt, &mut actions);
+                            ui.ctx().request_repaint();
                         }
                     }
                     DragMode::TrimEnd(uid) => {
+                        if self.zoom > 1.01 {
+                            if pos.x < rect.left() + 18.0 {
+                                self.scroll_x =
+                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.manual_pan_hold = true;
+                            } else if pos.x > rect.right() - 18.0 {
+                                self.scroll_x =
+                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.manual_pan_hold = true;
+                            }
+                        }
+                        let trim_t = if pre_content_w > 0.0 {
+                            let frac =
+                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                    .clamp(0.0, 1.0);
+                            clamp_time(frac * duration, duration)
+                        } else {
+                            t
+                        };
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let e = t.max(seg.start_sec + MIN_SEGMENT_DURATION).min(duration);
-                            self.trim_preview = Some((uid, seg.start_sec, e));
+                            let e_clamped = trim_t
+                                .max(seg.start_sec + MIN_SEGMENT_DURATION)
+                                .min(duration);
+                            self.trim_preview = Some((uid, seg.start_sec, e_clamped));
+                            self.scrub_preview_sec = Some(e_clamped);
+                            self.settle_target = None;
+                            self.emit_scrub_if_changed(e_clamped, detail_min_dt, &mut actions);
+                            ui.ctx().request_repaint();
                         }
                     }
                     DragMode::None | DragMode::OverviewTeleport => {}
@@ -608,14 +691,27 @@ impl TimelineState {
                         }
                         ui.ctx().request_repaint();
                     }
-                    DragMode::TrimStart(_) | DragMode::TrimEnd(_) => {
+                    DragMode::TrimStart(_) => {
                         if let Some((uid, s, e)) = self.trim_preview.take() {
                             actions.push(TimelineAction::TrimSegment {
                                 uid,
                                 start_sec: s,
                                 end_sec: e,
                             });
+                            self.commit_exact_seek(s, &mut actions);
                         }
+                        ui.ctx().request_repaint();
+                    }
+                    DragMode::TrimEnd(_) => {
+                        if let Some((uid, s, e)) = self.trim_preview.take() {
+                            actions.push(TimelineAction::TrimSegment {
+                                uid,
+                                start_sec: s,
+                                end_sec: e,
+                            });
+                            self.commit_exact_seek(e, &mut actions);
+                        }
+                        ui.ctx().request_repaint();
                     }
                     DragMode::None | DragMode::RulerPan | DragMode::OverviewTeleport => {}
                 }
@@ -921,6 +1017,54 @@ impl TimelineState {
                     theme::PLAYHEAD,
                     Stroke::NONE,
                 ));
+
+                // Live trim HUD badge (timecode + signed delta) while stretching a segment edge
+                if matches!(
+                    self.drag_mode,
+                    DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+                ) {
+                    let delta = eff_time - self.trim_origin_edge_sec;
+                    let sign = if delta >= 0.0 { "+" } else { "-" };
+                    let hud_txt = format!(
+                        "{} ({sign}{:.2}s)",
+                        format_timecode(eff_time, true),
+                        delta.abs()
+                    );
+                    let galley = painter.layout_no_wrap(
+                        hud_txt,
+                        FontId::monospace(10.5),
+                        theme::TEXT_PRIMARY,
+                    );
+                    let pill_w = galley.size().x + 12.0;
+                    let pill_h = 18.0_f32;
+                    let pill_x = (px - pill_w * 0.5).clamp(
+                        rect.left() + 4.0,
+                        (rect.right() - pill_w - 4.0).max(rect.left() + 4.0),
+                    );
+                    let pill_rect = Rect::from_min_size(
+                        Pos2::new(pill_x, ruler_rect.top() + 2.0),
+                        Vec2::new(pill_w, pill_h),
+                    );
+                    painter.rect_filled(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_SM),
+                        Color32::from_rgb(0x18, 0x20, 0x33),
+                    );
+                    painter.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_SM),
+                        Stroke::new(1.0_f32, theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.galley(
+                        Pos2::new(
+                            pill_rect.left() + 6.0,
+                            pill_rect.center().y - galley.size().y * 0.5,
+                        ),
+                        galley,
+                        theme::TEXT_PRIMARY,
+                    );
+                }
             }
         }
 
