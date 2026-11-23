@@ -53,10 +53,11 @@ pub fn show_transport_and_edit_bar(
     let total_w = ui.available_width().max(800.0);
     let row_h = theme::BTN_H_LG;
 
-    // Allocate non-overlapping exact widths so Left, Center, and Right never collide at 1280px+
-    let left_w = 370.0_f32.min(total_w * 0.30);
-    let right_w = 486.0_f32.min(total_w * 0.40);
-    let center_w = (total_w - left_w - right_w).max(296.0);
+    // Allocate non-overlapping exact widths strictly summing to <= total_w so Export never clips
+    let left_w = 368.0_f32.min(total_w * 0.31);
+    let target_right_w = 472.0_f32.min(total_w * 0.41);
+    let center_w = (total_w - left_w - target_right_w).max(268.0);
+    let right_w = (total_w - left_w - center_w).max(220.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(total_w, row_h),
@@ -110,11 +111,14 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::ZoomBy(0.75));
                     }
-                    ui.label(
-                        egui::RichText::new(format!("{:.1}×", view.zoom))
-                            .monospace()
-                            .small()
-                            .color(theme::TEXT_SECONDARY),
+                    ui.add_sized(
+                        Vec2::new(44.0, theme::BTN_H_MD),
+                        egui::Label::new(
+                            egui::RichText::new(format!("{:.1}×", view.zoom))
+                                .monospace()
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        ),
                     )
                     .on_hover_text("Timeline zoom level");
                     if theme::toggle_icon_button(
@@ -278,7 +282,7 @@ pub fn show_transport_and_edit_bar(
             );
 
             // RIGHT ZONE: Pinned flush to right window edge
-            let rem_w = ui.available_width().max(right_w);
+            let rem_w = ui.available_width().min(right_w).max(200.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(rem_w, row_h),
                 egui::Layout::right_to_left(egui::Align::Center),
@@ -327,32 +331,47 @@ pub fn show_transport_and_edit_bar(
                         actions.push(TransportAction::QuickSnapshot);
                     }
 
-                    let mut sub_sel = view.selected_sub_track;
-                    let sub_label = if view.media.is_none() {
-                        "Sub: None".to_string()
+                    let sub_sel = view.selected_sub_track;
+                    let sub_label = if let Some(media) = view.media {
+                        if let Some(sel_id) = sub_sel {
+                            let disp = media
+                                .tracks
+                                .iter()
+                                .filter(|t| t.codec_type == "subtitle")
+                                .position(|t| t.track_id as i64 == sel_id)
+                                .map(|i| i + 1)
+                                .unwrap_or(1);
+                            format!("Sub {disp}")
+                        } else {
+                            "Sub: Off".to_string()
+                        }
                     } else {
-                        sub_sel
-                            .map(|id| format!("Sub #{id}"))
-                            .unwrap_or_else(|| "Sub: Off".to_string())
+                        "Sub: None".to_string()
                     };
                     ui.add_enabled_ui(view.media.is_some(), |ui| {
                         egui::ComboBox::from_id_salt("vmax_sub_track")
-                            .width(74.0)
+                            .width(72.0)
                             .selected_text(sub_label)
                             .show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut sub_sel, None, "Off").changed() {
+                                ui.set_min_width(156.0);
+                                if theme::dropdown_option(ui, "Off", sub_sel.is_none()) {
                                     actions.push(TransportAction::SetSubTrack(None));
                                 }
                                 if let Some(media) = view.media {
-                                    for t in
-                                        media.tracks.iter().filter(|t| t.codec_type == "subtitle")
+                                    for (idx, t) in media
+                                        .tracks
+                                        .iter()
+                                        .filter(|t| t.codec_type == "subtitle")
+                                        .enumerate()
                                     {
                                         let id = Some(t.track_id as i64);
                                         let lbl = format!(
                                             "#{} {} ({})",
-                                            t.track_id, t.language, t.codec_name
+                                            idx + 1,
+                                            t.language,
+                                            t.codec_name
                                         );
-                                        if ui.selectable_value(&mut sub_sel, id, lbl).changed() {
+                                        if theme::dropdown_option(ui, &lbl, sub_sel == id) {
                                             actions.push(TransportAction::SetSubTrack(id));
                                         }
                                     }
@@ -360,31 +379,47 @@ pub fn show_transport_and_edit_bar(
                             });
                     });
 
-                    let mut aud_sel = view.selected_audio_track;
-                    let audio_label = if view.media.is_none() {
-                        "Aud: None".to_string()
+                    let aud_sel = view.selected_audio_track;
+                    let audio_label = if let Some(media) = view.media {
+                        if let Some(sel_id) = aud_sel {
+                            let disp = media
+                                .tracks
+                                .iter()
+                                .filter(|t| t.codec_type == "audio")
+                                .position(|t| t.track_id as i64 == sel_id)
+                                .map(|i| i + 1)
+                                .unwrap_or(1);
+                            format!("Audio {disp}")
+                        } else {
+                            "Audio: Off".to_string()
+                        }
                     } else {
-                        aud_sel
-                            .map(|id| format!("Aud #{id}"))
-                            .unwrap_or_else(|| "Aud: Off".to_string())
+                        "Audio: None".to_string()
                     };
                     ui.add_enabled_ui(view.media.is_some(), |ui| {
                         egui::ComboBox::from_id_salt("vmax_audio_track")
-                            .width(74.0)
+                            .width(76.0)
                             .selected_text(audio_label)
                             .show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut aud_sel, None, "Off").changed() {
+                                ui.set_min_width(156.0);
+                                if theme::dropdown_option(ui, "Off", aud_sel.is_none()) {
                                     actions.push(TransportAction::SetAudioTrack(None));
                                 }
                                 if let Some(media) = view.media {
-                                    for t in media.tracks.iter().filter(|t| t.codec_type == "audio")
+                                    for (idx, t) in media
+                                        .tracks
+                                        .iter()
+                                        .filter(|t| t.codec_type == "audio")
+                                        .enumerate()
                                     {
                                         let id = Some(t.track_id as i64);
                                         let lbl = format!(
                                             "#{} {} ({})",
-                                            t.track_id, t.language, t.codec_name
+                                            idx + 1,
+                                            t.language,
+                                            t.codec_name
                                         );
-                                        if ui.selectable_value(&mut aud_sel, id, lbl).changed() {
+                                        if theme::dropdown_option(ui, &lbl, aud_sel == id) {
                                             actions.push(TransportAction::SetAudioTrack(id));
                                         }
                                     }
@@ -410,15 +445,16 @@ pub fn show_transport_and_edit_bar(
                         actions.push(TransportAction::ToggleMute);
                     }
 
-                    let mut spd = view.playback.speed;
+                    let spd = view.playback.speed;
                     ui.add_enabled_ui(has_media, |ui| {
                         egui::ComboBox::from_id_salt("vmax_play_speed")
-                            .width(68.0)
-                            .selected_text(format!("Spd {spd:.1}×"))
+                            .width(54.0)
+                            .selected_text(format!("{spd:.1}×"))
                             .show_ui(ui, |ui| {
+                                ui.set_min_width(92.0);
                                 for s in [0.5_f64, 1.0, 1.5, 2.0] {
                                     let lbl = format!("{s:.1}×");
-                                    if ui.selectable_value(&mut spd, s, lbl).changed() {
+                                    if theme::dropdown_option(ui, &lbl, (spd - s).abs() < 0.01) {
                                         actions.push(TransportAction::SetSpeed(s));
                                     }
                                 }

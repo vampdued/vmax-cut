@@ -25,6 +25,7 @@ fn main() -> eframe::Result<()> {
         .with_title(&title)
         .with_inner_size([1360.0, 820.0])
         .with_min_inner_size([960.0, 600.0])
+        .with_maximized(true)
         .with_drag_and_drop(true);
 
     if let Some(icon) = load_window_icon() {

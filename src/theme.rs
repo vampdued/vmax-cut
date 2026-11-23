@@ -147,7 +147,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.5_f32, FOCUS_RING);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
+    visuals.menu_corner_radius = CornerRadius::same(8);
 
     visuals.widgets.noninteractive.bg_fill = BG_PANEL;
     visuals.widgets.noninteractive.weak_bg_fill = BG_ELEVATED;
@@ -157,7 +157,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.widgets.inactive.bg_fill = BG_CONTROL;
     visuals.widgets.inactive.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(RADIUS_MD);
 
@@ -173,9 +173,11 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_MD);
 
-    visuals.widgets.open.bg_fill = BG_ELEVATED;
+    visuals.widgets.open.bg_fill = BG_CONTROL_HOVER;
+    visuals.widgets.open.weak_bg_fill = BG_CONTROL_HOVER;
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, FOCUS_RING);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.open.corner_radius = CornerRadius::same(RADIUS_MD);
 
     ctx.set_visuals(visuals);
 
@@ -183,6 +185,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = Vec2::new(6.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 4.0);
     style.spacing.window_margin = egui::Margin::same(14);
+    style.spacing.menu_margin = egui::Margin::same(6);
+    style.spacing.menu_spacing = 4.0;
     style.spacing.interact_size.y = BTN_H_MD;
     style
         .text_styles
@@ -268,6 +272,16 @@ pub fn tonal_button_enabled(ui: &mut Ui, label: &str, height: f32, enabled: bool
     resp
 }
 
+/// Styled danger tonal button (e.g. Discard & close).
+pub fn danger_tonal_button(ui: &mut Ui, label: &str, height: f32) -> Response {
+    let btn = egui::Button::new(egui::RichText::new(label).small().color(TEXT_PRIMARY))
+        .fill(cut_danger_soft())
+        .stroke(Stroke::new(1.0_f32, CUT_DANGER))
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .min_size(Vec2::new(0.0, height));
+    ui.add(btn)
+}
+
 /// Styled segmented tab / scope pill button.
 pub fn segmented_pill_button(ui: &mut Ui, label: &str, active: bool, height: f32) -> Response {
     let btn = egui::Button::new(egui::RichText::new(label).small().color(if active {
@@ -283,6 +297,64 @@ pub fn segmented_pill_button(ui: &mut Ui, label: &str, active: bool, height: f32
     .corner_radius(CornerRadius::same(RADIUS_MD))
     .min_size(Vec2::new(0.0, height));
     ui.add(btn)
+}
+
+/// Unified VMAX dropdown menu item: tonal `accent_soft` active row + Phosphor Check icon,
+/// replacing raw solid-blue `selectable_value` blocks across all ComboBoxes.
+pub fn dropdown_option(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let w = ui.available_width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    let fill = if selected {
+        if resp.hovered() {
+            Color32::from_rgba_unmultiplied(47, 91, 255, 56)
+        } else {
+            accent_soft()
+        }
+    } else if resp.hovered() {
+        BG_CONTROL_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), fill);
+    }
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.0_f32, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            Pos2::new(rect.left() + 13.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            Icon::Check.glyph(),
+            phosphor_font(12.5),
+            FOCUS_RING,
+        );
+    }
+    let fg = if selected || resp.hovered() {
+        TEXT_PRIMARY
+    } else {
+        TEXT_SECONDARY
+    };
+    ui.painter().text(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        true
+    } else {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -745,14 +817,14 @@ fn icon_label_button_sized(
             Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
-    } else if active {
+    } else if active && enabled {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_MD),
             Stroke::new(1.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
-    } else if secondary_filled && enabled {
+    } else if secondary_filled {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_MD),

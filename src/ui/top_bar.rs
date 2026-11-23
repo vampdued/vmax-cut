@@ -399,7 +399,7 @@ pub fn show_top_bar(
                                             |ui| {
                                                 if theme::tonal_button(
                                                     ui,
-                                                    "Clear",
+                                                    "Uncheck all",
                                                     theme::BTN_H_SM,
                                                 )
                                                 .clicked()
@@ -408,7 +408,7 @@ pub fn show_top_bar(
                                                 }
                                                 if theme::tonal_button(
                                                     ui,
-                                                    "Select all",
+                                                    "Check all",
                                                     theme::BTN_H_SM,
                                                 )
                                                 .clicked()
@@ -599,7 +599,7 @@ pub fn show_top_bar(
                         ui.separator();
 
                         ui.add_enabled_ui(view.has_media, |ui| {
-                            let mut merge_val = view.merge;
+                            let merge_val = view.merge;
                             egui::ComboBox::from_id_salt("top_export_shape")
                                 .width(110.0)
                                 .selected_text(if merge_val {
@@ -608,20 +608,15 @@ pub fn show_top_bar(
                                     "Separate files"
                                 })
                                 .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_value(
-                                            &mut merge_val,
-                                            false,
-                                            "Separate files (1 per segment)",
-                                        )
-                                        .changed()
-                                    {
+                                    ui.set_min_width(210.0);
+                                    if theme::dropdown_option(
+                                        ui,
+                                        "Separate files (1 per segment)",
+                                        !merge_val,
+                                    ) {
                                         actions.push(TopBarAction::SetMerge(false));
                                     }
-                                    if ui
-                                        .selectable_value(&mut merge_val, true, "Merge into 1 file")
-                                        .changed()
-                                    {
+                                    if theme::dropdown_option(ui, "Merge into 1 file", merge_val) {
                                         actions.push(TopBarAction::SetMerge(true));
                                     }
                                 })
@@ -629,18 +624,19 @@ pub fn show_top_bar(
                                 .on_hover_text("Output file layout")
                                 .on_disabled_hover_text("Open a video first");
 
-                            let mut mode_val = view.export_mode;
+                            let mode_val = view.export_mode;
                             egui::ComboBox::from_id_salt("top_export_tier")
                                 .width(118.0)
                                 .selected_text(export_tier_short_label(mode_val))
                                 .show_ui(ui, |ui| {
+                                    ui.set_min_width(160.0);
                                     for (m, lbl) in [
                                         (ExportMode::Copy, "Lossless Copy"),
                                         (ExportMode::SmartCut, "Smart Cut"),
                                         (ExportMode::ReEncode, "Re-encode"),
                                         (ExportMode::Ffv1, "Archival Master"),
                                     ] {
-                                        if ui.selectable_value(&mut mode_val, m, lbl).changed() {
+                                        if theme::dropdown_option(ui, lbl, mode_val == m) {
                                             actions.push(TopBarAction::SetExportMode(m));
                                         }
                                     }
@@ -651,14 +647,14 @@ pub fn show_top_bar(
 
                             ui.separator();
 
-                            let mut cont_val = view.container_format;
+                            let cont_val = view.container_format;
                             egui::ComboBox::from_id_salt("top_container_fmt")
                                 .width(106.0)
                                 .selected_text(cont_val.label())
                                 .show_ui(ui, |ui| {
+                                    ui.set_min_width(156.0);
                                     for c in ContainerFormat::ALL {
-                                        if ui.selectable_value(&mut cont_val, c, c.label()).changed()
-                                        {
+                                        if theme::dropdown_option(ui, c.label(), cont_val == c) {
                                             actions.push(TopBarAction::SetContainerFormat(c));
                                         }
                                     }

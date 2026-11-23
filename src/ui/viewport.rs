@@ -29,11 +29,35 @@ pub fn show_viewport(
     painter.rect_filled(available, 0.0, theme::BG_CANVAS);
 
     if is_dragging_file {
+        painter.rect_filled(
+            available,
+            0.0,
+            Color32::from_rgba_unmultiplied(10, 14, 24, 175),
+        );
         painter.rect_stroke(
-            available.shrink(10.0),
+            available.shrink(12.0),
             CornerRadius::same(theme::RADIUS_LG),
             Stroke::new(2.0_f32, theme::FOCUS_RING),
             egui::StrokeKind::Inside,
+        );
+        let badge_rect = Rect::from_center_size(available.center(), Vec2::new(290.0, 44.0));
+        painter.rect_filled(
+            badge_rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            theme::BG_ELEVATED,
+        );
+        painter.rect_stroke(
+            badge_rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            Stroke::new(1.0_f32, theme::FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Drop video or project file to open",
+            egui::FontId::proportional(13.5),
+            theme::TEXT_PRIMARY,
         );
     }
 
@@ -92,7 +116,7 @@ pub fn show_viewport(
                     if theme::icon_label_button_h(
                         ui,
                         Icon::Open,
-                        "Open Video File...",
+                        "Open video...",
                         32.0,
                         false,
                         true,

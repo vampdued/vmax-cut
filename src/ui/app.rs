@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use egui::{Align2, Color32, ColorImage, TextureOptions};
+use egui::{Color32, ColorImage, TextureOptions};
 
 use crate::config::{
     AppSettings, TimelineScrollMode, WorkspaceLayoutMode, load_settings, save_settings,
@@ -22,7 +22,8 @@ use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
 use crate::ui::dialogs::{
     ExportDialogOutcome, ExportModalState, ExportProgressModal, PreferencesModalState,
-    show_about_dialog, show_export_dialog, show_export_progress_dialog, show_preferences_dialog,
+    UnsavedChangesOutcome, show_about_dialog, show_export_dialog, show_export_progress_dialog,
+    show_modal_backdrop, show_preferences_dialog, show_unsaved_changes_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -60,6 +61,7 @@ pub struct VmaxCutApp {
     about_open: bool,
     confirm_close_open: bool,
     allow_close: bool,
+    did_initial_maximize: bool,
     status_toast: String,
     engine_error: Option<String>,
     initial_path: Option<PathBuf>,
@@ -130,6 +132,7 @@ impl VmaxCutApp {
             about_open: false,
             confirm_close_open: false,
             allow_close: false,
+            did_initial_maximize: false,
             status_toast,
             engine_error,
             initial_path,
@@ -794,6 +797,7 @@ impl VmaxCutApp {
         self.media = Some(media);
         self.session.load_demo_segments(segments);
         self.demo_frame = demo_frame;
+        self.did_initial_maximize = true;
         self.status_toast = status_toast.into();
     }
 
@@ -844,6 +848,14 @@ impl VmaxCutApp {
     pub fn open_about_modal(&mut self) {
         self.about_open = true;
     }
+
+    fn any_modal_open(&self) -> bool {
+        self.export_modal.open
+            || self.prefs_modal.open
+            || self.progress_modal.open
+            || self.about_open
+            || self.confirm_close_open
+    }
 }
 
 impl eframe::App for VmaxCutApp {
@@ -857,6 +869,10 @@ impl eframe::App for VmaxCutApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.did_initial_maximize {
+            self.did_initial_maximize = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
         if let Some(p) = self.initial_path.take() {
             self.open_path(ctx, p);
         }
@@ -881,8 +897,18 @@ impl eframe::App for VmaxCutApp {
             self.open_path(ctx, path);
         }
 
-        // Focus-safe keyboard shortcuts
-        if let Some(action) = poll_shortcuts(ctx) {
+        // Gate editor shortcuts behind modal state; Esc dismisses any non-running modal
+        if self.any_modal_open() {
+            if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.export_modal.open = false;
+                self.prefs_modal.open = false;
+                self.about_open = false;
+                self.confirm_close_open = false;
+                if !self.progress_modal.running {
+                    self.progress_modal.open = false;
+                }
+            }
+        } else if let Some(action) = poll_shortcuts(ctx) {
             self.handle_shortcut(ctx, action);
         }
 
@@ -1039,7 +1065,7 @@ impl eframe::App for VmaxCutApp {
 
         // 3. Resizable Right-Hand Segments Panel (single Ctrl+B toggle)
         if self.sidebar_open {
-            let max_sidebar_w = (ctx.screen_rect().width() * 0.55).max(420.0);
+            let max_sidebar_w = (ctx.screen_rect().width() * 0.45).clamp(380.0, 600.0);
             egui::SidePanel::right("vmax_segments_panel")
                 .resizable(true)
                 .default_width(376.0)
@@ -1178,7 +1204,10 @@ impl eframe::App for VmaxCutApp {
                 }
             });
 
-        // 5. Centered Modals
+        // 5. Centered Modals (with unified backdrop scrim)
+        if self.any_modal_open() {
+            show_modal_backdrop(ctx);
+        }
         if let Some(media) = self.media.as_deref() {
             let checked_count = self.session.enabled_count();
             let total_clips = self.session.segment_count();
@@ -1232,31 +1261,17 @@ impl eframe::App for VmaxCutApp {
 
         show_about_dialog(ctx, &mut self.about_open, self.brand_lockup.as_ref());
 
-        if self.confirm_close_open {
-            egui::Window::new("Unsaved Changes")
-                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.label("You have unsaved segment edits. Save before closing?");
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if theme::primary_button(ui, "Save & Close").clicked() {
-                            self.save_project();
-                            self.allow_close = true;
-                            self.confirm_close_open = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Discard & Close").clicked() {
-                            self.allow_close = true;
-                            self.confirm_close_open = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.confirm_close_open = false;
-                        }
-                    });
-                });
+        match show_unsaved_changes_dialog(ctx, &mut self.confirm_close_open) {
+            UnsavedChangesOutcome::SaveAndClose => {
+                self.save_project();
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            UnsavedChangesOutcome::DiscardAndClose => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            UnsavedChangesOutcome::Cancel | UnsavedChangesOutcome::None => {}
         }
     }
 }

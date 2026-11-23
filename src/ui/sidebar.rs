@@ -742,22 +742,12 @@ pub fn show_sidebar(
 
             // Responsive column count: flush right at 1 col, balanced 2–3 cols capped to visible count
             let grid_avail_w = (ui.available_width() - 2.0).floor().max(200.0);
-            let max_cols: usize = if grid_avail_w >= 820.0 {
-                3
-            } else if grid_avail_w >= 520.0 {
-                2
-            } else {
-                1
-            };
+            let max_cols: usize = if grid_avail_w >= 500.0 { 2 } else { 1 };
             let cols = max_cols.min(visible_indices.len().max(1));
             let col_gap = 6.0_f32;
             let raw_col_w =
                 ((grid_avail_w - col_gap * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
-            let pill_w = if cols == 1 {
-                raw_col_w
-            } else {
-                raw_col_w.min(420.0)
-            };
+            let pill_w = raw_col_w;
 
             for chunk in visible_indices.chunks(cols) {
                 ui.horizontal(|ui| {
@@ -796,6 +786,14 @@ pub fn show_sidebar(
     let mut e_lost_enter = false;
     let mut s_focused = false;
     let mut e_focused = false;
+    let trim_invalid = single_selected.is_some()
+        && match (
+            parse_timecode(&editor.start_text),
+            parse_timecode(&editor.end_text),
+        ) {
+            (Ok(s), Ok(e)) => e <= s + 0.01,
+            _ => true,
+        };
     ui.add_enabled_ui(single_selected.is_some(), |ui| {
         let label_w = 22.0_f32;
         if two_row_trim {
@@ -815,8 +813,17 @@ pub fn show_sidebar(
                 let s_resp = ui.add(
                     egui::TextEdit::singleline(&mut editor.start_text)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w),
+                        .desired_width(input_w)
+                        .hint_text("--:--:--.---"),
                 );
+                if trim_invalid {
+                    ui.painter().rect_stroke(
+                        s_resp.rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        Stroke::new(1.5_f32, theme::CUT_DANGER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 s_focused = s_resp.has_focus();
                 if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     s_lost_enter = true;
@@ -849,8 +856,17 @@ pub fn show_sidebar(
                 let e_resp = ui.add(
                     egui::TextEdit::singleline(&mut editor.end_text)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w),
+                        .desired_width(input_w)
+                        .hint_text("--:--:--.---"),
                 );
+                if trim_invalid {
+                    ui.painter().rect_stroke(
+                        e_resp.rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        Stroke::new(1.5_f32, theme::CUT_DANGER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 e_focused = e_resp.has_focus();
                 if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     e_lost_enter = true;
@@ -890,8 +906,17 @@ pub fn show_sidebar(
                 let s_resp = ui.add(
                     egui::TextEdit::singleline(&mut editor.start_text)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w),
+                        .desired_width(input_w)
+                        .hint_text("--:--:--.---"),
                 );
+                if trim_invalid {
+                    ui.painter().rect_stroke(
+                        s_resp.rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        Stroke::new(1.5_f32, theme::CUT_DANGER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 s_focused = s_resp.has_focus();
                 if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     s_lost_enter = true;
@@ -924,8 +949,17 @@ pub fn show_sidebar(
                 let e_resp = ui.add(
                     egui::TextEdit::singleline(&mut editor.end_text)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w),
+                        .desired_width(input_w)
+                        .hint_text("--:--:--.---"),
                 );
+                if trim_invalid {
+                    ui.painter().rect_stroke(
+                        e_resp.rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        Stroke::new(1.5_f32, theme::CUT_DANGER),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 e_focused = e_resp.has_focus();
                 if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     e_lost_enter = true;
