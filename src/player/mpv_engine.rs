@@ -9,8 +9,6 @@ use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
 
-use crate::engine::cli_tools::{resolve_mpv, spawn_detached};
-
 const TAG_SCRUB_SEEK: u64 = 1001;
 const TAG_EXACT_SEEK: u64 = 1002;
 
@@ -596,23 +594,6 @@ impl MpvEngine {
             speed: self.cached_speed,
             last_error: self.last_error.clone(),
         }
-    }
-
-    /// Launch external `mpv edl://...` preview for all export ranges.
-    pub fn launch_external_edl(video_path: &Path, ranges: &[(f64, f64)]) -> Result<(), String> {
-        if ranges.is_empty() {
-            return Err("No export ranges available for EDL preview.".to_string());
-        }
-        let path_str = video_path.to_string_lossy();
-        let parts: Vec<String> = ranges
-            .iter()
-            .map(|(s, e)| {
-                let dur = (e - s).max(0.01);
-                format!("%{}%{},{s:.6},{dur:.6}", path_str.len(), path_str)
-            })
-            .collect();
-        let edl_uri = format!("edl://{}", parts.join(";"));
-        spawn_detached(&resolve_mpv(), &[edl_uri])
     }
 }
 

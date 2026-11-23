@@ -24,9 +24,9 @@ pub const FOCUS_RING: Color32 = Color32::from_rgb(0x8F, 0xA8, 0xFF);
 
 // Typography colors (all WCAG >= 4.5:1 on target surfaces)
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xAD); // Steel
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xC3, 0xC9, 0xD1); // WCAG AA >= 4.5:1 on cards/ruler
 pub const TEXT_MUTED_ON_ACCENT: Color32 = Color32::from_rgb(0xF5, 0xF7, 0xFF);
-pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x7C, 0x83, 0x91);
+pub const TEXT_DISABLED: Color32 = Color32::from_rgb(0x8C, 0x94, 0xA3);
 
 // Semantic & timeline indicators
 pub const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x5B, 0xFF); // Max Blue
@@ -44,7 +44,7 @@ pub const CUT_DANGER_FILL: Color32 = Color32::from_rgb(0xC8, 0x1E, 0x1E);
 // Fixed layout widths — prevent any dynamic text/value changes from shifting neighboring widgets.
 pub const TIMECODE_BOX_W: f32 = 104.0;
 pub const DURATION_TEXT_W: f32 = 108.0;
-pub const FRAME_BADGE_W: f32 = 76.0;
+pub const FRAME_BADGE_W: f32 = 84.0;
 pub const MODE_TOGGLE_W: f32 = 98.0;
 pub const SCROLL_MODE_W: f32 = 82.0;
 pub const TRACK_COMBO_W: f32 = 82.0;
@@ -125,7 +125,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.widgets.inactive.bg_fill = BG_CONTROL;
     visuals.widgets.inactive.weak_bg_fill = BG_CONTROL;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
@@ -402,8 +402,8 @@ pub fn icon_label_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, TEXT_PRIMARY);
-    let w = 28.0 + galley.size().x + 12.0;
-    let h = 30.0;
+    let w = 26.0 + galley.size().x + 12.0;
+    let h = 26.0;
     icon_label_button_sized(
         ui,
         icon,
@@ -411,7 +411,7 @@ pub fn icon_label_button(
         Vec2::new(w, h),
         active,
         primary,
-        false,
+        !primary,
         enabled,
     )
 }
@@ -509,7 +509,7 @@ pub fn icon_label_button_fixed(
     resp
 }
 
-/// Secondary tonal filled icon + label button (e.g. Sidebar Play Clip / Preview All).
+/// Secondary tonal filled icon + label button (e.g. Sidebar Play Segment / Preview All).
 pub fn secondary_icon_label_button(
     ui: &mut Ui,
     icon: Icon,
@@ -656,16 +656,9 @@ pub fn fixed_frame_badge(ui: &mut Ui, frame_num: u64, width: f32, height: f32) -
         egui::StrokeKind::Inside,
     );
     painter.text(
-        Pos2::new(rect.left() + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        "F",
-        FontId::monospace(11.0),
-        TEXT_DISABLED,
-    );
-    painter.text(
-        Pos2::new(rect.right() - 8.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        frame_num.to_string(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        format!("Frame {frame_num}"),
         FontId::monospace(11.5),
         TEXT_SECONDARY,
     );

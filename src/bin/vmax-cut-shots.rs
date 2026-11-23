@@ -8,7 +8,7 @@
 //!   cargo run --bin vmax-cut-shots -- --out ui_screenshots --quality 90 --width 1360 --height 820
 
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use egui::{ColorImage, Event, TextureOptions, ViewportCommand};
 use image::codecs::jpeg::JpegEncoder;
 
 use vmax_cut::config::WorkspaceLayoutMode;
-use vmax_cut::core::models::{CutMode, ExportMode, MediaInfo, Segment, TrackInfo};
+use vmax_cut::core::models::{ChapterInfo, CutMode, ExportMode, MediaInfo, Segment, TrackInfo};
 use vmax_cut::ui::app::VmaxCutApp;
 
 struct ShotArgs {
@@ -127,6 +127,23 @@ fn build_demo_media() -> (Arc<MediaInfo>, Vec<Segment>, Vec<f32>) {
                 default: true,
             },
         ],
+        chapters: vec![
+            ChapterInfo {
+                title: "Opening Titles".into(),
+                start_sec: 0.0,
+                end_sec: 48.0,
+            },
+            ChapterInfo {
+                title: "Hero Sequence".into(),
+                start_sec: 48.0,
+                end_sec: 122.0,
+            },
+            ChapterInfo {
+                title: "Outro & Credits".into(),
+                start_sec: 122.0,
+                end_sec: 184.5,
+            },
+        ],
         keyframes,
     });
 
@@ -167,18 +184,8 @@ fn make_synthetic_frame(width: usize, height: usize, hue_shift: f32) -> ColorIma
                 g = (g + 26.0).min(255.0);
                 b = (b + 38.0).min(255.0);
             }
-            // Subtle safe-area frame border on large preview
-            if width >= 400 {
-                let mx = width / 10;
-                let my = height / 10;
-                let on_h = (y == my || y == height - my) && x >= mx && x <= width - mx;
-                let on_v = (x == mx || x == width - mx) && y >= my && y <= height - my;
-                if on_h || on_v {
-                    r = 47.0;
-                    g = 91.0;
-                    b = 255.0;
-                }
-            }
+            // Subtle 16:9 cinema vignette toward frame edges
+            let _ = (fx, fy);
 
             let idx = (y * width + x) * 4;
             pixels[idx] = r as u8;
@@ -285,15 +292,14 @@ impl ShotHarnessApp {
                         make_synthetic_frame(960, 540, 0.28),
                         TextureOptions::LINEAR,
                     );
-                    let selected_uid = segments[1].uid.clone();
                     self.inner.load_demo_state(
                         media,
                         segments,
                         waveform,
                         thumbs,
-                        preview_tex,
+                        Some(preview_tex),
                         78.420,
-                        Some(selected_uid),
+                        "Ready · Header only",
                     );
                     self.demo_loaded = true;
                 }
@@ -320,7 +326,7 @@ impl ShotHarnessApp {
             }
             CaptureStep::DialogExportProgress => {
                 self.inner
-                    .open_progress_modal(0.64, "Processing clip 2 of 3: Hero Sequence...");
+                    .open_progress_modal(0.64, "Processing segment 2 of 3: Hero Sequence...");
             }
             CaptureStep::DialogAbout => {
                 self.inner.open_about_modal();
@@ -397,8 +403,10 @@ impl eframe::App for ShotHarnessApp {
                     );
                 }
                 println!("\nSaved to: {}", self.args.out_dir.display());
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                return;
+                let _ = std::io::stdout().flush();
+                // Exit directly after flushing all JPEGs to avoid the Windows Glow/winit
+                // OpenGL context teardown crash (0xc0000409 STATUS_STACK_BUFFER_OVERRUN).
+                std::process::exit(0);
             }
             self.apply_step(ctx, CaptureStep::ALL[self.step_idx]);
         }

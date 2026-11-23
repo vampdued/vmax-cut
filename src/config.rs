@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::models::VideoEncoder;
+use crate::core::models::{
+    AvoidNegativeTs, ConflictPolicy, ContainerFormat, OutputDirMode, VideoEncoder,
+};
 
 pub const APP_NAME: &str = "VMAX Cut";
 pub const APP_SLUG: &str = "vmax-cut";
@@ -55,12 +57,12 @@ impl TimelineScrollMode {
 /// Single-press workspace layout presets cycled via `Tab` or the top workspace bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WorkspaceLayoutMode {
-    /// Viewport + resizable Clip Bin sidebar + full-width bottom timeline.
+    /// Viewport + resizable Segments Panel + full-width bottom timeline.
     #[default]
     Standard,
     /// Sidebar collapsed -> 100% viewport & full-width timeline.
     Focus,
-    /// Expanded multi-column Clip Bin (~60% width) + compact reference viewer above the timeline.
+    /// Expanded multi-column Segments Panel (~60% width) + compact reference viewer above the timeline.
     Triage,
 }
 
@@ -92,7 +94,7 @@ impl WorkspaceLayoutMode {
     }
 }
 
-/// Dock side for the Clip Bin sidebar in Standard / Triage layouts.
+/// Dock side for the Segments Panel in Standard / Triage layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SidebarSide {
     #[default]
@@ -120,8 +122,16 @@ pub struct AppSettings {
     pub sidebar_side: SidebarSide,
     pub compact_clip_rows: bool,
     pub inspector_expanded: bool,
+    pub output_dir_mode: OutputDirMode,
     pub default_output_dir: String,
     pub quick_snapshot_dir: String,
+    pub default_container: ContainerFormat,
+    pub default_separate_export: bool,
+    pub avoid_negative_ts: AvoidNegativeTs,
+    pub mov_faststart: bool,
+    pub preserve_metadata: bool,
+    pub preserve_chapters: bool,
+    pub conflict_policy: ConflictPolicy,
     pub lang_priority: Vec<String>,
     pub default_encoder: VideoEncoder,
     pub default_crf: u8,
@@ -132,14 +142,22 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             hover_scrub: false,
-            snap_keyframes: false,
+            snap_keyframes: true,
             timeline_scroll_mode: TimelineScrollMode::Page,
             workspace_mode: WorkspaceLayoutMode::Standard,
             sidebar_side: SidebarSide::Right,
             compact_clip_rows: false,
             inspector_expanded: true,
+            output_dir_mode: OutputDirMode::SameAsSource,
             default_output_dir: default_output_dir().to_string_lossy().into_owned(),
             quick_snapshot_dir: default_snapshot_dir().to_string_lossy().into_owned(),
+            default_container: ContainerFormat::KeepSource,
+            default_separate_export: true,
+            avoid_negative_ts: AvoidNegativeTs::MakeZero,
+            mov_faststart: true,
+            preserve_metadata: true,
+            preserve_chapters: true,
+            conflict_policy: ConflictPolicy::AutoRename,
             lang_priority: vec!["eng".to_string(), "jpn".to_string()],
             default_encoder: VideoEncoder::Libx264,
             default_crf: 18,

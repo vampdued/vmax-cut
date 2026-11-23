@@ -1,4 +1,5 @@
-//! Generation-tagged, cancellable media probe & keyframe indexer powered by `ffprobe` via `cli_tools`.
+//! Zero-Full-Scan media header & chapter probe + on-demand local keyframe & black-bar queries
+//! powered by `ffprobe` / `ffmpeg` via `cli_tools`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::thread;
 use crossbeam_channel::Sender;
 use serde::Deserialize;
 
-use crate::core::models::{MediaGenerationId, MediaInfo, TrackInfo};
+use crate::core::models::{ChapterInfo, MediaGenerationId, MediaInfo, TrackInfo};
 use crate::engine::WorkerMessage;
 use crate::engine::cli_tools::{
     resolve_ffmpeg, resolve_ffprobe, run_cancellable_command, tail_error,
@@ -34,20 +35,22 @@ pub fn spawn_probe_worker(
     });
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct FfprobeOutput {
     #[serde(default)]
     format: FfprobeFormat,
     #[serde(default)]
     streams: Vec<FfprobeStream>,
+    #[serde(default)]
+    chapters: Vec<FfprobeChapter>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct FfprobeFormat {
     duration: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct FfprobeStream {
     index: usize,
     codec_type: Option<String>,
@@ -59,26 +62,34 @@ struct FfprobeStream {
     r_frame_rate: Option<String>,
     duration: Option<String>,
     #[serde(default)]
+    tags: HashMap<String, String>,
+    #[serde(default)]
     disposition: HashMap<String, i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FfprobeChapter {
+    start_time: Option<String>,
+    end_time: Option<String>,
     #[serde(default)]
     tags: HashMap<String, String>,
 }
 
 fn parse_rate(raw: Option<&str>) -> f64 {
-    let Some(s) = raw else {
-        return 0.0;
-    };
-    if let Some((n, d)) = s.split_once('/') {
-        let num = n.trim().parse::<f64>().unwrap_or(0.0);
-        let den = d.trim().parse::<f64>().unwrap_or(0.0);
-        if den > 0.0 {
-            return num / den;
+    let Some(s) = raw else { return 0.0 };
+    if let Some((num, den)) = s.split_once('/') {
+        let n: f64 = num.trim().parse().unwrap_or(0.0);
+        let d: f64 = den.trim().parse().unwrap_or(0.0);
+        if d > 0.0 && n > 0.0 {
+            return n / d;
         }
+        return 0.0;
     }
     s.trim().parse::<f64>().unwrap_or(0.0)
 }
 
-/// Probe media container metadata and primary video keyframes via `ffprobe`.
+/// Zero-Full-Scan probe: reads ONLY container headers, stream metadata, and embedded chapters
+/// (~few KB even on 20 GB remote movies). Never scans video packets on open.
 pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Probe canceled.".to_string());
@@ -93,7 +104,8 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         "json".to_string(),
         "-show_format".to_string(),
         "-show_streams".to_string(),
-        path_str.clone(),
+        "-show_chapters".to_string(),
+        path_str,
     ];
 
     let out = run_cancellable_command(&ffprobe, &meta_args, cancel, "Probe canceled.")?;
@@ -180,60 +192,146 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         });
     }
 
-    let is_vfr = avg_fps > 0.0 && r_fps > 0.0 && (avg_fps - r_fps).abs() > 0.05;
-
-    // Fast keyframe PTS scan via ffprobe (`-skip_frame nokey` skips non-keyframes)
-    let mut keyframes = Vec::new();
-    if has_video {
-        let kf_args = vec![
-            "-v".to_string(),
-            "error".to_string(),
-            "-select_streams".to_string(),
-            "v:0".to_string(),
-            "-skip_frame".to_string(),
-            "nokey".to_string(),
-            "-show_entries".to_string(),
-            "packet=pts_time,flags".to_string(),
-            "-of".to_string(),
-            "csv=p=0".to_string(),
-            path_str,
-        ];
-        if let Ok(kf_out) = run_cancellable_command(&ffprobe, &kf_args, cancel, "Probe canceled.")
-            && kf_out.status.success()
+    let mut chapters = Vec::new();
+    for (idx, ch) in parsed.chapters.iter().enumerate() {
+        let start_sec = ch
+            .start_time
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|t| t.is_finite() && *t >= 0.0);
+        let end_sec = ch
+            .end_time
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|t| t.is_finite() && *t > 0.0);
+        if let (Some(s), Some(e)) = (start_sec, end_sec)
+            && e > s + 0.01
         {
-            let text = String::from_utf8_lossy(&kf_out.stdout);
-            for line in text.lines() {
-                let mut parts = line.split(',');
-                let pts_str = parts.next().unwrap_or("").trim();
-                let flags = parts.next().unwrap_or("").trim();
-                if !flags.is_empty() && !flags.contains('K') {
-                    continue;
-                }
-                if let Ok(ts) = pts_str.parse::<f64>()
-                    && ts.is_finite()
-                    && ts >= 0.0
-                {
-                    keyframes.push(ts);
-                }
-            }
-            keyframes.sort_by(|a, b| a.total_cmp(b));
-            keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            let title = ch
+                .tags
+                .get("title")
+                .or_else(|| ch.tags.get("TITLE"))
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+            chapters.push(ChapterInfo {
+                title,
+                start_sec: s,
+                end_sec: e,
+            });
         }
     }
+
+    let is_vfr = avg_fps > 0.0 && r_fps > 0.0 && (avg_fps - r_fps).abs() > 0.05;
 
     Ok(MediaInfo {
         path: path.to_path_buf(),
         duration,
-        avg_fps: if avg_fps > 0.0 { avg_fps } else { r_fps },
-        r_fps,
+        avg_fps: if avg_fps > 0.0 { avg_fps } else { 30.0 },
+        r_fps: if r_fps > 0.0 { r_fps } else { 30.0 },
         is_vfr,
         width,
         height,
         video_codec,
         video_profile,
         tracks,
-        keyframes,
+        chapters,
+        keyframes: Vec::new(),
     })
+}
+
+/// On-demand local keyframe query around `[start_sec .. end_sec]` via `ffprobe -read_intervals`.
+/// Reads only a narrow local byte range instead of scanning the entire file.
+pub fn query_keyframes_near_cancellable(
+    path: &Path,
+    start_sec: f64,
+    end_sec: f64,
+    cancel: &AtomicBool,
+) -> Result<Vec<f64>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Keyframe query canceled.".to_string());
+    }
+    let ffprobe = resolve_ffprobe();
+    let s = start_sec.max(0.0);
+    let e = end_sec.max(s + 0.5);
+    let interval = format!("{s:.3}%{e:.3}");
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-read_intervals".to_string(),
+        interval,
+        "-select_streams".to_string(),
+        "v:0".to_string(),
+        "-skip_frame".to_string(),
+        "nokey".to_string(),
+        "-show_entries".to_string(),
+        "packet=pts_time,flags".to_string(),
+        "-of".to_string(),
+        "csv=p=0".to_string(),
+        path.to_string_lossy().into_owned(),
+    ];
+
+    let out = run_cancellable_command(&ffprobe, &args, cancel, "Keyframe query canceled.")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "ffprobe keyframe query failed: {}",
+            tail_error(&err)
+        ));
+    }
+
+    let mut keyframes = Vec::new();
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let mut parts = line.split(',');
+        let pts_str = parts.next().unwrap_or("").trim();
+        let flags = parts.next().unwrap_or("").trim();
+        if !flags.is_empty() && !flags.contains('K') {
+            continue;
+        }
+        if let Ok(ts) = pts_str.parse::<f64>()
+            && ts.is_finite()
+            && ts >= 0.0
+        {
+            keyframes.push(ts);
+        }
+    }
+    keyframes.sort_by(|a, b| a.total_cmp(b));
+    keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    Ok(keyframes)
+}
+
+/// Find the nearest video keyframe at or before `target_sec` using an on-demand local window.
+pub fn find_preceding_keyframe_cancellable(
+    path: &Path,
+    target_sec: f64,
+    cancel: &AtomicBool,
+) -> Result<Option<f64>, String> {
+    if target_sec <= 0.01 {
+        return Ok(Some(0.0));
+    }
+    let kfs = query_keyframes_near_cancellable(
+        path,
+        (target_sec - 15.0).max(0.0),
+        target_sec + 0.5,
+        cancel,
+    )?;
+    Ok(kfs.into_iter().rev().find(|&kf| kf <= target_sec + 1e-3))
+}
+
+/// Find the nearest video keyframe strictly after `target_sec` using an on-demand local window.
+pub fn find_next_keyframe_cancellable(
+    path: &Path,
+    target_sec: f64,
+    cancel: &AtomicBool,
+) -> Result<Option<f64>, String> {
+    let kfs = query_keyframes_near_cancellable(
+        path,
+        (target_sec - 0.5).max(0.0),
+        target_sec + 15.0,
+        cancel,
+    )?;
+    Ok(kfs.into_iter().find(|&kf| kf > target_sec + 0.02))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,7 +342,7 @@ pub struct CropRect {
     pub y: u32,
 }
 
-/// Detect letterbox/pillarbox black bars via `ffmpeg -vf cropdetect=24:16:0`.
+/// Detect letterbox/pillarbox black bars via `ffmpeg -vf cropdetect=24:16:0` (Tier 3 Re-encode only).
 pub fn detect_black_bars_cancellable(
     video_path: &Path,
     duration: f64,

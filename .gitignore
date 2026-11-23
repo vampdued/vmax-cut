@@ -5,6 +5,7 @@
 Cargo.lock.orig
 
 # Dynamic libraries & compiled binaries (local development)
+/bin/
 *.exe
 *.dll
 *.so

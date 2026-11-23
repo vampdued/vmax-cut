@@ -54,15 +54,17 @@ pub enum VideoEncoder {
     H264Qsv,
     H264Vaapi,
     H264VideoToolbox,
+    ProRes422Hq,
 }
 
 impl VideoEncoder {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Libx264,
         Self::H264Nvenc,
         Self::H264Qsv,
         Self::H264Vaapi,
         Self::H264VideoToolbox,
+        Self::ProRes422Hq,
     ];
 
     pub fn ffmpeg_name(self) -> &'static str {
@@ -72,6 +74,7 @@ impl VideoEncoder {
             Self::H264Qsv => "h264_qsv",
             Self::H264Vaapi => "h264_vaapi",
             Self::H264VideoToolbox => "h264_videotoolbox",
+            Self::ProRes422Hq => "prores_ks",
         }
     }
 
@@ -82,8 +85,87 @@ impl VideoEncoder {
             Self::H264Qsv => "Intel QuickSync (h264_qsv)",
             Self::H264Vaapi => "Linux VA-API (h264_vaapi)",
             Self::H264VideoToolbox => "Apple VideoToolbox (h264_videotoolbox)",
+            Self::ProRes422Hq => "Apple ProRes 422 HQ (prores_ks)",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ContainerFormat {
+    #[default]
+    KeepSource,
+    Mkv,
+    Mp4,
+    Mov,
+}
+
+impl ContainerFormat {
+    pub const ALL: [Self; 4] = [Self::KeepSource, Self::Mkv, Self::Mp4, Self::Mov];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::KeepSource => "Keep Source",
+            Self::Mkv => "Matroska (.mkv)",
+            Self::Mp4 => "MP4 (.mp4)",
+            Self::Mov => "QuickTime (.mov)",
+        }
+    }
+
+    pub const fn extension(self) -> Option<&'static str> {
+        match self {
+            Self::KeepSource => None,
+            Self::Mkv => Some(".mkv"),
+            Self::Mp4 => Some(".mp4"),
+            Self::Mov => Some(".mov"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AvoidNegativeTs {
+    #[default]
+    MakeZero,
+    Auto,
+    Disabled,
+}
+
+impl AvoidNegativeTs {
+    pub const fn ffmpeg_arg(self) -> &'static str {
+        match self {
+            Self::MakeZero => "make_zero",
+            Self::Auto => "auto",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MakeZero => "make_zero (default)",
+            Self::Auto => "auto",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ConflictPolicy {
+    #[default]
+    AutoRename,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OutputDirMode {
+    #[default]
+    SameAsSource,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChapterInfo {
+    pub title: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +192,11 @@ pub struct MediaInfo {
     pub video_codec: String,
     pub video_profile: String,
     pub tracks: Vec<TrackInfo>,
-    /// Keyframe PTS timestamps cached once on load (Audit Fix #4: never re-probed on export).
+    /// Embedded container chapters (MKV/MP4) parsed from headers on open.
+    #[serde(default)]
+    pub chapters: Vec<ChapterInfo>,
+    /// Optional cached keyframe PTS timestamps (empty on Zero-Full-Scan open; queried on demand).
+    #[serde(default)]
     pub keyframes: Vec<f64>,
 }
 
@@ -120,12 +206,8 @@ impl MediaInfo {
     }
 
     pub fn smart_cut_supported(&self) -> bool {
-        if self.video_codec.eq_ignore_ascii_case("vp9")
-            && matches!(self.video_profile.as_str(), "Profile 2" | "Profile 3")
-        {
-            return false;
-        }
-        true
+        !(self.video_codec.eq_ignore_ascii_case("vp9")
+            && matches!(self.video_profile.as_str(), "Profile 2" | "Profile 3"))
     }
 }
 
@@ -155,7 +237,7 @@ impl Segment {
         let end = end_sec.max(start);
         let raw_name = name.into();
         let final_name = if raw_name.trim().is_empty() {
-            format!("Clip {start:.2}s\u{2013}{end:.2}s")
+            format!("Segment {start:.2}s\u{2013}{end:.2}s")
         } else {
             raw_name
         };
@@ -245,6 +327,7 @@ pub struct SegmentRecord {
 pub struct ExportJobConfig {
     pub media: Arc<MediaInfo>,
     pub segments: Vec<(f64, f64)>,
+    pub segment_names: Vec<String>,
     pub video_mode: ExportMode,
     pub video_encoder: VideoEncoder,
     pub crf: u8,
@@ -256,4 +339,12 @@ pub struct ExportJobConfig {
     pub selected_track_ids: Vec<usize>,
     pub lang_priority: Vec<String>,
     pub snap_to_keyframes: bool,
+    pub container_format: ContainerFormat,
+    pub avoid_negative_ts: AvoidNegativeTs,
+    pub mov_faststart: bool,
+    pub preserve_metadata: bool,
+    pub preserve_chapters: bool,
+    pub segments_to_chapters: bool,
+    pub conflict_policy: ConflictPolicy,
+    pub audio_only: bool,
 }

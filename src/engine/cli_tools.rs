@@ -5,7 +5,7 @@
 //! so no other engine module touches `std::process::Command`.
 
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -34,20 +34,6 @@ pub fn resolve_tool(tool_name: &str) -> PathBuf {
         return direct;
     }
     PathBuf::from(tool_name)
-}
-
-/// Resolve external `mpv` player preferring bundled `bin/mpv(.exe)` then `PATH`.
-pub fn resolve_mpv() -> PathBuf {
-    resolve_tool("mpv")
-}
-
-/// Spawn a detached external GUI process (e.g. external `mpv` EDL preview) without capturing stdio.
-pub fn spawn_detached(program: &Path, args: &[String]) -> Result<(), String> {
-    Command::new(program)
-        .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch '{}': {e}", program.display()))
 }
 
 /// Resolve `ffmpeg` preferring bundled `bin/ffmpeg(.exe)` then `PATH`.

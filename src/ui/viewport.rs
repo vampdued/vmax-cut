@@ -3,9 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
-use crate::core::timecode::format_timecode;
 use crate::player::gl_renderer::MpvGlRenderer;
 use crate::theme;
 
@@ -133,23 +132,7 @@ pub fn show_viewport(
         painter.add(cb);
     }
 
-    if let Some(in_sec) = pending_in {
-        let in_label = format!(
-            "In: {}  ·  Press O for Out, Esc to cancel",
-            format_timecode(in_sec, true)
-        );
-        let pos = Pos2::new(available.center().x, available.bottom() - 20.0);
-        let galley = painter.layout_no_wrap(in_label, FontId::monospace(12.0), theme::FOCUS_RING);
-        let pill = Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 8.0));
-        painter.rect_filled(pill, CornerRadius::same(5), Color32::from_black_alpha(205));
-        painter.rect_stroke(
-            pill,
-            CornerRadius::same(5),
-            Stroke::new(1.0_f32, theme::FOCUS_RING),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(pill.min + Vec2::new(8.0, 4.0), galley, theme::FOCUS_RING);
-    }
+    let _ = pending_in;
 
     let resp = ui.allocate_rect(available, egui::Sense::click());
     if resp.clicked() {

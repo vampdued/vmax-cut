@@ -50,6 +50,7 @@ fn test_media_info_smart_cut_vp9_profile_guard() {
         video_codec: "vp9".into(),
         video_profile: "Profile 0".into(),
         tracks: Vec::new(),
+        chapters: Vec::new(),
         keyframes: Vec::new(),
     };
     assert!(base.smart_cut_supported());
@@ -107,13 +108,15 @@ fn test_export_modal_defaults_key_tracks_by_stream_index() {
                 default: true,
             },
         ],
+        chapters: Vec::new(),
         keyframes: vec![0.0, 2.0],
     };
 
     let state = ExportModalState::from_defaults(&AppSettings::default(), Some(&media));
-    // Audio (stream_index 1) enabled by default; Subtitle (stream_index 2, same track_id 1) NOT enabled!
+    // ADR-0003: All audio & subtitle tracks enabled by default, keyed by stream_index (1 & 2, NOT track_id 1).
     assert!(state.selected_track_ids.contains(&1));
-    assert!(!state.selected_track_ids.contains(&2));
+    assert!(state.selected_track_ids.contains(&2));
+    assert!(!state.merge);
 }
 
 #[test]

@@ -17,7 +17,6 @@ rfd = "0.15"
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-csv = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 crossbeam-channel = "0.5"
 uuid = { version = "1", features = ["v4"] }
