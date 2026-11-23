@@ -56,6 +56,7 @@ impl Default for PlaybackSnapshot {
 pub struct MpvEngine {
     mpv: Mpv,
     pending_scrub_target: Option<f64>,
+    last_scrub_target: Option<f64>,
     pending_exact_target: Option<f64>,
     pending_back_steps: u32,
     seek_in_flight: bool,
@@ -167,6 +168,7 @@ impl MpvEngine {
         Ok(Self {
             mpv,
             pending_scrub_target: None,
+            last_scrub_target: None,
             pending_exact_target: None,
             pending_back_steps: 0,
             seek_in_flight: false,
@@ -398,6 +400,7 @@ impl MpvEngine {
     pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
         let path_str = path.to_string_lossy();
         self.pending_scrub_target = None;
+        self.last_scrub_target = None;
         self.pending_exact_target = None;
         self.pending_back_steps = 0;
         self.seek_in_flight = false;
@@ -497,6 +500,7 @@ impl MpvEngine {
     fn dispatch_scrub_seek(&mut self, target_sec: f64) {
         self.seek_in_flight = true;
         self.last_seek_sent = Instant::now();
+        self.last_scrub_target = Some(target_sec.max(0.0));
         let arg = format!("{:.6}", target_sec.max(0.0));
         let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+keyframes"]);
     }
@@ -511,7 +515,12 @@ impl MpvEngine {
     /// Single-flight latest-seek-wins keyframe scrub: zero command queue buildup.
     pub fn seek_scrub_throttled(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
-        if !self.seek_in_flight || self.last_seek_sent.elapsed() > Duration::from_millis(120) {
+        if let Some(prev) = self.last_scrub_target
+            && (t - prev).abs() < 0.01
+        {
+            return;
+        }
+        if !self.seek_in_flight || self.last_seek_sent.elapsed() > Duration::from_millis(80) {
             self.pending_scrub_target = None;
             self.dispatch_scrub_seek(t);
         } else {
@@ -521,7 +530,7 @@ impl MpvEngine {
 
     /// Flush any pending scrub or exact seek when in-flight seek clears or times out.
     pub fn flush_pending_scrub(&mut self) {
-        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(120) {
+        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(80) {
             self.seek_in_flight = false;
         }
         if !self.seek_in_flight {
@@ -533,6 +542,7 @@ impl MpvEngine {
     pub fn seek_exact(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
         self.pending_scrub_target = None;
+        self.last_scrub_target = None;
         self.pending_back_steps = 0;
         if self.seek_in_flight {
             self.pending_exact_target = Some(t);

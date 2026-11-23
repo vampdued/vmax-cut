@@ -3,7 +3,7 @@
 //! - Center Zone: Prev/Next KF + Skip/Step/Play + Mark In / Out
 //! - Right Zone: Keep/Cut Mode + Speed + Mute + Audio/Sub Preview Tracks + Snapshot + Export
 
-use egui::{CornerRadius, Stroke, Vec2};
+use egui::{Align2, CornerRadius, FontId, Pos2, Sense, Stroke, Vec2};
 
 use crate::core::models::{CutMode, MediaInfo};
 use crate::core::timecode::{format_timecode, seconds_to_frame};
@@ -51,19 +51,19 @@ pub fn show_transport_and_edit_bar(
     let mut actions = Vec::new();
     let has_media = view.has_media;
     let total_w = ui.available_width().max(800.0);
-    let row_h = 28.0;
+    let row_h = theme::BTN_H_LG;
 
     // Allocate non-overlapping exact widths so Left, Center, and Right never collide at 1280px+
-    let left_w = 374.0_f32.min(total_w * 0.31);
+    let left_w = 370.0_f32.min(total_w * 0.30);
     let right_w = 486.0_f32.min(total_w * 0.40);
-    let center_w = (total_w - left_w - right_w).max(280.0);
+    let center_w = (total_w - left_w - right_w).max(296.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(total_w, row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.spacing_mut().interact_size.y = 26.0;
+            ui.spacing_mut().interact_size.y = theme::BTN_H_LG;
             ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
 
             // LEFT ZONE: Timecode / Duration + Frame + Zoom
@@ -73,12 +73,12 @@ pub fn show_transport_and_edit_bar(
                 |ui| {
                     ui.set_min_width(left_w);
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.spacing_mut().interact_size.y = 26.0;
+                    ui.spacing_mut().interact_size.y = theme::BTN_H_LG;
                     theme::fixed_mono_badge(
                         ui,
                         &format_timecode(view.effective_t, true),
-                        98.0,
-                        26.0,
+                        theme::TIMECODE_BOX_W,
+                        theme::BTN_H_LG,
                         theme::BG_CANVAS,
                         theme::TEXT_PRIMARY,
                         true,
@@ -93,15 +93,15 @@ pub fn show_transport_and_edit_bar(
                         ui,
                         seconds_to_frame(view.effective_t, view.fps),
                         theme::FRAME_BADGE_W,
-                        26.0,
+                        theme::BTN_H_LG,
                     );
 
                     ui.separator();
 
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::ZoomOut,
-                        Vec2::splat(24.0),
+                        Vec2::splat(theme::BTN_H_MD),
                         false,
                         has_media,
                         "Zoom Out (Ctrl+-)",
@@ -117,10 +117,10 @@ pub fn show_transport_and_edit_bar(
                             .color(theme::TEXT_SECONDARY),
                     )
                     .on_hover_text("Timeline zoom level");
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::ZoomIn,
-                        Vec2::splat(24.0),
+                        Vec2::splat(theme::BTN_H_MD),
                         false,
                         has_media,
                         "Zoom In on Playhead (Ctrl++)",
@@ -130,11 +130,10 @@ pub fn show_transport_and_edit_bar(
                         actions.push(TransportAction::ZoomBy(1.35));
                     }
                     if ui
-                        .add_enabled(
-                            has_media,
-                            egui::Button::new(egui::RichText::new("Fit").small())
-                                .min_size(Vec2::new(30.0, 26.0)),
-                        )
+                        .add_enabled_ui(has_media, |ui| {
+                            theme::tonal_button(ui, "Fit", theme::BTN_H_MD)
+                        })
+                        .inner
                         .on_hover_text("Reset Zoom / Fit (Ctrl+0)")
                         .clicked()
                     {
@@ -150,15 +149,15 @@ pub fn show_transport_and_edit_bar(
                 |ui| {
                     ui.set_min_width(center_w);
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.spacing_mut().interact_size.y = 26.0;
-                    let cluster_w = 320.0_f32;
+                    ui.spacing_mut().interact_size.y = theme::BTN_H_LG;
+                    let cluster_w = 326.0_f32;
                     let pad = ((center_w - cluster_w) * 0.5).max(4.0);
                     ui.add_space(pad);
 
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::PrevCut,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Prev Keyframe (Alt+Left · on-demand local query)",
@@ -167,10 +166,10 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::PrevKeyframe));
                     }
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::SkipBack,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Seek -5s (Left)",
@@ -179,10 +178,10 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(-5)));
                     }
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::StepBack,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Prev Frame (,)",
@@ -199,7 +198,7 @@ pub fn show_transport_and_edit_bar(
                     if theme::icon_button(
                         ui,
                         play_icon,
-                        Vec2::new(36.0, 26.0),
+                        Vec2::new(38.0, theme::BTN_H_LG),
                         has_media,
                         has_media,
                         "Play / Pause (Space)",
@@ -208,10 +207,10 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::TogglePlay));
                     }
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::StepFwd,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Next Frame (.)",
@@ -220,10 +219,10 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::StepForward));
                     }
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::SkipFwd,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Seek +5s (Right)",
@@ -232,10 +231,10 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(5)));
                     }
-                    if theme::icon_button(
+                    if theme::toggle_icon_button(
                         ui,
                         Icon::NextCut,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Next Keyframe (Alt+Right · on-demand local query)",
@@ -247,10 +246,11 @@ pub fn show_transport_and_edit_bar(
 
                     ui.separator();
 
-                    if theme::icon_label_button(
+                    if theme::icon_label_button_h(
                         ui,
                         Icon::MarkIn,
                         "In",
+                        theme::BTN_H_LG,
                         view.has_pending_in,
                         false,
                         has_media,
@@ -260,10 +260,11 @@ pub fn show_transport_and_edit_bar(
                     {
                         actions.push(TransportAction::Shortcut(ShortcutAction::MarkIn));
                     }
-                    if theme::icon_label_button(
+                    if theme::icon_label_button_h(
                         ui,
                         Icon::MarkOut,
                         "Out",
+                        theme::BTN_H_LG,
                         false,
                         false,
                         has_media && view.has_pending_in,
@@ -276,7 +277,7 @@ pub fn show_transport_and_edit_bar(
                 },
             );
 
-            // RIGHT ZONE: Pinned flush to right window edge (zero unused dead space)
+            // RIGHT ZONE: Pinned flush to right window edge
             let rem_w = ui.available_width().max(right_w);
             ui.allocate_ui_with_layout(
                 Vec2::new(rem_w, row_h),
@@ -284,7 +285,7 @@ pub fn show_transport_and_edit_bar(
                 |ui| {
                     ui.set_min_width(rem_w);
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.spacing_mut().interact_size.y = 26.0;
+                    ui.spacing_mut().interact_size.y = theme::BTN_H_LG;
                     ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
 
                     let export_lbl = if view.checked_export_count > 0 {
@@ -297,10 +298,11 @@ pub fn show_transport_and_edit_bar(
                     } else {
                         "Select at least one segment to export".to_string()
                     };
-                    if theme::icon_label_button(
+                    if theme::icon_label_button_h(
                         ui,
                         Icon::Export,
                         &export_lbl,
+                        theme::BTN_H_LG,
                         false,
                         true,
                         view.can_export,
@@ -315,7 +317,7 @@ pub fn show_transport_and_edit_bar(
                     if theme::toggle_icon_button(
                         ui,
                         Icon::Camera,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         false,
                         has_media,
                         "Quick Snapshot (F12)",
@@ -398,7 +400,7 @@ pub fn show_transport_and_edit_bar(
                     if theme::toggle_icon_button(
                         ui,
                         vol_icon,
-                        Vec2::splat(26.0),
+                        Vec2::splat(theme::BTN_H_LG),
                         view.playback.muted,
                         has_media,
                         "Toggle Mute",
@@ -411,7 +413,7 @@ pub fn show_transport_and_edit_bar(
                     let mut spd = view.playback.speed;
                     ui.add_enabled_ui(has_media, |ui| {
                         egui::ComboBox::from_id_salt("vmax_play_speed")
-                            .width(70.0)
+                            .width(68.0)
                             .selected_text(format!("Spd {spd:.1}×"))
                             .show_ui(ui, |ui| {
                                 for s in [0.5_f64, 1.0, 1.5, 2.0] {
@@ -425,29 +427,52 @@ pub fn show_transport_and_edit_bar(
                             .on_hover_text("Playback speed");
                     });
 
+                    // Keep / Cut mode toggle with crisp Phosphor icon
                     let is_cut = view.cut_mode == CutMode::Cut;
-                    let mode_btn = egui::Button::new(
-                        egui::RichText::new(if is_cut { "Cut ×" } else { "Keep" })
-                            .small()
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .fill(if is_cut {
+                    let (mode_rect, mode_resp) =
+                        ui.allocate_exact_size(Vec2::new(68.0, theme::BTN_H_LG), Sense::click());
+                    let mode_fill = if is_cut {
                         theme::CUT_DANGER_FILL
+                    } else if mode_resp.hovered() {
+                        theme::BG_CONTROL_HOVER
                     } else {
                         theme::BG_CONTROL
-                    })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if is_cut {
-                            theme::CUT_DANGER
-                        } else {
-                            theme::BORDER_STRONG
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(5));
-                    if ui
-                        .add_sized(Vec2::new(66.0, 26.0), mode_btn)
+                    };
+                    let mode_stroke = if is_cut {
+                        theme::CUT_DANGER
+                    } else if mode_resp.hovered() {
+                        theme::BORDER_STRONG
+                    } else {
+                        theme::BORDER_SUBTLE
+                    };
+                    ui.painter().rect_filled(
+                        mode_rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        mode_fill,
+                    );
+                    ui.painter().rect_stroke(
+                        mode_rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        Stroke::new(1.0_f32, mode_stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    let mode_icon = if is_cut { Icon::Prohibit } else { Icon::Check };
+                    let mode_lbl = if is_cut { "Cut" } else { "Keep" };
+                    ui.painter().text(
+                        Pos2::new(mode_rect.left() + 15.0, mode_rect.center().y),
+                        Align2::CENTER_CENTER,
+                        mode_icon.glyph(),
+                        theme::phosphor_font(13.5),
+                        theme::TEXT_PRIMARY,
+                    );
+                    ui.painter().text(
+                        Pos2::new(mode_rect.left() + 26.0, mode_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        mode_lbl,
+                        FontId::proportional(12.0),
+                        theme::TEXT_PRIMARY,
+                    );
+                    if mode_resp
                         .on_hover_text("Toggle Keep Mode vs. Cut Mode")
                         .clicked()
                     {

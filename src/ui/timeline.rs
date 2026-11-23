@@ -1,19 +1,22 @@
-//! DaVinci Resolve Cut Page-Style Dual-Scale Timeline (ADR-0004):
+//! DaVinci Resolve Cut Page-Style Dual-Scale Timeline:
 //! - Upper 22 px Full-Movie Overview Ribbon (permanently 100%-fit, never zooms; dimmed outside-viewport
 //!   scrim + bright draggable viewport bracket + free playhead)
-//! - Lower 64 px Detail & Trim Track (20 px ruler + 44 px segment/chapter lane; opens at a smart magnified
-//!   detail scale, hard-clips segment labels inside `seg_rect`, supports ruler-drag pan, edge trimming,
-//!   `Ctrl+Wheel` playhead-anchored zoom, and `Wheel` pan; zero redundant bottom scrollbar)
+//! - Lower 68 px Detail & Trim Track (24 px ruler + 44 px segment/chapter lane; zero-frame-lag input
+//!   handling before paint, deduplicated scrub transactions, post-release settle hold, pixel-snapped
+//!   panning so scrubbing never jitters the bottom timeline)
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::config::TimelineScrollMode;
 use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::core::segment_store::MIN_SEGMENT_DURATION;
 use crate::core::timecode::{clamp_time, format_timecode};
 use crate::theme;
+
+const SETTLE_HOLD_MS: u64 = 220;
 
 #[derive(Debug, Clone)]
 pub enum TimelineAction {
@@ -51,6 +54,8 @@ pub struct TimelineState {
     drag_start_scroll_x: f32,
     scrub_dragged: bool,
     scrub_preview_sec: Option<f64>,
+    settle_target: Option<(f64, Instant)>,
+    last_scrub_dispatched: Option<f64>,
     trim_preview: Option<(String, f64, f64)>,
 }
 
@@ -66,6 +71,8 @@ impl Default for TimelineState {
             drag_start_scroll_x: 0.0,
             scrub_dragged: false,
             scrub_preview_sec: None,
+            settle_target: None,
+            last_scrub_dispatched: None,
             trim_preview: None,
         }
     }
@@ -92,6 +99,8 @@ impl TimelineState {
         }
         self.scroll_x = 0.0;
         self.manual_pan_hold = false;
+        self.settle_target = None;
+        self.last_scrub_dispatched = None;
     }
 
     pub fn zoom_by_anchored(&mut self, factor: f32, duration: f64, anchor_time: f64) {
@@ -119,7 +128,9 @@ impl TimelineState {
         self.zoom = clamped_z;
         let new_content_w = self.last_view_w * self.zoom;
         let max_scroll = (new_content_w - self.last_view_w).max(0.0);
-        self.scroll_x = (anchor_frac * new_content_w - anchor_screen_offset).clamp(0.0, max_scroll);
+        self.scroll_x = (anchor_frac * new_content_w - anchor_screen_offset)
+            .clamp(0.0, max_scroll)
+            .round();
         self.manual_pan_hold = false;
     }
 
@@ -127,13 +138,15 @@ impl TimelineState {
         self.zoom = 1.0;
         self.scroll_x = 0.0;
         self.manual_pan_hold = false;
+        self.settle_target = None;
+        self.last_scrub_dispatched = None;
     }
 
     pub fn resume_auto_scroll(&mut self) {
         self.manual_pan_hold = false;
     }
 
-    /// Paged Follow (ADR-0004): keeps the timeline rock-steady while playing and flips
+    /// Paged Follow: keeps the timeline rock-steady while playing and flips
     /// forward one page when the playhead nears ~92% of the right edge.
     pub fn follow_time(
         &mut self,
@@ -149,7 +162,7 @@ impl TimelineState {
         let max_scroll = (content_w - self.last_view_w).max(0.0);
         let x = ((time_sec / duration).clamp(0.0, 1.0) as f32) * content_w;
         if x < self.scroll_x || x > self.scroll_x + self.last_view_w * 0.92 {
-            self.scroll_x = (x - self.last_view_w * 0.08).clamp(0.0, max_scroll);
+            self.scroll_x = (x - self.last_view_w * 0.08).clamp(0.0, max_scroll).round();
         }
     }
 
@@ -163,7 +176,7 @@ impl TimelineState {
         let max_scroll = (content_w - self.last_view_w).max(0.0);
         let x = ((time_sec / duration).clamp(0.0, 1.0) as f32) * content_w;
         if x < self.scroll_x || x > self.scroll_x + self.last_view_w * 0.92 {
-            self.scroll_x = (x - self.last_view_w * 0.2).clamp(0.0, max_scroll);
+            self.scroll_x = (x - self.last_view_w * 0.2).clamp(0.0, max_scroll).round();
         }
     }
 
@@ -176,15 +189,44 @@ impl TimelineState {
         let content_w = self.last_view_w * self.zoom;
         let max_scroll = (content_w - self.last_view_w).max(0.0);
         let mid_x = (((start_sec + end_sec) * 0.5 / duration).clamp(0.0, 1.0) as f32) * content_w;
-        self.scroll_x = (mid_x - self.last_view_w * 0.5).clamp(0.0, max_scroll);
+        self.scroll_x = (mid_x - self.last_view_w * 0.5)
+            .clamp(0.0, max_scroll)
+            .round();
     }
 
     pub fn effective_time(&self, playhead_sec: f64) -> f64 {
-        self.scrub_preview_sec.unwrap_or(playhead_sec)
+        if let Some(t) = self.scrub_preview_sec {
+            return t;
+        }
+        if let Some((t, started)) = self.settle_target
+            && started.elapsed() < Duration::from_millis(SETTLE_HOLD_MS)
+            && (playhead_sec - t).abs() > 0.05
+        {
+            return t;
+        }
+        playhead_sec
     }
 
     pub fn is_scrubbing(&self) -> bool {
         matches!(self.drag_mode, DragMode::Scrub | DragMode::OverviewTeleport)
+    }
+
+    fn emit_scrub_if_changed(&mut self, t: f64, min_dt: f64, actions: &mut Vec<TimelineAction>) {
+        let should_send = match self.last_scrub_dispatched {
+            Some(prev) => (t - prev).abs() >= min_dt,
+            None => true,
+        };
+        if should_send {
+            self.last_scrub_dispatched = Some(t);
+            actions.push(TimelineAction::SeekScrub(t));
+        }
+    }
+
+    fn commit_exact_seek(&mut self, t: f64, actions: &mut Vec<TimelineAction>) {
+        self.scrub_preview_sec = None;
+        self.last_scrub_dispatched = None;
+        self.settle_target = Some((t, Instant::now()));
+        actions.push(TimelineAction::SeekExact(t));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -201,14 +243,23 @@ impl TimelineState {
         chapters: &[ChapterInfo],
     ) -> Vec<TimelineAction> {
         let mut actions = Vec::new();
+        ui.spacing_mut().item_spacing.y = 0.0;
         let avail_w = ui.available_width().max(200.0);
         self.last_view_w = avail_w;
+
+        // Clear settle hold once mpv catches up or timeout elapses
+        if let Some((t, started)) = self.settle_target
+            && (started.elapsed() >= Duration::from_millis(SETTLE_HOLD_MS)
+                || (playhead_sec - t).abs() <= 0.05)
+        {
+            self.settle_target = None;
+        }
 
         let content_w = avail_w * self.zoom;
         let max_scroll = (content_w - avail_w).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
 
-        if is_playing && !self.is_scrubbing() {
+        if is_playing && !self.is_scrubbing() && self.settle_target.is_none() {
             self.follow_time(
                 playhead_sec,
                 playhead_sec,
@@ -217,7 +268,7 @@ impl TimelineState {
             );
         }
 
-        // UI-03: Collapse dead timeline void when no video is loaded
+        // Collapse dead timeline void when no video is loaded
         if duration <= 0.0 {
             let (empty_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 32.0), Sense::hover());
             let ep = ui.painter_at(empty_rect);
@@ -240,11 +291,11 @@ impl TimelineState {
             return actions;
         }
 
-        // UX-04: Render marking feedback in a dedicated non-overlapping strip above the Overview Ribbon
+        // Dedicated non-overlapping Marking strip above the Overview Ribbon
         if let Some(in_sec) = pending_in {
             let (mk_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::hover());
             let mp = ui.painter_at(mk_rect);
-            mp.rect_filled(mk_rect, 0.0, Color32::from_rgb(0x16, 0x1E, 0x33));
+            mp.rect_filled(mk_rect, 0.0, theme::INFO_BANNER_BG);
             mp.line_segment(
                 [mk_rect.left_top(), mk_rect.right_top()],
                 Stroke::new(1.0_f32, theme::ACCENT),
@@ -261,13 +312,52 @@ impl TimelineState {
             );
         }
 
-        let eff_time = self.effective_time(playhead_sec);
+        // Minimum meaningful scrub delta (1 pixel of overview width, clamped to [0.015s, 0.06s])
+        let ov_min_dt = (duration / f64::from(avail_w)).clamp(0.015, 0.06);
 
         // ------------------------------------------------------------
-        // 1. UPPER 22px FULL-MOVIE OVERVIEW RIBBON (permanently 100%-fit, never zooms)
+        // 1. UPPER 22px FULL-MOVIE OVERVIEW RIBBON (process input FIRST, then paint)
         // ------------------------------------------------------------
         let (ov_rect, ov_resp) =
             ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::click_and_drag());
+
+        if duration > 0.0 {
+            if (ov_resp.drag_started() || ov_resp.dragged())
+                && let Some(pos) = ov_resp.interact_pointer_pos()
+            {
+                let frac = f64::from((pos.x - ov_rect.left()) / avail_w).clamp(0.0, 1.0);
+                let t = frac * duration;
+                self.manual_pan_hold = false;
+                self.drag_mode = DragMode::OverviewTeleport;
+                self.scroll_x = ((frac as f32) * content_w - avail_w * 0.5)
+                    .clamp(0.0, max_scroll)
+                    .round();
+                self.scrub_preview_sec = Some(t);
+                self.settle_target = None;
+                self.emit_scrub_if_changed(t, ov_min_dt, &mut actions);
+                ui.ctx().request_repaint();
+            } else if ov_resp.drag_stopped() && self.drag_mode == DragMode::OverviewTeleport {
+                if let Some(t) = self.scrub_preview_sec.take() {
+                    self.commit_exact_seek(t, &mut actions);
+                }
+                self.drag_mode = DragMode::None;
+                ui.ctx().request_repaint();
+            } else if ov_resp.clicked()
+                && let Some(pos) = ov_resp.interact_pointer_pos()
+            {
+                let frac = f64::from((pos.x - ov_rect.left()) / avail_w).clamp(0.0, 1.0);
+                let t = frac * duration;
+                self.manual_pan_hold = false;
+                self.scroll_x = ((frac as f32) * content_w - avail_w * 0.5)
+                    .clamp(0.0, max_scroll)
+                    .round();
+                self.commit_exact_seek(t, &mut actions);
+                ui.ctx().request_repaint();
+            }
+        }
+
+        // Paint Overview Ribbon using the freshly updated `eff_time` & `self.scroll_x` (zero lag)
+        let ov_eff_time = self.effective_time(playhead_sec);
         let ov_painter = ui.painter_at(ov_rect);
         ov_painter.rect_filled(ov_rect, 0.0, Color32::from_rgb(0x0A, 0x0B, 0x0F));
         ov_painter.line_segment(
@@ -312,7 +402,7 @@ impl TimelineState {
                 );
             }
 
-            // Active zoom viewport bracket + dimmed outside-viewport scrim (DaVinci Resolve Cut Page)
+            // Active zoom viewport bracket + dimmed outside-viewport scrim
             let vp_l = ov_rect.left() + (self.scroll_x / content_w) * avail_w;
             let vp_w = (avail_w / content_w).clamp(0.018, 1.0) * avail_w;
             let vp_r = (vp_l + vp_w).min(ov_rect.right());
@@ -356,8 +446,8 @@ impl TimelineState {
                 );
             }
 
-            // Overview playhead (always free-moving across 0..duration)
-            let ph_x = ov_rect.left() + ((eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
+            // Overview playhead (always synced with lower detail timeline)
+            let ph_x = ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
             ov_painter.line_segment(
                 [
                     Pos2::new(ph_x, ov_rect.top() + 2.0),
@@ -367,37 +457,13 @@ impl TimelineState {
             );
             ov_painter.add(egui::Shape::convex_polygon(
                 vec![
-                    Pos2::new(ph_x - 4.0, ov_rect.top() + 1.0),
-                    Pos2::new(ph_x + 4.0, ov_rect.top() + 1.0),
-                    Pos2::new(ph_x, ov_rect.top() + 6.0),
+                    Pos2::new(ph_x - 3.5, ov_rect.top() + 1.0),
+                    Pos2::new(ph_x + 3.5, ov_rect.top() + 1.0),
+                    Pos2::new(ph_x, ov_rect.top() + 5.0),
                 ],
                 theme::PLAYHEAD,
                 Stroke::NONE,
             ));
-
-            // Click or drag on Overview Ribbon teleports playhead & pans zoom window without changing zoom
-            if (ov_resp.clicked() || ov_resp.dragged())
-                && let Some(pos) = ov_resp.interact_pointer_pos()
-            {
-                let frac = f64::from((pos.x - ov_rect.left()) / avail_w).clamp(0.0, 1.0);
-                let t = frac * duration;
-                self.manual_pan_hold = false;
-                self.scroll_x = ((frac as f32) * content_w - avail_w * 0.5).clamp(0.0, max_scroll);
-                self.scrub_preview_sec = Some(t);
-                if ov_resp.dragged() {
-                    self.drag_mode = DragMode::OverviewTeleport;
-                    actions.push(TimelineAction::SeekScrub(t));
-                } else {
-                    self.scrub_preview_sec = None;
-                    actions.push(TimelineAction::SeekExact(t));
-                }
-            }
-            if ov_resp.drag_stopped() && self.drag_mode == DragMode::OverviewTeleport {
-                if let Some(t) = self.scrub_preview_sec.take() {
-                    actions.push(TimelineAction::SeekExact(t));
-                }
-                self.drag_mode = DragMode::None;
-            }
         }
         ov_painter.line_segment(
             [ov_rect.left_bottom(), ov_rect.right_bottom()],
@@ -408,26 +474,13 @@ impl TimelineState {
         );
 
         // ------------------------------------------------------------
-        // 2. LOWER 64px DETAIL & TRIM TIMELINE (20px Ruler + 44px Segment/Chapter Lane)
+        // 2. LOWER 68px DETAIL & TRIM TIMELINE (process input FIRST, then paint)
         // ------------------------------------------------------------
-        let detail_h = 66.0_f32;
+        let detail_h = 68.0_f32;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(avail_w, detail_h), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-
-        let ruler_rect = Rect::from_min_size(rect.min, Vec2::new(avail_w, 22.0));
+        let ruler_rect = Rect::from_min_size(rect.min, Vec2::new(avail_w, 24.0));
         let lane_rect = Rect::from_min_max(Pos2::new(rect.left(), ruler_rect.bottom()), rect.max);
-
-        painter.rect_filled(ruler_rect, 0.0, Color32::from_rgb(0x13, 0x15, 0x1A));
-        painter.rect_filled(lane_rect, 0.0, Color32::from_rgb(0x0D, 0x0E, 0x12));
-        painter.line_segment(
-            [ruler_rect.left_bottom(), ruler_rect.right_bottom()],
-            Stroke::new(1.0_f32, Color32::from_rgb(0x23, 0x27, 0x31)),
-        );
-        painter.line_segment(
-            [rect.left_bottom(), rect.right_bottom()],
-            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-        );
 
         // Wheel zoom (Ctrl+Wheel) & Wheel pan
         if resp.hovered() && duration > 0.0 {
@@ -439,7 +492,8 @@ impl TimelineState {
             });
             if ctrl_held && scroll_delta.y.abs() > 0.1 {
                 let factor = if scroll_delta.y > 0.0 { 1.25 } else { 0.8 };
-                self.zoom_by_anchored(factor, duration, eff_time);
+                let anchor = self.effective_time(playhead_sec);
+                self.zoom_by_anchored(factor, duration, anchor);
             } else if !ctrl_held && self.zoom > 1.01 {
                 let pan = if scroll_delta.x.abs() > 0.1 {
                     -scroll_delta.x
@@ -447,17 +501,177 @@ impl TimelineState {
                     -scroll_delta.y
                 };
                 if pan.abs() > 0.1 {
-                    self.scroll_x = (self.scroll_x + pan).clamp(0.0, max_scroll);
+                    let cur_max_scroll = (avail_w * self.zoom - avail_w).max(0.0);
+                    self.scroll_x = (self.scroll_x + pan).clamp(0.0, cur_max_scroll).round();
                     self.manual_pan_hold = true;
                 }
             }
         }
 
-        // Snapshot scroll/content metrics before immutable closures
+        // Pointer interactions on Lower Detail Timeline BEFORE painting (zero 1-frame lag)
+        if duration > 0.0 {
+            let pre_content_w = avail_w * self.zoom;
+            let pre_max_scroll = (pre_content_w - avail_w).max(0.0);
+            self.scroll_x = self.scroll_x.clamp(0.0, pre_max_scroll);
+            let pre_scroll = self.scroll_x;
+            let detail_min_dt = (duration / f64::from(pre_content_w)).clamp(0.01, 0.05);
+
+            let pre_time_to_x = |t: f64| -> f32 {
+                let frac = (t / duration).clamp(0.0, 1.0) as f32;
+                rect.left() + frac * pre_content_w - pre_scroll
+            };
+            let pre_x_to_time = |x: f32| -> f64 {
+                if pre_content_w <= 0.0 {
+                    return 0.0;
+                }
+                let frac =
+                    f64::from((x - rect.left() + pre_scroll) / pre_content_w).clamp(0.0, 1.0);
+                frac * duration
+            };
+
+            if resp.drag_started()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                self.drag_start_x = pos.x;
+                self.drag_start_scroll_x = self.scroll_x;
+                self.scrub_dragged = false;
+                let mut hit_edge = DragMode::None;
+                if lane_rect.contains(pos) {
+                    for seg in segments {
+                        let x1 = pre_time_to_x(seg.start_sec);
+                        let x2 = pre_time_to_x(seg.end_sec);
+                        if (pos.x - x1).abs() <= 6.0 {
+                            hit_edge = DragMode::TrimStart(seg.uid.clone());
+                            break;
+                        }
+                        if (pos.x - x2).abs() <= 6.0 {
+                            hit_edge = DragMode::TrimEnd(seg.uid.clone());
+                            break;
+                        }
+                    }
+                }
+                if hit_edge != DragMode::None {
+                    self.drag_mode = hit_edge;
+                } else if ruler_rect.contains(pos) && self.zoom > 1.01 {
+                    self.drag_mode = DragMode::RulerPan;
+                    self.manual_pan_hold = true;
+                } else {
+                    self.drag_mode = DragMode::Scrub;
+                    let t = pre_x_to_time(pos.x);
+                    self.scrub_preview_sec = Some(t);
+                    self.settle_target = None;
+                    self.last_scrub_dispatched = Some(t);
+                    actions.push(TimelineAction::SeekExact(t));
+                }
+            } else if resp.dragged()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let t = clamp_time(pre_x_to_time(pos.x), duration);
+                match self.drag_mode.clone() {
+                    DragMode::RulerPan => {
+                        let dx = pos.x - self.drag_start_x;
+                        self.scroll_x = (self.drag_start_scroll_x - dx)
+                            .clamp(0.0, pre_max_scroll)
+                            .round();
+                        self.manual_pan_hold = true;
+                    }
+                    DragMode::Scrub => {
+                        if (pos.x - self.drag_start_x).abs() >= 3.0 {
+                            self.scrub_dragged = true;
+                        }
+                        self.scrub_preview_sec = Some(t);
+                        self.settle_target = None;
+                        if self.scrub_dragged {
+                            self.emit_scrub_if_changed(t, detail_min_dt, &mut actions);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    DragMode::TrimStart(uid) => {
+                        if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
+                            let s = t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
+                            self.trim_preview = Some((uid, s, seg.end_sec));
+                        }
+                    }
+                    DragMode::TrimEnd(uid) => {
+                        if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
+                            let e = t.max(seg.start_sec + MIN_SEGMENT_DURATION).min(duration);
+                            self.trim_preview = Some((uid, seg.start_sec, e));
+                        }
+                    }
+                    DragMode::None | DragMode::OverviewTeleport => {}
+                }
+            } else if resp.drag_stopped() {
+                match self.drag_mode.clone() {
+                    DragMode::Scrub => {
+                        if let Some(t) = self.scrub_preview_sec.take() {
+                            self.commit_exact_seek(t, &mut actions);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    DragMode::TrimStart(_) | DragMode::TrimEnd(_) => {
+                        if let Some((uid, s, e)) = self.trim_preview.take() {
+                            actions.push(TimelineAction::TrimSegment {
+                                uid,
+                                start_sec: s,
+                                end_sec: e,
+                            });
+                        }
+                    }
+                    DragMode::None | DragMode::RulerPan | DragMode::OverviewTeleport => {}
+                }
+                self.drag_mode = DragMode::None;
+            } else if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+            {
+                let mut handled = false;
+                if lane_rect.contains(pos) {
+                    for ch in chapters {
+                        let cx = pre_time_to_x(ch.start_sec);
+                        if (pos.x - cx).abs() <= 6.0 && (pos.y - lane_rect.top()) <= 14.0 {
+                            self.commit_exact_seek(ch.start_sec, &mut actions);
+                            handled = true;
+                            break;
+                        }
+                    }
+                }
+                if !handled {
+                    let t = pre_x_to_time(pos.x);
+                    let (ctrl, shift) =
+                        ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
+                    if lane_rect.contains(pos)
+                        && let Some(seg) =
+                            segments.iter().find(|s| t >= s.start_sec && t <= s.end_sec)
+                    {
+                        actions.push(TimelineAction::SelectSegment {
+                            uid: seg.uid.clone(),
+                            additive: ctrl,
+                            range: shift,
+                        });
+                    }
+                    self.commit_exact_seek(t, &mut actions);
+                }
+            }
+        }
+
+        // Snapshot final scroll/content/time metrics AFTER all input handling for jitter-free paint
         let content_w = avail_w * self.zoom;
         let max_scroll = (content_w - avail_w).max(0.0);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
         let scroll_x = self.scroll_x;
+        let eff_time = self.effective_time(playhead_sec);
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(ruler_rect, 0.0, Color32::from_rgb(0x13, 0x15, 0x1A));
+        painter.rect_filled(lane_rect, 0.0, Color32::from_rgb(0x0D, 0x0E, 0x12));
+        painter.line_segment(
+            [ruler_rect.left_bottom(), ruler_rect.right_bottom()],
+            Stroke::new(1.0_f32, Color32::from_rgb(0x23, 0x27, 0x31)),
+        );
+        painter.line_segment(
+            [rect.left_bottom(), rect.right_bottom()],
+            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        );
+
         let time_to_x = |t: f64, r: Rect| -> f32 {
             if duration <= 0.0 {
                 return r.left();
@@ -474,7 +688,34 @@ impl TimelineState {
         };
 
         if duration > 0.0 {
-            // Timecode ruler ticks
+            // Cursor feedback for edge trimming and zoomed ruler panning
+            if matches!(
+                self.drag_mode,
+                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+            ) {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if self.drag_mode == DragMode::RulerPan {
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            } else if let Some(hover_pos) = resp.hover_pos() {
+                let mut near_edge = false;
+                if lane_rect.contains(hover_pos) {
+                    for seg in segments {
+                        let x1 = time_to_x(seg.start_sec, rect);
+                        let x2 = time_to_x(seg.end_sec, rect);
+                        if (hover_pos.x - x1).abs() <= 6.0 || (hover_pos.x - x2).abs() <= 6.0 {
+                            near_edge = true;
+                            break;
+                        }
+                    }
+                }
+                if near_edge {
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                } else if ruler_rect.contains(hover_pos) && self.zoom > 1.01 {
+                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                }
+            }
+
+            // Timecode ruler ticks (upper half of 24 px ruler so playhead triangle never overlaps)
             let vis_start = x_to_time(rect.left(), rect);
             let vis_end = x_to_time(rect.right(), rect);
             let vis_dur = (vis_end - vis_start).max(0.01);
@@ -494,10 +735,10 @@ impl TimelineState {
                     if x <= rect.right() - 56.0 {
                         let lbl_x = (x + 4.0).max(rect.left() + 6.0);
                         painter.text(
-                            Pos2::new(lbl_x, ruler_rect.top() + 8.0),
+                            Pos2::new(lbl_x, ruler_rect.top() + 7.5),
                             Align2::LEFT_CENTER,
                             format_timecode(t.max(0.0), false),
-                            FontId::monospace(10.5),
+                            FontId::monospace(10.0),
                             theme::TEXT_SECONDARY,
                         );
                     }
@@ -530,7 +771,7 @@ impl TimelineState {
                 } else if is_cut {
                     62
                 } else {
-                    108
+                    112
                 };
                 let border_col = if is_sel {
                     theme::TEXT_PRIMARY
@@ -546,7 +787,7 @@ impl TimelineState {
                 };
                 painter.rect_filled(
                     seg_rect,
-                    CornerRadius::same(3),
+                    CornerRadius::same(theme::RADIUS_SM),
                     Color32::from_rgba_unmultiplied(
                         base_col.r(),
                         base_col.g(),
@@ -573,35 +814,35 @@ impl TimelineState {
                 }
                 painter.rect_stroke(
                     seg_rect,
-                    CornerRadius::same(3),
+                    CornerRadius::same(theme::RADIUS_SM),
                     Stroke::new(if is_sel { 2.0_f32 } else { 1.0_f32 }, border_col),
                     egui::StrokeKind::Inside,
                 );
 
                 // Subtle edge trim handles when wide enough
                 if seg_rect.width() > 14.0 {
-                    let handle_col = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
+                    let handle_col = Color32::from_rgba_unmultiplied(255, 255, 255, 130);
                     painter.rect_filled(
                         Rect::from_min_max(
-                            Pos2::new(seg_rect.left() + 1.0, seg_rect.top() + 6.0),
-                            Pos2::new(seg_rect.left() + 3.0, seg_rect.bottom() - 6.0),
+                            Pos2::new(seg_rect.left() + 2.0, seg_rect.top() + 7.0),
+                            Pos2::new(seg_rect.left() + 4.0, seg_rect.bottom() - 7.0),
                         ),
                         1.0,
                         handle_col,
                     );
                     painter.rect_filled(
                         Rect::from_min_max(
-                            Pos2::new(seg_rect.right() - 3.0, seg_rect.top() + 6.0),
-                            Pos2::new(seg_rect.right() - 1.0, seg_rect.bottom() - 6.0),
+                            Pos2::new(seg_rect.right() - 4.0, seg_rect.top() + 7.0),
+                            Pos2::new(seg_rect.right() - 2.0, seg_rect.bottom() - 7.0),
                         ),
                         1.0,
                         handle_col,
                     );
                 }
 
-                // Hard-clip mode prefix (+ / × / -) + segment label inside seg_rect (Inter-safe glyphs)
+                // Hard-clip mode prefix (+ / × / -) + segment label inside seg_rect
                 if seg_rect.width() > 26.0 && !seg.name.is_empty() {
-                    let clip_rect = seg_rect.shrink2(Vec2::new(6.0, 0.0));
+                    let clip_rect = seg_rect.shrink2(Vec2::new(7.0, 0.0));
                     if clip_rect.width() > 12.0 {
                         let seg_painter = ui.painter_at(clip_rect);
                         let prefix = if !seg.enabled {
@@ -661,7 +902,7 @@ impl TimelineState {
                 }
             }
 
-            // Playhead: sleek downward triangle anchored at bottom of ruler so it never covers timestamps
+            // Playhead: sleek downward triangle anchored at bottom 5 px of 24 px ruler (zero-lag synced)
             let px = time_to_x(eff_time, rect);
             if px >= rect.left() && px <= rect.right() {
                 painter.line_segment(
@@ -673,131 +914,13 @@ impl TimelineState {
                 );
                 painter.add(egui::Shape::convex_polygon(
                     vec![
-                        Pos2::new(px - 5.5, ruler_rect.bottom() - 6.0),
-                        Pos2::new(px + 5.5, ruler_rect.bottom() - 6.0),
+                        Pos2::new(px - 5.0, ruler_rect.bottom() - 5.0),
+                        Pos2::new(px + 5.0, ruler_rect.bottom() - 5.0),
                         Pos2::new(px, ruler_rect.bottom() + 1.0),
                     ],
                     theme::PLAYHEAD,
                     Stroke::NONE,
                 ));
-            }
-
-            // Pointer interactions: edge trim, ruler-drag pan, chapter click-jump, segment select, seek & scrub
-            if resp.drag_started()
-                && let Some(pos) = resp.interact_pointer_pos()
-            {
-                self.drag_start_x = pos.x;
-                self.drag_start_scroll_x = self.scroll_x;
-                self.scrub_dragged = false;
-                let mut hit_edge = DragMode::None;
-                if lane_rect.contains(pos) {
-                    for seg in segments {
-                        let x1 = time_to_x(seg.start_sec, rect);
-                        let x2 = time_to_x(seg.end_sec, rect);
-                        if (pos.x - x1).abs() <= 6.0 {
-                            hit_edge = DragMode::TrimStart(seg.uid.clone());
-                            break;
-                        }
-                        if (pos.x - x2).abs() <= 6.0 {
-                            hit_edge = DragMode::TrimEnd(seg.uid.clone());
-                            break;
-                        }
-                    }
-                }
-                if hit_edge != DragMode::None {
-                    self.drag_mode = hit_edge;
-                } else if ruler_rect.contains(pos) && self.zoom > 1.01 {
-                    // Dragging the ruler pans/jogs the magnified timeline (Resolve Cut Page style)
-                    self.drag_mode = DragMode::RulerPan;
-                    self.manual_pan_hold = true;
-                } else {
-                    self.drag_mode = DragMode::Scrub;
-                    let t = x_to_time(pos.x, rect);
-                    self.scrub_preview_sec = Some(t);
-                    actions.push(TimelineAction::SeekExact(t));
-                }
-            } else if resp.dragged()
-                && let Some(pos) = resp.interact_pointer_pos()
-            {
-                let t = clamp_time(x_to_time(pos.x, rect), duration);
-                match self.drag_mode.clone() {
-                    DragMode::RulerPan => {
-                        let dx = pos.x - self.drag_start_x;
-                        self.scroll_x = (self.drag_start_scroll_x - dx).clamp(0.0, max_scroll);
-                        self.manual_pan_hold = true;
-                    }
-                    DragMode::Scrub => {
-                        if (pos.x - self.drag_start_x).abs() >= 3.0 {
-                            self.scrub_dragged = true;
-                        }
-                        self.scrub_preview_sec = Some(t);
-                        if self.scrub_dragged {
-                            actions.push(TimelineAction::SeekScrub(t));
-                        }
-                    }
-                    DragMode::TrimStart(uid) => {
-                        if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let s = t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
-                            self.trim_preview = Some((uid, s, seg.end_sec));
-                        }
-                    }
-                    DragMode::TrimEnd(uid) => {
-                        if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let e = t.max(seg.start_sec + MIN_SEGMENT_DURATION).min(duration);
-                            self.trim_preview = Some((uid, seg.start_sec, e));
-                        }
-                    }
-                    DragMode::None | DragMode::OverviewTeleport => {}
-                }
-            } else if resp.drag_stopped() {
-                match self.drag_mode.clone() {
-                    DragMode::Scrub => {
-                        if let Some(t) = self.scrub_preview_sec.take() {
-                            actions.push(TimelineAction::SeekExact(t));
-                        }
-                    }
-                    DragMode::TrimStart(_) | DragMode::TrimEnd(_) => {
-                        if let Some((uid, s, e)) = self.trim_preview.take() {
-                            actions.push(TimelineAction::TrimSegment {
-                                uid,
-                                start_sec: s,
-                                end_sec: e,
-                            });
-                        }
-                    }
-                    DragMode::None | DragMode::RulerPan | DragMode::OverviewTeleport => {}
-                }
-                self.drag_mode = DragMode::None;
-            } else if resp.clicked()
-                && let Some(pos) = resp.interact_pointer_pos()
-            {
-                let mut handled = false;
-                if lane_rect.contains(pos) {
-                    for ch in chapters {
-                        let cx = time_to_x(ch.start_sec, rect);
-                        if (pos.x - cx).abs() <= 6.0 && (pos.y - lane_rect.top()) <= 14.0 {
-                            actions.push(TimelineAction::SeekExact(ch.start_sec));
-                            handled = true;
-                            break;
-                        }
-                    }
-                }
-                if !handled {
-                    let t = x_to_time(pos.x, rect);
-                    let (ctrl, shift) =
-                        ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                    if lane_rect.contains(pos)
-                        && let Some(seg) =
-                            segments.iter().find(|s| t >= s.start_sec && t <= s.end_sec)
-                    {
-                        actions.push(TimelineAction::SelectSegment {
-                            uid: seg.uid.clone(),
-                            additive: ctrl,
-                            range: shift,
-                        });
-                    }
-                    actions.push(TimelineAction::SeekExact(t));
-                }
             }
         }
 

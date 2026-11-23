@@ -1034,10 +1034,12 @@ impl eframe::App for VmaxCutApp {
 
         // 3. Resizable Right-Hand Segments Panel (single Ctrl+B toggle)
         if self.sidebar_open {
+            let max_sidebar_w = (ctx.screen_rect().width() * 0.55).max(420.0);
             egui::SidePanel::right("vmax_segments_panel")
                 .resizable(true)
                 .default_width(376.0)
                 .min_width(316.0)
+                .max_width(max_sidebar_w)
                 .frame(
                     egui::Frame::new()
                         .fill(theme::BG_PANEL)
@@ -1052,8 +1054,7 @@ impl eframe::App for VmaxCutApp {
                         chapter_count,
                         source_bytes: self.source_bytes,
                         media_duration,
-                        export_mode: self.export_modal.video_mode,
-                        snap_keyframes: self.export_modal.snap_to_keyframes,
+                        cut_mode: self.session.cut_mode(),
                     };
                     let sb_actions = show_sidebar(
                         ui,
@@ -1140,11 +1141,6 @@ impl eframe::App for VmaxCutApp {
                                     self.playback.time_pos,
                                     self.duration(),
                                 );
-                            }
-                            SidebarAction::SwitchToSmartCut => {
-                                self.export_modal.video_mode = ExportMode::SmartCut;
-                                self.status_toast =
-                                    "Switched to Tier 2: Smart Cut (frame-exact)".to_string();
                             }
                         }
                     }

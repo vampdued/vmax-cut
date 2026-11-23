@@ -1,9 +1,9 @@
 //! Standard Desktop Menu Bar (`File · Edit · Segments · View · Tools · Help`) +
-//! Slim Context Strip with Undo/Redo, Tracks popover, plain-language status, and grouped Export Context.
+//! Unified Context Strip with Undo/Redo/Save, Tracks popover, probe badge, and grouped Export Context.
 
 use std::collections::HashSet;
 
-use egui::{Color32, CornerRadius, Stroke, Vec2};
+use egui::{CornerRadius, Stroke, Vec2};
 
 use crate::core::models::{ContainerFormat, ExportMode, MediaInfo, OutputDirMode};
 use crate::theme::{self, Icon};
@@ -61,7 +61,7 @@ fn export_tier_short_label(mode: ExportMode) -> &'static str {
     }
 }
 
-/// Render the standard Desktop Menu Bar and slim Context Strip (with non-blocking Tracks popover).
+/// Render the standard Desktop Menu Bar and unified Context Strip (with non-blocking Tracks popover).
 pub fn show_top_bar(
     ctx: &egui::Context,
     view: &TopBarView<'_>,
@@ -76,7 +76,7 @@ pub fn show_top_bar(
         .frame(
             egui::Frame::new()
                 .fill(theme::BG_PANEL)
-                .inner_margin(egui::Margin::symmetric(8, 3))
+                .inner_margin(egui::Margin::symmetric(10, 4))
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
@@ -286,29 +286,29 @@ pub fn show_top_bar(
             });
         });
 
-    // 2. Slim Context Strip (Undo/Redo + Tracks + Specs | Grouped Export Context + Controls)
+    // 2. Unified Context Strip (uniform 26 px control height, clean spacing, consistent Phosphor icons)
     egui::TopBottomPanel::top("vmax_context_strip")
         .frame(
             egui::Frame::new()
                 .fill(theme::BG_ELEVATED)
-                .inner_margin(egui::Margin::symmetric(10, 5))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
             let strip_w = ui.available_width();
             ui.allocate_ui_with_layout(
-                Vec2::new(strip_w, 26.0),
+                Vec2::new(strip_w, theme::BTN_H_MD),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().interact_size.y = 24.0;
-                    ui.spacing_mut().button_padding = Vec2::new(8.0, 2.0);
+                    ui.spacing_mut().interact_size.y = theme::BTN_H_MD;
+                    ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
 
-                    // Visible Undo / Redo / Save (UX-06, uniform 24x24 tonal frames)
+                    // History & Project Actions (uniform 26x26 tonal icon buttons)
                     if theme::toggle_icon_button(
                         ui,
                         Icon::Undo,
-                        Vec2::splat(24.0),
+                        Vec2::splat(theme::BTN_H_MD),
                         false,
                         view.can_undo,
                         "Undo (Ctrl+Z)",
@@ -320,7 +320,7 @@ pub fn show_top_bar(
                     if theme::toggle_icon_button(
                         ui,
                         Icon::Redo,
-                        Vec2::splat(24.0),
+                        Vec2::splat(theme::BTN_H_MD),
                         false,
                         view.can_redo,
                         "Redo (Ctrl+Y)",
@@ -332,7 +332,7 @@ pub fn show_top_bar(
                     if theme::toggle_icon_button(
                         ui,
                         Icon::Save,
-                        Vec2::splat(24.0),
+                        Vec2::splat(theme::BTN_H_MD),
                         false,
                         view.has_media,
                         "Save Project (Ctrl+S)",
@@ -344,7 +344,7 @@ pub fn show_top_bar(
 
                     ui.separator();
 
-                    // Non-blocking Tracks popover (CP-06)
+                    // Non-blocking Tracks popover
                     let (sel_tracks, tot_tracks) = if let Some(m) = view.media {
                         let selectable = m
                             .tracks
@@ -385,7 +385,7 @@ pub fn show_top_bar(
                                 theme::TEXT_DISABLED
                             }),
                             |ui| {
-                                ui.set_min_width(300.0);
+                                ui.set_min_width(310.0);
                                 if let Some(m) = view.media {
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -397,10 +397,22 @@ pub fn show_top_bar(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.small_button("Clear").clicked() {
+                                                if theme::tonal_button(
+                                                    ui,
+                                                    "Clear",
+                                                    theme::BTN_H_SM,
+                                                )
+                                                .clicked()
+                                                {
                                                     selected_track_ids.clear();
                                                 }
-                                                if ui.small_button("Select all").clicked() {
+                                                if theme::tonal_button(
+                                                    ui,
+                                                    "Select all",
+                                                    theme::BTN_H_SM,
+                                                )
+                                                .clicked()
+                                                {
                                                     for t in &m.tracks {
                                                         if matches!(
                                                             t.codec_type.as_str(),
@@ -480,7 +492,7 @@ pub fn show_top_bar(
                         .on_disabled_hover_text(tracks_tip);
                     });
 
-                    // Source specs + muted plain-language probe status (CP-05)
+                    // Source specs + muted plain-language probe status
                     if let Some(info) = view.media {
                         let (w, h) =
                             if view.playback_video_width > 0 && view.playback_video_height > 0 {
@@ -509,26 +521,28 @@ pub fn show_top_bar(
                             .small()
                             .color(theme::TEXT_SECONDARY),
                         );
-                        let (pill_rect, pill_resp) =
-                            ui.allocate_exact_size(Vec2::new(92.0, 24.0), egui::Sense::hover());
+                        let (pill_rect, pill_resp) = ui.allocate_exact_size(
+                            Vec2::new(92.0, theme::BTN_H_SM),
+                            egui::Sense::hover(),
+                        );
                         let p = ui.painter();
                         p.rect_filled(
                             pill_rect,
-                            CornerRadius::same(4),
-                            Color32::from_rgb(0x18, 0x22, 0x26),
+                            CornerRadius::same(theme::RADIUS_SM),
+                            theme::STATUS_TEAL_BG,
                         );
                         p.rect_stroke(
                             pill_rect,
-                            CornerRadius::same(4),
-                            Stroke::new(1.0_f32, Color32::from_rgb(0x2A, 0x45, 0x4B)),
+                            CornerRadius::same(theme::RADIUS_SM),
+                            Stroke::new(1.0_f32, theme::STATUS_TEAL_BORDER),
                             egui::StrokeKind::Inside,
                         );
                         p.text(
                             pill_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             "Header probed",
-                            egui::FontId::proportional(11.5),
-                            Color32::from_rgb(0x7D, 0xD3, 0xC0),
+                            egui::FontId::proportional(11.0),
+                            theme::STATUS_TEAL_TEXT,
                         );
                         pill_resp.on_hover_text(
                             "Track info was read from the file header so opening was instant. No features are limited.",
@@ -541,14 +555,14 @@ pub fn show_top_bar(
                         );
                     }
 
-                    // Right-aligned grouped Export Context controls (disabled cleanly when !has_media)
+                    // Right-aligned grouped Export Context + Utility Icons (all 26 px uniform height)
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.spacing_mut().item_spacing.x = 6.0;
 
                         if theme::toggle_icon_button(
                             ui,
                             Icon::Settings,
-                            Vec2::splat(24.0),
+                            Vec2::splat(theme::BTN_H_MD),
                             false,
                             true,
                             "Settings",
@@ -560,7 +574,7 @@ pub fn show_top_bar(
                         if theme::toggle_icon_button(
                             ui,
                             Icon::Sidebar,
-                            Vec2::splat(24.0),
+                            Vec2::splat(theme::BTN_H_MD),
                             view.sidebar_open,
                             true,
                             "Toggle Segments Panel (Ctrl+B)",
@@ -569,18 +583,15 @@ pub fn show_top_bar(
                         {
                             actions.push(TopBarAction::ToggleSidebar);
                         }
-                        if ui
-                            .add_sized(
-                                Vec2::splat(24.0),
-                                egui::Button::new(
-                                    egui::RichText::new("?")
-                                        .small()
-                                        .strong()
-                                        .color(theme::TEXT_SECONDARY),
-                                ),
-                            )
-                            .on_hover_text("About VMAX Cut & Keyboard Shortcuts")
-                            .clicked()
+                        if theme::toggle_icon_button(
+                            ui,
+                            Icon::Help,
+                            Vec2::splat(theme::BTN_H_MD),
+                            false,
+                            true,
+                            "About VMAX Cut & Keyboard Shortcuts",
+                        )
+                        .clicked()
                         {
                             actions.push(TopBarAction::OpenAbout);
                         }
@@ -588,10 +599,9 @@ pub fn show_top_bar(
                         ui.separator();
 
                         ui.add_enabled_ui(view.has_media, |ui| {
-                            // Files layout
                             let mut merge_val = view.merge;
                             egui::ComboBox::from_id_salt("top_export_shape")
-                                .width(106.0)
+                                .width(110.0)
                                 .selected_text(if merge_val {
                                     "Merge 1 file"
                                 } else {
@@ -619,7 +629,6 @@ pub fn show_top_bar(
                                 .on_hover_text("Output file layout")
                                 .on_disabled_hover_text("Open a video first");
 
-                            // Export Tier (no numbers in top bar — CP-08)
                             let mut mode_val = view.export_mode;
                             egui::ComboBox::from_id_salt("top_export_tier")
                                 .width(118.0)
@@ -642,10 +651,9 @@ pub fn show_top_bar(
 
                             ui.separator();
 
-                            // Container
                             let mut cont_val = view.container_format;
                             egui::ComboBox::from_id_salt("top_container_fmt")
-                                .width(108.0)
+                                .width(106.0)
                                 .selected_text(cont_val.label())
                                 .show_ui(ui, |ui| {
                                     for c in ContainerFormat::ALL {
@@ -659,7 +667,6 @@ pub fn show_top_bar(
                                 .on_hover_text("Output container format")
                                 .on_disabled_hover_text("Open a video first");
 
-                            // Output folder
                             let out_lbl = match view.output_dir_mode {
                                 OutputDirMode::SameAsSource => "Output: Source".to_string(),
                                 OutputDirMode::Custom => {
@@ -673,16 +680,20 @@ pub fn show_top_bar(
                                     }
                                 }
                             };
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new(out_lbl).small())
-                                        .min_size(Vec2::new(0.0, 24.0)),
-                                )
-                                .on_hover_text(
-                                    "Output folder: click to toggle Source folder vs. Custom folder",
-                                )
-                                .on_disabled_hover_text("Open a video first")
-                                .clicked()
+                            if theme::icon_label_button_h(
+                                ui,
+                                Icon::Folder,
+                                &out_lbl,
+                                theme::BTN_H_MD,
+                                view.output_dir_mode == OutputDirMode::Custom,
+                                false,
+                                view.has_media,
+                            )
+                            .on_hover_text(
+                                "Output folder: click to toggle Source folder vs. Custom folder",
+                            )
+                            .on_disabled_hover_text("Open a video first")
+                            .clicked()
                             {
                                 actions.push(TopBarAction::ToggleOutputDirMode);
                             }

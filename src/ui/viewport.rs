@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use crate::player::gl_renderer::MpvGlRenderer;
-use crate::theme;
+use crate::theme::{self, Icon};
 
 pub enum ViewportAction {
     None,
@@ -30,8 +30,8 @@ pub fn show_viewport(
 
     if is_dragging_file {
         painter.rect_stroke(
-            available.shrink(8.0),
-            CornerRadius::same(10),
+            available.shrink(10.0),
+            CornerRadius::same(theme::RADIUS_LG),
             Stroke::new(2.0_f32, theme::FOCUS_RING),
             egui::StrokeKind::Inside,
         );
@@ -39,21 +39,25 @@ pub fn show_viewport(
 
     if !has_video {
         let mut action = ViewportAction::None;
-        let card_size = Vec2::new(410.0, 210.0);
+        let card_size = Vec2::new(430.0, 224.0);
         let card_rect = Rect::from_center_size(available.center(), card_size);
-        painter.rect_filled(card_rect, CornerRadius::same(10), theme::BG_PANEL);
+        painter.rect_filled(
+            card_rect,
+            CornerRadius::same(theme::RADIUS_LG),
+            theme::BG_PANEL,
+        );
         painter.rect_stroke(
             card_rect,
-            CornerRadius::same(10),
+            CornerRadius::same(theme::RADIUS_LG),
             Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
             egui::StrokeKind::Inside,
         );
 
         ui.scope_builder(
-            egui::UiBuilder::new().max_rect(card_rect.shrink(24.0)),
+            egui::UiBuilder::new().max_rect(card_rect.shrink(26.0)),
             |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     if let Some(tex) = brand_lockup {
                         let size = tex.size_vec2();
                         let target_w = 185.0_f32;
@@ -71,20 +75,31 @@ pub fn show_viewport(
                                 .color(theme::TEXT_PRIMARY),
                         );
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                     ui.label(
                         egui::RichText::new("Drop a video or project file here to start trimming")
-                            .color(theme::TEXT_SECONDARY),
+                            .color(theme::TEXT_PRIMARY),
                     );
+                    ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
                             "Frame-accurate trimming  ·  Lossless Copy, Smart Cut & FFV1",
                         )
                         .small()
-                        .color(theme::TEXT_DISABLED),
+                        .color(theme::TEXT_SECONDARY),
                     );
-                    ui.add_space(16.0);
-                    if theme::primary_button(ui, "Open Video File...").clicked() {
+                    ui.add_space(18.0);
+                    if theme::icon_label_button_h(
+                        ui,
+                        Icon::Open,
+                        "Open Video File...",
+                        32.0,
+                        false,
+                        true,
+                        true,
+                    )
+                    .clicked()
+                    {
                         action = ViewportAction::OpenVideoDialog;
                     }
                 });
