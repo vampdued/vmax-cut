@@ -54,7 +54,10 @@ impl MpvGlRenderer {
                 RenderParam::BlockForTargetTime(false),
             ],
         )
-        .map_err(|e| format!("Failed to initialize libmpv OpenGL render context: {e:?}"))?;
+        .map_err(|e| {
+            eprintln!("[VMAX Cut] Failed to initialize libmpv OpenGL render context: {e:?}");
+            "Could not initialize hardware video rendering. Try updating your graphics drivers or restarting VMAX Cut.".to_string()
+        })?;
 
         let needs_redraw = Arc::new(AtomicBool::new(true));
         let redraw_flag = Arc::clone(&needs_redraw);
@@ -155,6 +158,11 @@ impl MpvGlRenderer {
             gl.disable(glow::SCISSOR_TEST);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, prev_draw_fbo);
+            let filter = if self.width == dst_width && self.height == dst_height {
+                glow::NEAREST
+            } else {
+                glow::LINEAR
+            };
             gl.blit_framebuffer(
                 0,
                 0,
@@ -165,7 +173,7 @@ impl MpvGlRenderer {
                 dst_left + dst_width,
                 dst_bottom + dst_height,
                 glow::COLOR_BUFFER_BIT,
-                glow::LINEAR,
+                filter,
             );
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
             gl.bind_framebuffer(glow::FRAMEBUFFER, prev_draw_fbo);
@@ -235,9 +243,10 @@ unsafe fn create_fbo_and_texture(
     height: i32,
 ) -> Result<(glow::Framebuffer, glow::NativeTexture), String> {
     unsafe {
-        let texture = gl
-            .create_texture()
-            .map_err(|e| format!("gl.create_texture failed: {e}"))?;
+        let texture = gl.create_texture().map_err(|e| {
+            eprintln!("[VMAX Cut] gl.create_texture failed: {e}");
+            "Could not allocate video rendering surface. Try restarting VMAX Cut.".to_string()
+        })?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         gl.tex_parameter_i32(
             glow::TEXTURE_2D,
@@ -271,9 +280,10 @@ unsafe fn create_fbo_and_texture(
             glow::PixelUnpackData::Slice(None),
         );
 
-        let fbo = gl
-            .create_framebuffer()
-            .map_err(|e| format!("gl.create_framebuffer failed: {e}"))?;
+        let fbo = gl.create_framebuffer().map_err(|e| {
+            eprintln!("[VMAX Cut] gl.create_framebuffer failed: {e}");
+            "Could not initialize hardware video rendering. Try restarting VMAX Cut.".to_string()
+        })?;
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
         gl.framebuffer_texture_2d(
             glow::FRAMEBUFFER,
@@ -289,7 +299,11 @@ unsafe fn create_fbo_and_texture(
         if status != glow::FRAMEBUFFER_COMPLETE {
             gl.delete_framebuffer(fbo);
             gl.delete_texture(texture);
-            return Err(format!("Incomplete OpenGL FBO status: 0x{status:X}"));
+            eprintln!("[VMAX Cut] Incomplete OpenGL FBO status: 0x{status:X}");
+            return Err(
+                "Could not initialize hardware video rendering. Try updating your graphics drivers or restarting VMAX Cut."
+                    .to_string(),
+            );
         }
         Ok((fbo, texture))
     }

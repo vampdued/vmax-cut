@@ -117,16 +117,19 @@ pub fn output_extension_for_mode(video_mode: ExportMode, input_suffix: &str) -> 
 }
 
 /// Container file extension honoring Audio-Only extraction, ProRes `.mov`, FFV1 `.mkv`,
-/// and user-selected `ContainerFormat`.
-pub fn output_extension_for_config(
-    cfg: &ExportJobConfig,
-    selected_audio: &[&TrackInfo],
+/// Resolve the final output extension from raw export parameters (shared by live UI preview
+/// and `output_extension_for_config` so preview and actual export paths never drift).
+pub fn output_extension_for_parts(
+    video_mode: ExportMode,
+    container_format: ContainerFormat,
+    video_encoder: VideoEncoder,
+    audio_only: bool,
+    first_audio_codec: Option<&str>,
     input_suffix: &str,
 ) -> String {
-    if cfg.audio_only {
-        let codec = selected_audio
-            .first()
-            .map(|t| t.codec_name.to_ascii_lowercase())
+    if audio_only {
+        let codec = first_audio_codec
+            .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         return match codec.as_str() {
             "aac" | "alac" => ".m4a",
@@ -137,16 +140,89 @@ pub fn output_extension_for_config(
         }
         .to_string();
     }
-    if cfg.video_mode == ExportMode::Ffv1 {
+    if video_mode == ExportMode::Ffv1 {
         return ".mkv".to_string();
     }
-    if cfg.video_mode == ExportMode::ReEncode && cfg.video_encoder == VideoEncoder::ProRes422Hq {
+    if video_mode == ExportMode::ReEncode && video_encoder == VideoEncoder::ProRes422Hq {
         return ".mov".to_string();
     }
-    if let Some(ext) = cfg.container_format.extension() {
+    if let Some(ext) = container_format.extension() {
         return ext.to_string();
     }
-    output_extension_for_mode(cfg.video_mode, input_suffix)
+    output_extension_for_mode(video_mode, input_suffix)
+}
+
+/// and user-selected `ContainerFormat`.
+pub fn output_extension_for_config(
+    cfg: &ExportJobConfig,
+    selected_audio: &[&TrackInfo],
+    input_suffix: &str,
+) -> String {
+    output_extension_for_parts(
+        cfg.video_mode,
+        cfg.container_format,
+        cfg.video_encoder,
+        cfg.audio_only,
+        selected_audio.first().map(|t| t.codec_name.as_str()),
+        input_suffix,
+    )
+}
+
+/// Append common FFmpeg remux/container flags (`avoid_negative_ts`, `movflags +faststart`,
+/// metadata & chapter preservation) honoring all `ExportJobConfig` options.
+pub fn push_common_remux_flags(
+    args: &mut Vec<String>,
+    cfg: &ExportJobConfig,
+    is_mp4: bool,
+    include_avoid_negative_ts: bool,
+    chapter_metadata_input_idx: Option<usize>,
+) {
+    if include_avoid_negative_ts && cfg.avoid_negative_ts != AvoidNegativeTs::Disabled {
+        args.push("-avoid_negative_ts".to_string());
+        args.push(cfg.avoid_negative_ts.ffmpeg_arg().to_string());
+    }
+    if !cfg.preserve_metadata {
+        args.push("-map_metadata".to_string());
+        args.push("-1".to_string());
+    }
+    if let Some(meta_idx) = chapter_metadata_input_idx {
+        args.push("-map_chapters".to_string());
+        args.push(meta_idx.to_string());
+    } else if !cfg.preserve_chapters {
+        args.push("-map_chapters".to_string());
+        args.push("-1".to_string());
+    }
+    if is_mp4 && cfg.mov_faststart {
+        args.push("-movflags".to_string());
+        args.push("+faststart".to_string());
+    }
+}
+
+/// Generate an FFmpeg `FFMETADATA1` chapter manifest for merged multi-segment exports.
+pub fn build_ffmetadata_chapters(ranges: &[(f64, f64)], names: &[String]) -> String {
+    let mut out = String::from(";FFMETADATA1\n");
+    let mut cursor_ms: u64 = 0;
+    for (i, &(s, e)) in ranges.iter().enumerate() {
+        let dur_ms = ((e - s).max(0.01) * 1000.0).round() as u64;
+        let end_ms = cursor_ms.saturating_add(dur_ms.max(1));
+        let raw_title = names
+            .get(i)
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Segment {:02}", i + 1));
+        let title = raw_title
+            .replace('\\', "\\\\")
+            .replace('=', "\\=")
+            .replace(';', "\\;")
+            .replace('#', "\\#")
+            .replace('\n', " ");
+        out.push_str(&format!(
+            "\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={cursor_ms}\nEND={end_ms}\ntitle={title}\n"
+        ));
+        cursor_ms = end_ms;
+    }
+    out
 }
 
 /// Resolve output path conflicts: `AutoRename` appends `_1`, `_2`, ... when a file exists.
@@ -455,6 +531,7 @@ mod tests {
             ],
             chapters: Vec::new(),
             keyframes: vec![0.0, 2.0, 4.0, 10.0, 20.0],
+            file_size_bytes: None,
         })
     }
 
@@ -610,5 +687,51 @@ mod tests {
             tmp.join("song_1.mkv")
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_build_ffmetadata_chapters_escapes_and_accumulates_ms() {
+        let meta = build_ffmetadata_chapters(
+            &[(10.0, 22.5), (40.0, 45.0)],
+            &["Intro = #1".to_string(), "".to_string()],
+        );
+        assert!(meta.starts_with(";FFMETADATA1\n"));
+        assert!(meta.contains("START=0\nEND=12500\ntitle=Intro \\= \\#1"));
+        assert!(meta.contains("START=12500\nEND=17500\ntitle=Segment 02"));
+    }
+
+    #[test]
+    fn test_push_common_remux_flags_honors_all_toggles() {
+        let media = sample_media();
+        let cfg = ExportJobConfig {
+            media,
+            segments: vec![(0.0, 5.0)],
+            segment_names: vec!["S1".into()],
+            video_mode: ExportMode::Copy,
+            video_encoder: VideoEncoder::Libx264,
+            crf: 18,
+            merge: false,
+            autocrop: false,
+            output_template: DEFAULT_SEPARATE_TEMPLATE.into(),
+            output_file: None,
+            output_dir: None,
+            selected_track_ids: vec![1],
+            lang_priority: vec![],
+            snap_to_keyframes: true,
+            container_format: ContainerFormat::Mp4,
+            avoid_negative_ts: AvoidNegativeTs::Auto,
+            mov_faststart: false,
+            preserve_metadata: false,
+            preserve_chapters: false,
+            segments_to_chapters: false,
+            conflict_policy: ConflictPolicy::AutoRename,
+            audio_only: false,
+        };
+        let mut args = Vec::new();
+        push_common_remux_flags(&mut args, &cfg, true, true, None);
+        assert!(args.windows(2).any(|w| w == ["-avoid_negative_ts", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["-map_metadata", "-1"]));
+        assert!(args.windows(2).any(|w| w == ["-map_chapters", "-1"]));
+        assert!(!args.iter().any(|a| a == "+faststart"));
     }
 }

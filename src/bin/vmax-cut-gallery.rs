@@ -99,7 +99,8 @@ impl Default for GalleryApp {
             section: GallerySection::All,
             simulate_disabled: false,
             simulate_invalid: false,
-            last_event: "Ready — interact with any control to inspect states and events.".to_string(),
+            last_event: "Ready — interact with any control to inspect states and events."
+                .to_string(),
             seg_pill_checked: true,
             active_tab: 0,
             icon_toggled: true,
@@ -137,7 +138,12 @@ impl GalleryApp {
         self.last_event = msg.into();
     }
 
-    fn section_card(ui: &mut egui::Ui, title: &str, subtitle: &str, body: impl FnOnce(&mut egui::Ui)) {
+    fn section_card(
+        ui: &mut egui::Ui,
+        title: &str,
+        subtitle: &str,
+        body: impl FnOnce(&mut egui::Ui),
+    ) {
         egui::Frame::new()
             .fill(theme::BG_ELEVATED)
             .corner_radius(CornerRadius::same(theme::RADIUS_MD))
@@ -194,10 +200,15 @@ impl GalleryApp {
                     .show(ui, |ui| {
                         for (idx, (name, col, hex)) in swatches.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(Vec2::new(26.0, 26.0), egui::Sense::hover());
-                                ui.painter()
-                                    .rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), *col);
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(26.0, 26.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(theme::RADIUS_SM),
+                                    *col,
+                                );
                                 ui.painter().rect_stroke(
                                     rect,
                                     CornerRadius::same(theme::RADIUS_SM),
@@ -236,12 +247,42 @@ impl GalleryApp {
                 );
                 ui.add_space(4.0);
                 let checks: [(&str, Color32, Color32, f64); 6] = [
-                    ("TEXT_PRIMARY on BG_PANEL", theme::TEXT_PRIMARY, theme::BG_PANEL, 7.0),
-                    ("TEXT_SECONDARY on BG_PANEL", theme::TEXT_SECONDARY, theme::BG_PANEL, 6.5),
-                    ("TEXT_DISABLED on BG_PANEL", theme::TEXT_DISABLED, theme::BG_PANEL, 4.5),
-                    ("TEXT_PRIMARY on ACCENT", theme::TEXT_PRIMARY, theme::ACCENT, 4.5),
-                    ("FOCUS_RING on BG_PANEL", theme::FOCUS_RING, theme::BG_PANEL, 7.0),
-                    ("BORDER_STRONG on BG_PANEL (1.4.11)", theme::BORDER_STRONG, theme::BG_PANEL, 3.0),
+                    (
+                        "TEXT_PRIMARY on BG_PANEL",
+                        theme::TEXT_PRIMARY,
+                        theme::BG_PANEL,
+                        7.0,
+                    ),
+                    (
+                        "TEXT_SECONDARY on BG_PANEL",
+                        theme::TEXT_SECONDARY,
+                        theme::BG_PANEL,
+                        6.5,
+                    ),
+                    (
+                        "TEXT_DISABLED on BG_PANEL",
+                        theme::TEXT_DISABLED,
+                        theme::BG_PANEL,
+                        4.5,
+                    ),
+                    (
+                        "TEXT_PRIMARY on ACCENT",
+                        theme::TEXT_PRIMARY,
+                        theme::ACCENT,
+                        4.5,
+                    ),
+                    (
+                        "FOCUS_RING on BG_PANEL",
+                        theme::FOCUS_RING,
+                        theme::BG_PANEL,
+                        7.0,
+                    ),
+                    (
+                        "BORDER_STRONG on BG_PANEL (1.4.11)",
+                        theme::BORDER_STRONG,
+                        theme::BG_PANEL,
+                        3.0,
+                    ),
                 ];
                 egui::Grid::new("gallery_wcag_grid")
                     .num_columns(3)
@@ -250,7 +291,11 @@ impl GalleryApp {
                         for (desc, fg, bg, req) in checks {
                             let ratio = theme::contrast_ratio(fg, bg);
                             let pass = ratio >= req;
-                            ui.label(egui::RichText::new(desc).small().color(theme::TEXT_SECONDARY));
+                            ui.label(
+                                egui::RichText::new(desc)
+                                    .small()
+                                    .color(theme::TEXT_SECONDARY),
+                            );
                             ui.label(
                                 egui::RichText::new(format!("{ratio:.2}:1 (req >= {req:.1}:1)"))
                                     .monospace()
@@ -317,9 +362,11 @@ impl GalleryApp {
 
                 ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Icon + Label Buttons (Matched 60×28 In/Out + Primary Export CTA)")
-                        .small()
-                        .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(
+                        "Icon + Label Buttons (Matched 60×28 In/Out + Primary Export CTA)",
+                    )
+                    .small()
+                    .color(theme::TEXT_SECONDARY),
                 );
                 ui.horizontal(|ui| {
                     if theme::icon_label_button_fixed_h(
@@ -363,13 +410,27 @@ impl GalleryApp {
                     {
                         self.log("Clicked: Export 2 (Primary CTA)");
                     }
-                    if theme::icon_label_button_fixed(ui, Icon::Split, "Split", 84.0, false, enabled)
-                        .clicked()
+                    if theme::icon_label_button_fixed(
+                        ui,
+                        Icon::Split,
+                        "Split",
+                        84.0,
+                        false,
+                        enabled,
+                    )
+                    .clicked()
                     {
                         self.log("Clicked: Split (84×26)");
                     }
-                    if theme::icon_label_button_fixed(ui, Icon::Merge, "Merge", 84.0, false, enabled)
-                        .clicked()
+                    if theme::icon_label_button_fixed(
+                        ui,
+                        Icon::Merge,
+                        "Merge",
+                        84.0,
+                        false,
+                        enabled,
+                    )
+                    .clicked()
                     {
                         self.log("Clicked: Merge (84×26)");
                     }
@@ -452,8 +513,9 @@ impl GalleryApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            for (idx, lbl) in
-                                ["General & output", "Timeline", "Export & tools"].iter().enumerate()
+                            for (idx, lbl) in ["General & output", "Timeline", "Export & tools"]
+                                .iter()
+                                .enumerate()
                             {
                                 if theme::tab_button(ui, lbl, self.active_tab == idx, 140.0)
                                     .clicked()
@@ -643,7 +705,12 @@ impl GalleryApp {
                             .popup_min_w(156.0)
                             .enabled(enabled),
                         |ui| {
-                            for opt in ["Keep Source", "Matroska (.mkv)", "MP4 (.mp4)", "QuickTime (.mov)"] {
+                            for opt in [
+                                "Keep Source",
+                                "Matroska (.mkv)",
+                                "MP4 (.mp4)",
+                                "QuickTime (.mov)",
+                            ] {
                                 if theme::dropdown_option(ui, opt, self.dd_container == opt) {
                                     self.dd_container = opt;
                                     self.log(format!("Container -> {opt}"));
@@ -657,7 +724,9 @@ impl GalleryApp {
                             .popup_min_w(160.0)
                             .enabled(enabled),
                         |ui| {
-                            for opt in ["Lossless Copy", "Smart Cut", "Re-encode", "Archival Master"] {
+                            for opt in
+                                ["Lossless Copy", "Smart Cut", "Re-encode", "Archival Master"]
+                            {
                                 if theme::dropdown_option(ui, opt, self.dd_tier == opt) {
                                     self.dd_tier = opt;
                                     self.log(format!("Export tier -> {opt}"));
@@ -694,8 +763,18 @@ impl GalleryApp {
                                     .color(theme::TEXT_PRIMARY),
                             );
                             theme::divider_h(ui);
-                            theme::checkbox(ui, &mut self.cb_track_1, "#1 [eng] · aac (audio)", true);
-                            theme::checkbox(ui, &mut self.cb_track_2, "#2 [jpn] · srt (subtitle)", true);
+                            theme::checkbox(
+                                ui,
+                                &mut self.cb_track_1,
+                                "#1 [eng] · aac (audio)",
+                                true,
+                            );
+                            theme::checkbox(
+                                ui,
+                                &mut self.cb_track_2,
+                                "#2 [jpn] · srt (subtitle)",
+                                true,
+                            );
                             theme::divider_h(ui);
                             theme::text_input(
                                 ui,
@@ -711,9 +790,11 @@ impl GalleryApp {
 
                 ui.add_space(10.0);
                 ui.label(
-                    egui::RichText::new("Transport Dropdowns (28 px height, open_above = true, compact widths)")
-                        .small()
-                        .color(theme::TEXT_SECONDARY),
+                    egui::RichText::new(
+                        "Transport Dropdowns (28 px height, open_above = true, compact widths)",
+                    )
+                    .small()
+                    .color(theme::TEXT_SECONDARY),
                 );
                 ui.horizontal(|ui| {
                     theme::select_dropdown(
@@ -776,20 +857,42 @@ impl GalleryApp {
             "Precision NLE data controls, tabular-numeral badges, and keycap tooltips.",
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Quality (CRF)").small().color(theme::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Quality (CRF)")
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
                     if theme::slider_u8(ui, &mut self.crf_val, 14..=28).changed() {
                         self.log(format!("CRF slider -> {}", self.crf_val));
                     }
                     theme::divider_v(ui, theme::BTN_H_LG);
-                    ui.label(egui::RichText::new("Volume").small().color(theme::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Volume")
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
                     let en = !self.simulate_disabled;
-                    if theme::slider_f64(ui, &mut self.volume_val, 0.0..=100.0, 64.0, theme::BTN_H_MD, en).changed() {
+                    if theme::slider_f64(
+                        ui,
+                        &mut self.volume_val,
+                        0.0..=100.0,
+                        64.0,
+                        theme::BTN_H_MD,
+                        en,
+                    )
+                    .changed()
+                    {
                         self.log(format!("Volume slider -> {:.0}%", self.volume_val));
                     }
                     theme::divider_v(ui, theme::BTN_H_LG);
-                    if let Some(next_cut) = theme::segmented_mode_toggle(ui, self.cut_mode_cut, theme::BTN_H_LG, en) {
+                    if let Some(next_cut) =
+                        theme::segmented_mode_toggle(ui, self.cut_mode_cut, theme::BTN_H_LG, en)
+                    {
                         self.cut_mode_cut = next_cut;
-                        self.log(format!("Mode toggle -> {}", if next_cut { "Cut" } else { "Keep" }));
+                        self.log(format!(
+                            "Mode toggle -> {}",
+                            if next_cut { "Cut" } else { "Keep" }
+                        ));
                     }
                     let (pk, nk) = theme::keyframe_stepper_pill(ui, theme::BTN_H_LG, en);
                     if pk {
@@ -813,12 +916,20 @@ impl GalleryApp {
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Progress").small().color(theme::TEXT_SECONDARY));
+                    ui.label(
+                        egui::RichText::new("Progress")
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
+                    );
                     theme::slider_u8(ui, &mut self.progress_pct, 0..=100);
                     theme::checkbox(ui, &mut self.progress_running, "Running pulse", true);
                 });
                 ui.add_space(4.0);
-                theme::progress_bar(ui, f32::from(self.progress_pct) / 100.0, self.progress_running);
+                theme::progress_bar(
+                    ui,
+                    f32::from(self.progress_pct) / 100.0,
+                    self.progress_running,
+                );
 
                 ui.add_space(10.0);
                 theme::disclosure_section(
@@ -828,9 +939,11 @@ impl GalleryApp {
                     false,
                     |ui| {
                         ui.label(
-                            egui::RichText::new("Expanded content inside theme::disclosure_section.")
-                                .small()
-                                .color(theme::TEXT_SECONDARY),
+                            egui::RichText::new(
+                                "Expanded content inside theme::disclosure_section.",
+                            )
+                            .small()
+                            .color(theme::TEXT_SECONDARY),
                         );
                     },
                 );
@@ -840,9 +953,20 @@ impl GalleryApp {
                     let t1 = theme::tonal_button(ui, "Hover for keycap tooltip", theme::BTN_H_MD);
                     theme::tooltip(t1, "Export checked segments", Some("Ctrl+E"));
                     let t2 = theme::tonal_button(ui, "Hover for plain tooltip", theme::BTN_H_MD);
-                    theme::tooltip(t2, "Overview Ribbon: click or drag to jump across the video", None);
+                    theme::tooltip(
+                        t2,
+                        "Overview Ribbon: click or drag to jump across the video",
+                        None,
+                    );
                     theme::divider_v(ui, theme::BTN_H_MD);
-                    if theme::toggle_switch(ui, &mut self.switch_on, "Auto-save", !self.simulate_disabled).changed() {
+                    if theme::toggle_switch(
+                        ui,
+                        &mut self.switch_on,
+                        "Auto-save",
+                        !self.simulate_disabled,
+                    )
+                    .changed()
+                    {
                         self.log(format!("Toggle switch -> {}", self.switch_on));
                     }
                     theme::status_badge(ui, "Neutral", theme::BadgeTone::Neutral);
@@ -869,7 +993,12 @@ impl GalleryApp {
                         self.modal_progress_open = true;
                         self.log("Opened: non-closable progress modal_window");
                     }
-                    theme::checkbox(ui, &mut self.show_marking_hud, "Show Marking HUD preview", true);
+                    theme::checkbox(
+                        ui,
+                        &mut self.show_marking_hud,
+                        "Show Marking HUD preview",
+                        true,
+                    );
                 });
 
                 if self.show_marking_hud {
@@ -879,7 +1008,11 @@ impl GalleryApp {
                         egui::Sense::hover(),
                     );
                     let p = ui.painter_at(box_rect);
-                    p.rect_filled(box_rect, CornerRadius::same(theme::RADIUS_MD), theme::BG_CANVAS);
+                    p.rect_filled(
+                        box_rect,
+                        CornerRadius::same(theme::RADIUS_MD),
+                        theme::BG_CANVAS,
+                    );
                     p.rect_stroke(
                         box_rect,
                         CornerRadius::same(theme::RADIUS_MD),
@@ -887,8 +1020,11 @@ impl GalleryApp {
                         egui::StrokeKind::Inside,
                     );
                     let label = "Marking… In 00:00:09.240  ·  Press O for Out, Esc to cancel";
-                    let galley =
-                        p.layout_no_wrap(label.to_string(), FontId::monospace(11.5), theme::INFO_BANNER_TEXT);
+                    let galley = p.layout_no_wrap(
+                        label.to_string(),
+                        FontId::monospace(11.5),
+                        theme::INFO_BANNER_TEXT,
+                    );
                     let pill_w = (galley.size().x + 24.0).min(box_rect.width() - 16.0);
                     let pill_rect = Rect::from_center_size(
                         Pos2::new(box_rect.center().x, box_rect.bottom() - 22.0),
@@ -974,14 +1110,18 @@ impl GalleryApp {
                     .spacing([10.0, 10.0])
                     .show(ui, |ui| {
                         for (idx, (name, ic)) in icons.iter().enumerate() {
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(104.0, 48.0), egui::Sense::click());
+                            let (rect, resp) = ui
+                                .allocate_exact_size(Vec2::new(104.0, 48.0), egui::Sense::click());
                             let fill = if resp.hovered() {
                                 theme::BG_CONTROL_HOVER
                             } else {
                                 theme::BG_PANEL
                             };
-                            ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_SM), fill);
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(theme::RADIUS_SM),
+                                fill,
+                            );
                             ui.painter().rect_stroke(
                                 rect,
                                 CornerRadius::same(theme::RADIUS_SM),
@@ -1112,8 +1252,9 @@ impl eframe::App for GalleryApp {
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    match self.section {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.section {
                         GallerySection::All => {
                             self.show_colors(ui);
                             self.show_buttons(ui);
@@ -1130,8 +1271,7 @@ impl eframe::App for GalleryApp {
                         GallerySection::DataAndBadges => self.show_data_and_badges(ui),
                         GallerySection::ModalsOverlays => self.show_modals_and_overlays(ui),
                         GallerySection::Icons => self.show_icons(ui),
-                    }
-                });
+                    });
             });
 
         // Live modal previews
@@ -1193,8 +1333,7 @@ impl eframe::App for GalleryApp {
                 &mut open,
                 |ui| {
                     ui.label(
-                        egui::RichText::new("Exporting segment 1 of 2…")
-                            .color(theme::TEXT_PRIMARY),
+                        egui::RichText::new("Exporting segment 1 of 2…").color(theme::TEXT_PRIMARY),
                     );
                     ui.add_space(8.0);
                     theme::progress_bar(ui, f32::from(self.progress_pct) / 100.0, true);

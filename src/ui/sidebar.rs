@@ -60,9 +60,9 @@ pub struct SegmentInlineEditor {
 
 impl SegmentInlineEditor {
     pub fn sync_from(&mut self, seg: Option<&Segment>) {
-        let next_uid = seg.map(|s| s.uid.clone());
-        if self.active_uid != next_uid {
-            self.active_uid = next_uid;
+        let next_uid = seg.map(|s| s.uid.as_str());
+        if self.active_uid.as_deref() != next_uid {
+            self.active_uid = next_uid.map(str::to_string);
             if let Some(s) = seg {
                 self.start_text = format_timecode(s.start_sec, true);
                 self.end_text = format_timecode(s.end_sec, true);
@@ -94,6 +94,7 @@ pub struct SidebarView<'a> {
     pub chapter_count: usize,
     pub source_bytes: Option<u64>,
     pub media_duration: f64,
+    pub effective_export_duration: f64,
     pub cut_mode: CutMode,
 }
 
@@ -276,6 +277,14 @@ fn show_segment_pill(
                         "Include segment in export"
                     };
                     let cb_resp = theme::checkbox(ui, &mut enabled, "", true);
+                    cb_resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::Checkbox,
+                            true,
+                            enabled,
+                            cb_tip,
+                        )
+                    });
                     if theme::tooltip(cb_resp, cb_tip, None).changed() {
                         actions.push(SidebarAction::ToggleEnabled(seg.uid.clone()));
                     }
@@ -378,36 +387,37 @@ fn show_segment_pill(
                     );
 
                     if !is_renaming {
-                        let size_tip = estimate_bytes(source_bytes, media_duration, dur)
-                            .map(|b| format!(" · {}", format_est_size(b)))
-                            .unwrap_or_default();
-                        let state_word = if !seg.enabled {
-                            "unchecked"
-                        } else if is_cut {
-                            "marked to cut"
+                        let raw_body_resp = ui.interact(
+                            body_alloc.response.rect,
+                            ui.id().with(("seg_body", &seg.uid)),
+                            Sense::click(),
+                        );
+                        let body_resp = if raw_body_resp.hovered() {
+                            let size_tip = estimate_bytes(source_bytes, media_duration, dur)
+                                .map(|b| format!(" · {}", format_est_size(b)))
+                                .unwrap_or_default();
+                            let tip = format!(
+                                "{display_name}\n{} → {} ({}{size_tip})\nClick to jump · Double-click to rename",
+                                format_timecode(seg.start_sec, true),
+                                format_timecode(seg.end_sec, true),
+                                format_timecode(dur, false),
+                            );
+                            theme::tooltip(raw_body_resp, &tip, None)
                         } else {
-                            "included in export"
+                            raw_body_resp
                         };
-                        let tip = format!(
-                            "{display_name}\n{} → {} ({}{size_tip})\nClick to jump · Double-click to rename",
-                            format_timecode(seg.start_sec, true),
-                            format_timecode(seg.end_sec, true),
-                            format_timecode(dur, false),
-                        );
-                        let body_resp = theme::tooltip(
-                            ui.interact(
-                                body_alloc.response.rect,
-                                ui.id().with(("seg_body", &seg.uid)),
-                                Sense::click(),
-                            ),
-                            &tip,
-                            None,
-                        );
-                        let a11y_txt = format!(
-                            "{display_name}, {}, {state_word}",
-                            format_compact_duration(dur)
-                        );
                         body_resp.widget_info(|| {
+                            let state_word = if !seg.enabled {
+                                "unchecked"
+                            } else if is_cut {
+                                "marked to cut"
+                            } else {
+                                "included in export"
+                            };
+                            let a11y_txt = format!(
+                                "{display_name}, {}, {state_word}",
+                                format_compact_duration(dur)
+                            );
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &a11y_txt)
                         });
                         body_focused = body_resp.has_focus();
@@ -543,10 +553,15 @@ pub fn show_sidebar(
         } else {
             theme::BORDER_SUBTLE
         };
-        let badge_tip = if is_cut {
-            format!("{checked_count} of {total_count} segments marked to cut")
+        let seg_noun = if total_count == 1 {
+            "segment"
         } else {
-            format!("{checked_count} of {total_count} segments checked for export")
+            "segments"
+        };
+        let badge_tip = if is_cut {
+            format!("{checked_count} of {total_count} {seg_noun} marked to cut")
+        } else {
+            format!("{checked_count} of {total_count} {seg_noun} checked for export")
         };
         let (badge_rect, badge_resp) =
             ui.allocate_exact_size(Vec2::new(38.0, theme::BTN_H_SM), Sense::hover());
@@ -613,9 +628,14 @@ pub fn show_sidebar(
                 (ui.available_width() - 88.0).max(100.0)
             };
 
-            let input_w = (search_box_w - if has_query { theme::BTN_H_SM + 4.0 } else { 0.0 })
-                .floor()
-                .max(88.0);
+            let input_w = (search_box_w
+                - if has_query {
+                    theme::BTN_H_SM + 4.0
+                } else {
+                    0.0
+                })
+            .floor()
+            .max(88.0);
             theme::text_input(
                 ui,
                 view.filter_query,
@@ -660,118 +680,118 @@ pub fn show_sidebar(
     let footer_h = if two_row_trim { 138.0_f32 } else { 106.0_f32 };
     let list_h = (ui.available_height() - footer_h).max(80.0);
 
-    egui::ScrollArea::vertical()
-        .max_height(list_h)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-
-            if !has_media {
+    if !has_media || segments.is_empty() || (visible_indices.is_empty() && !q_lower.is_empty()) {
+        egui::ScrollArea::vertical()
+            .max_height(list_h)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(22.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("No video open")
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Open a video to mark segments.")
-                            .small()
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                });
-                return;
-            }
-            if segments.is_empty() {
-                ui.add_space(22.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("No segments yet")
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Press I for In, O for Out.")
-                            .small()
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                    if view.chapter_count > 0 {
-                        ui.add_space(10.0);
-                        let ch_word = if view.chapter_count == 1 {
-                            "chapter"
-                        } else {
-                            "chapters"
-                        };
-                        let imp_r = theme::tonal_button(
-                            ui,
-                            &format!("Import {} {ch_word}", view.chapter_count),
-                            theme::BTN_H_MD,
+                if !has_media {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("No video open")
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
                         );
-                        if theme::tooltip(
-                            imp_r,
-                            "Import embedded chapters as segments",
-                            None,
-                        )
-                        .clicked()
-                        {
-                            actions.push(SidebarAction::ImportChapters);
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Open a video to mark segments.")
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                    });
+                } else if segments.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("No segments yet")
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Press I for In, O for Out.")
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        if view.chapter_count > 0 {
+                            ui.add_space(10.0);
+                            let ch_word = if view.chapter_count == 1 {
+                                "chapter"
+                            } else {
+                                "chapters"
+                            };
+                            let imp_r = theme::tonal_button(
+                                ui,
+                                &format!("Import {} {ch_word}", view.chapter_count),
+                                theme::BTN_H_MD,
+                            );
+                            if theme::tooltip(imp_r, "Import embedded chapters as segments", None)
+                                .clicked()
+                            {
+                                actions.push(SidebarAction::ImportChapters);
+                            }
                         }
-                    }
-                });
-                return;
-            }
-            if visible_indices.is_empty() && !q_lower.is_empty() {
-                ui.add_space(22.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("No matching segments")
-                            .small()
-                            .color(theme::TEXT_SECONDARY),
-                    );
-                    ui.add_space(6.0);
-                    if theme::tonal_button(ui, "Clear filter", theme::BTN_H_SM).clicked() {
-                        view.filter_query.clear();
-                    }
-                });
-                return;
-            }
-
-            // Responsive column count: flush right at 1 col, balanced 2–3 cols capped to visible count
-            let grid_avail_w = (ui.available_width() - 2.0).floor().max(200.0);
-            let max_cols: usize = if grid_avail_w >= 500.0 { 2 } else { 1 };
-            let cols = max_cols.min(visible_indices.len().max(1));
-            let col_gap = 6.0_f32;
-            let raw_col_w =
-                ((grid_avail_w - col_gap * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
-            let pill_w = raw_col_w;
-
-            for chunk in visible_indices.chunks(cols) {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = col_gap;
-                    for &idx in chunk {
-                        let seg = &segments[idx];
-                        let is_sel = selected_uids.contains(&seg.uid);
-                        show_segment_pill(
-                            ui,
-                            pill_w,
-                            idx,
-                            seg,
-                            is_sel,
-                            view.cut_mode,
-                            editor,
-                            view.source_bytes,
-                            view.media_duration,
-                            has_media,
-                            &mut actions,
+                    });
+                } else {
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("No matching segments")
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
                         );
-                    }
-                });
-                ui.add_space(3.0);
-            }
-        });
+                        ui.add_space(6.0);
+                        if theme::tonal_button(ui, "Clear filter", theme::BTN_H_SM).clicked() {
+                            view.filter_query.clear();
+                        }
+                    });
+                }
+            });
+    } else {
+        // Virtualized responsive segment grid: only visible rows are laid out and painted
+        let grid_avail_w = (ui.available_width() - 10.0).floor().max(200.0);
+        let max_cols: usize = if grid_avail_w >= 500.0 { 2 } else { 1 };
+        let cols = max_cols.min(visible_indices.len().max(1));
+        let col_gap = 6.0_f32;
+        let pill_w =
+            ((grid_avail_w - col_gap * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
+        let total_rows = visible_indices.len().div_ceil(cols);
+        let row_h = 37.0_f32;
+
+        egui::ScrollArea::vertical()
+            .max_height(list_h)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, total_rows, |ui, row_range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for row in row_range {
+                    let start = row * cols;
+                    let end = (start + cols).min(visible_indices.len());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        for &idx in &visible_indices[start..end] {
+                            let seg = &segments[idx];
+                            let is_sel = selected_uids.contains(&seg.uid);
+                            show_segment_pill(
+                                ui,
+                                pill_w,
+                                idx,
+                                seg,
+                                is_sel,
+                                view.cut_mode,
+                                editor,
+                                view.source_bytes,
+                                view.media_duration,
+                                has_media,
+                                &mut actions,
+                            );
+                        }
+                    });
+                    ui.add_space(3.0);
+                }
+            });
+    }
 
     // -----------------------------------------------------------------------
     // 4. FIXED-HEIGHT, FLUSH-ALIGNED FOOTER (zero layout shift on selection)
@@ -1030,16 +1050,7 @@ pub fn show_sidebar(
 
     // Row 3: Cut-Mode-aware Segment Summary Strip (GLOSSARY.md compliant)
     ui.add_space(6.0);
-    let enabled_dur: f64 = segments
-        .iter()
-        .filter(|s| s.enabled)
-        .map(Segment::duration)
-        .sum();
-    let summary_dur = if is_cut && view.media_duration > 0.0 {
-        (view.media_duration - enabled_dur).max(0.0)
-    } else {
-        enabled_dur
-    };
+    let summary_dur = view.effective_export_duration;
     let total_size = estimate_bytes(view.source_bytes, view.media_duration, summary_dur)
         .map(|b| format!(" · {}", format_est_size(b)))
         .unwrap_or_default();
@@ -1058,15 +1069,13 @@ pub fn show_sidebar(
     };
 
     fixed_row(ui, 18.0, |ui| {
-        ui.label(
-            egui::RichText::new(summary_lbl)
-                .size(11.5)
-                .color(if is_cut && checked_count > 0 {
-                    theme::CUT_DANGER
-                } else {
-                    theme::TEXT_SECONDARY
-                }),
-        );
+        ui.label(egui::RichText::new(summary_lbl).size(11.5).color(
+            if is_cut && checked_count > 0 {
+                theme::CUT_DANGER
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        ));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 egui::RichText::new(format!(

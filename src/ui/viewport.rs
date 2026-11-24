@@ -66,7 +66,11 @@ pub fn show_viewport(
         let mut action = ViewportAction::None;
         let card_size = Vec2::new(444.0, 252.0);
         let card_rect = Rect::from_center_size(available.center(), card_size);
-        painter.rect_filled(card_rect, CornerRadius::same(theme::RADIUS_LG), theme::BG_PANEL);
+        painter.rect_filled(
+            card_rect,
+            CornerRadius::same(theme::RADIUS_LG),
+            theme::BG_PANEL,
+        );
         painter.rect_stroke(
             card_rect,
             CornerRadius::same(theme::RADIUS_LG),
@@ -168,7 +172,7 @@ pub fn show_viewport(
             egui::Id::new("vmax_viewport_marking_hud"),
         ));
         let label = format!(
-            "Marking… In {}  ·  Press O for Out, Esc to cancel",
+            "Marking... In {}  ·  Press O for Out, Esc to cancel",
             format_timecode(in_sec, true)
         );
         let galley = hud_painter.layout_no_wrap(

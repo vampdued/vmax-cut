@@ -27,6 +27,7 @@ pub enum ShortcutAction {
     ZoomReset,
     Undo,
     Redo,
+    OpenFile,
     SaveProject,
     OpenExport,
     QuickSnapshot,
@@ -59,6 +60,9 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         }
         if ctrl && i.key_pressed(Key::Y) {
             return Some(ShortcutAction::Redo);
+        }
+        if ctrl && i.key_pressed(Key::O) {
+            return Some(ShortcutAction::OpenFile);
         }
         if ctrl && i.key_pressed(Key::S) {
             return Some(ShortcutAction::SaveProject);

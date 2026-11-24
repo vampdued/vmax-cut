@@ -18,9 +18,10 @@ use crate::core::models::{
 use crate::core::timecode::format_timecode;
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, format_segment_output_filename,
-    output_extension_for_mode,
+    output_extension_for_parts,
 };
 use crate::theme::{self, Icon};
+use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
 
 /// Paint a soft full-viewport backdrop scrim behind any open modal window.
 pub fn show_modal_backdrop(ctx: &egui::Context) {
@@ -31,11 +32,8 @@ pub fn show_modal_backdrop(ctx: &egui::Context) {
         .interactable(true)
         .show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                0.0,
-                Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-            );
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
         });
 }
 
@@ -168,7 +166,16 @@ fn mode_radio_row(
             .stroke(Stroke::new(1.0_f32, stroke_col))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if theme::radio_button(ui, selected, "").clicked() {
+                    let radio_resp = theme::radio_button(ui, selected, "");
+                    radio_resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::RadioButton,
+                            enabled,
+                            selected,
+                            title,
+                        )
+                    });
+                    if radio_resp.clicked() {
                         *current = target;
                     }
                     ui.vertical(|ui| {
@@ -278,7 +285,11 @@ pub fn show_export_dialog(
             } else {
                 format!(
                     "Mode: Keep — {range_count} {} ({}) will be exported.",
-                    if range_count == 1 { "segment" } else { "segments" },
+                    if range_count == 1 {
+                        "segment"
+                    } else {
+                        "segments"
+                    },
                     format_timecode(total_duration_sec, false)
                 )
             };
@@ -319,12 +330,17 @@ pub fn show_export_dialog(
                             "Fastest. No re-encoding; cuts start on nearest keyframe.",
                             true,
                         );
+                        let sc_sub = if media.smart_cut_supported() {
+                            "Frame-exact. Only frames around each cut are re-encoded."
+                        } else {
+                            "Not supported for VP9 Profile 2/3 videos. Use Lossless Copy or Re-encode."
+                        };
                         mode_radio_row(
                             ui,
                             &mut state.video_mode,
                             ExportMode::SmartCut,
                             "Smart Cut",
-                            "Frame-exact. Only frames around each cut are re-encoded.",
+                            sc_sub,
                             media.smart_cut_supported(),
                         );
                         mode_radio_row(
@@ -340,7 +356,7 @@ pub fn show_export_dialog(
                             &mut state.video_mode,
                             ExportMode::Ffv1,
                             "Archival Master",
-                            "Archival Master: lossless FFV1 video and FLAC audio in Matroska (.mkv).",
+                            "Lossless FFV1 video and FLAC audio in Matroska (.mkv).",
                             true,
                         );
 
@@ -518,11 +534,22 @@ pub fn show_export_dialog(
                             .and_then(|e| e.to_str())
                             .map(|e| format!(".{e}"))
                             .unwrap_or_else(|| ".mkv".to_string());
-                        let preview_ext = state
-                            .container_format
-                            .extension()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| output_extension_for_mode(state.video_mode, &in_ext));
+                        let first_audio_codec = media
+                            .tracks
+                            .iter()
+                            .find(|t| {
+                                t.codec_type == "audio"
+                                    && state.selected_track_ids.contains(&t.stream_index)
+                            })
+                            .map(|t| t.codec_name.as_str());
+                        let preview_ext = output_extension_for_parts(
+                            state.video_mode,
+                            state.container_format,
+                            state.video_encoder,
+                            state.audio_only,
+                            first_audio_codec,
+                            &in_ext,
+                        );
                         let (prev_seg_name, prev_s, prev_e) =
                             first_segment.unwrap_or(("Segment 01", 0.0, 10.0));
                         let preview_name = format_segment_output_filename(
@@ -561,107 +588,26 @@ pub fn show_export_dialog(
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                     .show(&mut cols[1], |ui| {
                         ui.set_min_size(Vec2::new(346.0, 456.0));
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Tracks")
-                                    .small()
-                                    .strong()
-                                    .color(theme::TEXT_PRIMARY),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if theme::tonal_button(ui, "Uncheck all", theme::BTN_H_SM)
-                                        .clicked()
-                                    {
-                                        state.selected_track_ids.clear();
-                                    }
-                                    if theme::tonal_button(ui, "Check all", theme::BTN_H_SM)
-                                        .clicked()
-                                    {
-                                        for t in &media.tracks {
-                                            if matches!(t.codec_type.as_str(), "audio" | "subtitle")
-                                            {
-                                                state.selected_track_ids.insert(t.stream_index);
-                                            }
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(6.0);
-
+                        show_track_selector(
+                            ui,
+                            media,
+                            &mut state.selected_track_ids,
+                            &mut state.lang_order_csv,
+                            &TrackSelectorOpts {
+                                heading: "Tracks",
+                                scroll_id: "exp_tracks_scroll",
+                                max_height: 220.0,
+                                audio_only: state.audio_only,
+                                show_rule_subtext: true,
+                                compact_lang_input: false,
+                            },
+                        );
+                        ui.add_space(10.0);
                         egui::ScrollArea::vertical()
                             .id_salt("exp_right_col_scroll")
-                            .max_height(424.0)
+                            .max_height(194.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                for t in &media.tracks {
-                                    if t.codec_type == "video" {
-                                        let mut vid_on = !state.audio_only;
-                                        let vid_lbl = format!(
-                                            "#{} {} · video (required)",
-                                            t.stream_index,
-                                            t.codec_name.to_ascii_uppercase()
-                                        );
-                                        let cb = theme::checkbox(ui, &mut vid_on, &vid_lbl, false);
-                                        theme::tooltip(
-                                            cb,
-                                            "Video is required unless Audio-only is checked.",
-                                            None,
-                                        );
-                                        continue;
-                                    }
-                                    let mut checked =
-                                        state.selected_track_ids.contains(&t.stream_index);
-                                    let title_part = if t.title.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" {}", t.title)
-                                    };
-                                    let lbl = format!(
-                                        "#{} [{}]{} · {} ({})",
-                                        t.stream_index,
-                                        t.language,
-                                        title_part,
-                                        t.codec_name,
-                                        t.codec_type
-                                    );
-                                    if theme::checkbox(ui, &mut checked, &lbl, true).changed() {
-                                        if checked {
-                                            state.selected_track_ids.insert(t.stream_index);
-                                        } else {
-                                            state.selected_track_ids.remove(&t.stream_index);
-                                        }
-                                    }
-                                }
-
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Checked tracks are included. Language priority sets track order.",
-                                    )
-                                    .small()
-                                    .color(theme::TEXT_DISABLED),
-                                );
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("Lang priority")
-                                            .small()
-                                            .color(theme::TEXT_SECONDARY),
-                                    );
-                                    let lang_w = ui.available_width().max(120.0);
-                                    theme::text_input(
-                                        ui,
-                                        &mut state.lang_order_csv,
-                                        theme::TextInputOpts::new(lang_w)
-                                            .monospace()
-                                            .hint("eng, jpn (3-letter ISO codes)"),
-                                    );
-                                });
-
-                                ui.add_space(10.0);
                                 theme::divider_h(ui);
                                 ui.add_space(6.0);
 
@@ -1208,7 +1154,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
         !state.running,
         &mut keep_open,
         |ui| {
-        egui::Frame::new()
+            egui::Frame::new()
             .fill(theme::BG_ELEVATED)
             .corner_radius(CornerRadius::same(theme::RADIUS_MD))
             .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
@@ -1245,46 +1191,46 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
                 }
             });
 
-        ui.add_space(8.0);
-        theme::divider_h(ui);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if !state.running
-                && let Some(first) = state.outputs.first()
-                && theme::icon_label_button_h(
-                    ui,
-                    Icon::Folder,
-                    "Reveal output folder",
-                    theme::BTN_H_LG,
-                    false,
-                    false,
-                    true,
-                )
-                .clicked()
-            {
-                let _ = reveal_in_file_manager(first);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if state.running {
-                    if theme::icon_label_button_h(
+            ui.add_space(8.0);
+            theme::divider_h(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !state.running
+                    && let Some(first) = state.outputs.first()
+                    && theme::icon_label_button_h(
                         ui,
-                        Icon::Close,
-                        "Cancel export",
+                        Icon::Folder,
+                        "Reveal output folder",
                         theme::BTN_H_LG,
                         false,
                         false,
                         true,
                     )
                     .clicked()
-                    {
-                        cancel_requested = true;
-                    }
-                } else if theme::primary_button(ui, "Close").clicked() {
-                    state.open = false;
+                {
+                    let _ = reveal_in_file_manager(first);
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if state.running {
+                        if theme::icon_label_button_h(
+                            ui,
+                            Icon::Close,
+                            "Cancel export",
+                            theme::BTN_H_LG,
+                            false,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            cancel_requested = true;
+                        }
+                    } else if theme::primary_button(ui, "Close").clicked() {
+                        state.open = false;
+                    }
+                });
             });
-        });
-    },
+        },
     );
 
     if !keep_open && !state.running {
@@ -1360,9 +1306,9 @@ pub fn show_about_dialog(
                                 ("I / O / Esc", "Mark In / Mark Out / cancel"),
                                 ("S / M / Del", "Split / merge / delete segment"),
                                 ("X / Ctrl+A", "Toggle check / select all"),
-                                ("Ctrl+B", "Show / hide Segments panel"),
+                                ("Ctrl+B", "Show / hide Segments Panel"),
                                 ("Ctrl+Wheel / Ctrl+0", "Playhead zoom / reset fit"),
-                                ("Shift+P / Shift+K", "Preview all segments / toggle keyframe snap"),
+                                ("F5 / K", "Preview all segments / toggle keyframe snap"),
                                 ("Ctrl+S / Ctrl+E / F12", "Save project / export / snapshot"),
                             ] {
                                 ui.label(
@@ -1399,10 +1345,7 @@ pub enum UnsavedChangesOutcome {
     Cancel,
 }
 
-pub fn show_unsaved_changes_dialog(
-    ctx: &egui::Context,
-    open: &mut bool,
-) -> UnsavedChangesOutcome {
+pub fn show_unsaved_changes_dialog(ctx: &egui::Context, open: &mut bool) -> UnsavedChangesOutcome {
     if !*open {
         return UnsavedChangesOutcome::None;
     }

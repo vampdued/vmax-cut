@@ -234,9 +234,9 @@ pub fn show_viewport_player_strip(
                 view.snap_enabled,
                 has_media,
                 if view.snap_enabled {
-                    "Keyframe snap: On (Shift+K)"
+                    "Keyframe snap: on (K)"
                 } else {
-                    "Keyframe snap: Off (Shift+K)"
+                    "Keyframe snap: off (K)"
                 },
             )
             .clicked()
@@ -274,7 +274,7 @@ pub fn show_viewport_player_strip(
                     );
                     ui.add_space(2.0);
                     let aud_sel = view.selected_audio_track;
-                    if theme::dropdown_option(ui, "Off (Mute audio track)", aud_sel.is_none()) {
+                    if theme::dropdown_option(ui, "Off (mute audio track)", aud_sel.is_none()) {
                         actions.push(TransportAction::SetAudioTrack(None));
                     }
                     if let Some(media) = view.media {
@@ -361,7 +361,10 @@ pub fn show_viewport_player_strip(
                 }
                 theme::tooltip(
                     vol_resp,
-                    &format!("Playback volume ({:.0}%)", view.playback.volume.clamp(0.0, 100.0)),
+                    &format!(
+                        "Playback volume ({:.0}%)",
+                        view.playback.volume.clamp(0.0, 100.0)
+                    ),
                     None,
                 );
             }
@@ -393,10 +396,7 @@ pub fn show_viewport_player_strip(
 /// Render the 40 px Full-Width Lean Timeline Edit Dock directly below the Dual-Scale Timeline
 /// (flush 28 px Option B controls with `Keep | Cut`, `Mark In/Out`, `Split/Merge/Delete`,
 /// `< KF >`, `Preview All`, and Timeline Zoom).
-pub fn show_lean_edit_dock(
-    ui: &mut egui::Ui,
-    view: &TransportView<'_>,
-) -> Vec<TransportAction> {
+pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<TransportAction> {
     let mut actions = Vec::new();
     let has_media = view.has_media;
     let total_w = ui.available_width().max(760.0);
@@ -523,7 +523,7 @@ pub fn show_lean_edit_dock(
             let preview_lbl = if view.preview_active {
                 "Previewing"
             } else {
-                "Preview All"
+                "Preview all"
             };
             let prev_r = theme::icon_label_button_h(
                 ui,
@@ -534,8 +534,12 @@ pub fn show_lean_edit_dock(
                 false,
                 has_media,
             );
-            if theme::tooltip(prev_r, "Preview all active export segments in sequence", Some("Shift+P"))
-                .clicked()
+            if theme::tooltip(
+                prev_r,
+                "Preview all active export segments in sequence",
+                Some("F5"),
+            )
+            .clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::PreviewAll));
             }
@@ -552,7 +556,7 @@ pub fn show_lean_edit_dock(
             ui.spacing_mut().interact_size.y = row_h;
 
             let fit_r = theme::tonal_button_enabled(ui, "Fit", row_h, has_media);
-            if theme::tooltip(fit_r, "Reset zoom / Fit", Some("Ctrl+0")).clicked() {
+            if theme::tooltip(fit_r, "Reset zoom / fit", Some("Ctrl+0")).clicked() {
                 actions.push(TransportAction::ZoomReset);
             }
 

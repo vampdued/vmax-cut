@@ -220,12 +220,7 @@ impl TimelineState {
         )
     }
 
-    fn emit_scrub_if_changed(
-        &mut self,
-        t: f64,
-        min_dt: f64,
-        actions: &mut Vec<TimelineAction>,
-    ) {
+    fn emit_scrub_if_changed(&mut self, t: f64, min_dt: f64, actions: &mut Vec<TimelineAction>) {
         let should_send = match self.last_scrub_dispatched {
             Some(prev) => (t - prev).abs() >= min_dt,
             None => true,
@@ -417,8 +412,7 @@ impl TimelineState {
             }
 
             // Overview playhead (always synced with lower detail timeline)
-            let ph_x =
-                ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
+            let ph_x = ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
             ov_painter.line_segment(
                 [
                     Pos2::new(ph_x, ov_rect.top() + 2.0),
@@ -442,7 +436,7 @@ impl TimelineState {
         );
         theme::tooltip(
             ov_resp,
-            "Overview Ribbon (100% Fit): click or drag anywhere to jump across the full video",
+            "Overview Ribbon (100% fit): click or drag anywhere to jump across the full video",
             None,
         );
 
@@ -497,7 +491,8 @@ impl TimelineState {
                 if pre_content_w <= 0.0 {
                     return 0.0;
                 }
-                let frac = f64::from((x - rect.left() + pre_scroll) / pre_content_w).clamp(0.0, 1.0);
+                let frac =
+                    f64::from((x - rect.left() + pre_scroll) / pre_content_w).clamp(0.0, 1.0);
                 frac * duration
             };
 
@@ -587,16 +582,19 @@ impl TimelineState {
                     DragMode::TrimStart(uid) => {
                         if self.zoom > 1.01 {
                             if pos.x < rect.left() + 18.0 {
-                                self.scroll_x = (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x =
+                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             } else if pos.x > rect.right() - 18.0 {
-                                self.scroll_x = (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x =
+                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             }
                         }
                         let trim_t = if pre_content_w > 0.0 {
-                            let frac = f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
-                                .clamp(0.0, 1.0);
+                            let frac =
+                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                    .clamp(0.0, 1.0);
                             clamp_time(frac * duration, duration)
                         } else {
                             t
@@ -613,23 +611,27 @@ impl TimelineState {
                     DragMode::TrimEnd(uid) => {
                         if self.zoom > 1.01 {
                             if pos.x < rect.left() + 18.0 {
-                                self.scroll_x = (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x =
+                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             } else if pos.x > rect.right() - 18.0 {
-                                self.scroll_x = (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x =
+                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             }
                         }
                         let trim_t = if pre_content_w > 0.0 {
-                            let frac = f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
-                                .clamp(0.0, 1.0);
+                            let frac =
+                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                    .clamp(0.0, 1.0);
                             clamp_time(frac * duration, duration)
                         } else {
                             t
                         };
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let e_clamped =
-                                trim_t.max(seg.start_sec + MIN_SEGMENT_DURATION).min(duration);
+                            let e_clamped = trim_t
+                                .max(seg.start_sec + MIN_SEGMENT_DURATION)
+                                .min(duration);
                             self.trim_preview = Some((uid, seg.start_sec, e_clamped));
                             self.scrub_preview_sec = Some(e_clamped);
                             self.settle_target = None;
@@ -741,7 +743,10 @@ impl TimelineState {
 
         if duration > 0.0 {
             // Cursor feedback for edge trimming and zoomed ruler panning
-            if matches!(self.drag_mode, DragMode::TrimStart(_) | DragMode::TrimEnd(_)) {
+            if matches!(
+                self.drag_mode,
+                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+            ) {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             } else if self.drag_mode == DragMode::RulerPan {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -858,7 +863,7 @@ impl TimelineState {
                             ],
                             Stroke::new(1.2_f32, hatch_col),
                         );
-                        hx += 10.0;
+                        hx += 16.0;
                     }
                 }
                 painter.rect_stroke(
@@ -972,7 +977,10 @@ impl TimelineState {
                 ));
 
                 // Live trim HUD badge (timecode + signed delta) while stretching a segment edge
-                if matches!(self.drag_mode, DragMode::TrimStart(_) | DragMode::TrimEnd(_)) {
+                if matches!(
+                    self.drag_mode,
+                    DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+                ) {
                     let delta = eff_time - self.trim_origin_edge_sec;
                     let sign = if delta >= 0.0 { "+" } else { "-" };
                     let hud_txt = format!(
@@ -987,8 +995,10 @@ impl TimelineState {
                     );
                     let pill_w = galley.size().x + 12.0;
                     let pill_h = 18.0_f32;
-                    let pill_x = (px - pill_w * 0.5)
-                        .clamp(rect.left() + 4.0, (rect.right() - pill_w - 4.0).max(rect.left() + 4.0));
+                    let pill_x = (px - pill_w * 0.5).clamp(
+                        rect.left() + 4.0,
+                        (rect.right() - pill_w - 4.0).max(rect.left() + 4.0),
+                    );
                     let pill_rect = Rect::from_min_size(
                         Pos2::new(pill_x, ruler_rect.top() + 2.0),
                         Vec2::new(pill_w, pill_h),

@@ -1,6 +1,6 @@
 //! Pure-Rust segment store with Keep/Cut inversion, split, merge, and v1/v2 JSON & CSV I/O.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -51,7 +51,6 @@ fn default_app_name() -> String {
 #[derive(Debug, Default, Clone)]
 pub struct SegmentStore {
     segments: Vec<Segment>,
-    color_cursor: usize,
     pub cut_mode: CutMode,
 }
 
@@ -75,14 +74,12 @@ impl SegmentStore {
     /// Default new clips to cohesive VMAX Max Blue (`#2F5BFF`), matching pro NLE track uniformity.
     /// Users can still tag individual clips with any color from `SEGMENT_PALETTE` via right-click -> Set Color.
     pub fn next_color(&mut self) -> String {
-        self.color_cursor = self.color_cursor.wrapping_add(1);
         SEGMENT_PALETTE[0].to_string()
     }
 
     #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.segments.clear();
-        self.color_cursor = 0;
     }
 
     pub fn get_by_uid(&self, uid: &str) -> Option<(usize, &Segment)> {
@@ -239,13 +236,14 @@ impl SegmentStore {
             .sum()
     }
 
-    /// Apply `(uid, enabled)` states and return the previous `(uid, old_enabled)` states for undo.
+    /// Apply `(uid, enabled)` states in O(N) and return the previous `(uid, old_enabled)` states for undo.
     pub fn apply_enabled_states(&mut self, states: &[(String, bool)]) -> Vec<(String, bool)> {
+        let targets: HashMap<&str, bool> = states.iter().map(|(u, b)| (u.as_str(), *b)).collect();
         let mut prev = Vec::with_capacity(states.len());
-        for (uid, target) in states {
-            if let Some(seg) = self.segments.iter_mut().find(|s| s.uid == *uid) {
-                prev.push((uid.clone(), seg.enabled));
-                seg.enabled = *target;
+        for seg in &mut self.segments {
+            if let Some(&target) = targets.get(seg.uid.as_str()) {
+                prev.push((seg.uid.clone(), seg.enabled));
+                seg.enabled = target;
             }
         }
         prev
@@ -314,11 +312,6 @@ impl SegmentStore {
             kept.push((cursor, media_duration));
         }
         kept
-    }
-
-    /// Precomputed sorted active intervals for O(N + M) two-pointer waveform coloring (Audit Fix #6).
-    pub fn active_intervals(&self, media_duration: f64) -> Vec<(f64, f64)> {
-        self.export_ranges(media_duration)
     }
 
     pub fn save_project_json(&self, path: &Path, video_path: &Path) -> Result<(), String> {

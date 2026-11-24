@@ -168,11 +168,24 @@ impl UndoCommand {
     }
 }
 
-#[derive(Debug, Default)]
+/// Maximum undo commands retained per editing session to bound memory usage.
+pub const MAX_UNDO_DEPTH: usize = 200;
+
+#[derive(Debug)]
 pub struct UndoStack {
     commands: Vec<UndoCommand>,
     cursor: usize,
-    clean_cursor: usize,
+    clean_cursor: Option<usize>,
+}
+
+impl Default for UndoStack {
+    fn default() -> Self {
+        Self {
+            commands: Vec::new(),
+            cursor: 0,
+            clean_cursor: Some(0),
+        }
+    }
 }
 
 impl UndoStack {
@@ -183,7 +196,17 @@ impl UndoStack {
     pub fn push(&mut self, mut cmd: UndoCommand, store: &mut SegmentStore) -> Result<(), String> {
         cmd.redo(store)?;
         self.commands.truncate(self.cursor);
+        if let Some(clean) = self.clean_cursor
+            && clean > self.cursor
+        {
+            self.clean_cursor = None;
+        }
         self.commands.push(cmd);
+        if self.commands.len() > MAX_UNDO_DEPTH {
+            let overflow = self.commands.len() - MAX_UNDO_DEPTH;
+            self.commands.drain(0..overflow);
+            self.clean_cursor = self.clean_cursor.and_then(|c| c.checked_sub(overflow));
+        }
         self.cursor = self.commands.len();
         Ok(())
     }
@@ -216,17 +239,17 @@ impl UndoStack {
     }
 
     pub fn mark_clean(&mut self) {
-        self.clean_cursor = self.cursor;
+        self.clean_cursor = Some(self.cursor);
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.cursor != self.clean_cursor
+        self.clean_cursor != Some(self.cursor)
     }
 
     pub fn clear(&mut self) {
         self.commands.clear();
         self.cursor = 0;
-        self.clean_cursor = 0;
+        self.clean_cursor = Some(0);
     }
 }
 
@@ -304,5 +327,28 @@ mod tests {
 
         stack.redo(&mut store).unwrap();
         assert_eq!(store.enabled_count(), 0);
+    }
+
+    #[test]
+    fn test_undo_stack_caps_history_and_tracks_dirty() {
+        let mut store = SegmentStore::new();
+        let mut stack = UndoStack::new();
+        assert!(!stack.is_dirty());
+        for i in 0..(MAX_UNDO_DEPTH + 25) {
+            let seg = Segment::new(i as f64, (i as f64) + 0.5, "#2F5BFF", "");
+            stack
+                .push(
+                    UndoCommand::Add {
+                        segment: seg,
+                        index: None,
+                    },
+                    &mut store,
+                )
+                .unwrap();
+        }
+        assert_eq!(stack.commands.len(), MAX_UNDO_DEPTH);
+        assert!(stack.is_dirty());
+        stack.mark_clean();
+        assert!(!stack.is_dirty());
     }
 }

@@ -52,6 +52,7 @@ fn test_media_info_smart_cut_vp9_profile_guard() {
         tracks: Vec::new(),
         chapters: Vec::new(),
         keyframes: Vec::new(),
+        file_size_bytes: None,
     };
     assert!(base.smart_cut_supported());
 
@@ -110,6 +111,7 @@ fn test_export_modal_defaults_key_tracks_by_stream_index() {
         ],
         chapters: Vec::new(),
         keyframes: vec![0.0, 2.0],
+        file_size_bytes: None,
     };
 
     let state = ExportModalState::from_defaults(&AppSettings::default(), Some(&media));

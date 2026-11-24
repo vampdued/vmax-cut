@@ -2,8 +2,8 @@
 //! cancellation tokens, Zero-Full-Scan header probing, and on-demand local keyframe stepping.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -11,9 +11,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use crate::core::models::{ExportJobConfig, MediaGenerationId, MediaInfo};
 use crate::engine::WorkerMessage;
 use crate::engine::export_runner::spawn_export_worker;
-use crate::engine::probe::{
-    find_next_keyframe_cancellable, find_preceding_keyframe_cancellable, spawn_probe_worker,
-};
+use crate::engine::probe::{query_keyframes_near_cancellable, spawn_probe_worker};
 
 /// Generation-verified events delivered from `MediaCoordinator::poll` to the UI shell.
 #[derive(Debug)]
@@ -25,11 +23,58 @@ pub enum CoordinatorEvent {
     ExportFinished(Result<Vec<PathBuf>, String>),
 }
 
+#[derive(Default)]
+struct KeyframeWindowCache {
+    windows: Vec<(f64, f64)>,
+    keyframes: Vec<f64>,
+}
+
+impl KeyframeWindowCache {
+    fn clear(&mut self) {
+        self.windows.clear();
+        self.keyframes.clear();
+    }
+
+    fn covers(&self, start: f64, end: f64) -> bool {
+        self.windows
+            .iter()
+            .any(|&(ws, we)| ws <= start && we >= end)
+    }
+
+    fn insert(&mut self, start: f64, end: f64, mut kfs: Vec<f64>) {
+        self.windows.push((start, end));
+        self.keyframes.append(&mut kfs);
+        self.keyframes.sort_by(|a, b| a.total_cmp(b));
+        self.keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    }
+
+    fn find_next(&self, from_sec: f64) -> Option<f64> {
+        self.keyframes
+            .iter()
+            .copied()
+            .find(|&kf| kf > from_sec + 0.02)
+    }
+
+    fn find_prev(&self, from_sec: f64) -> Option<f64> {
+        let target = (from_sec - 0.05).max(0.0);
+        if target <= 0.01 {
+            return Some(0.0);
+        }
+        self.keyframes
+            .iter()
+            .rev()
+            .copied()
+            .find(|&kf| kf <= target + 1e-3)
+    }
+}
+
 /// Owns background media worker orchestration under Zero-Full-Scan (ADR-0004):
 /// opening a file triggers only a header+chapters probe, never full-file scans.
 pub struct MediaCoordinator {
     generation: MediaGenerationId,
     media_cancel: Arc<AtomicBool>,
+    keyframe_cancel: Mutex<Arc<AtomicBool>>,
+    keyframe_cache: Arc<Mutex<KeyframeWindowCache>>,
     export_cancel: Arc<AtomicBool>,
     worker_tx: Sender<WorkerMessage>,
     worker_rx: Receiver<WorkerMessage>,
@@ -47,6 +92,8 @@ impl MediaCoordinator {
         Self {
             generation: MediaGenerationId(0),
             media_cancel: Arc::new(AtomicBool::new(false)),
+            keyframe_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            keyframe_cache: Arc::new(Mutex::new(KeyframeWindowCache::default())),
             export_cancel: Arc::new(AtomicBool::new(false)),
             worker_tx,
             worker_rx,
@@ -60,6 +107,13 @@ impl MediaCoordinator {
     /// Cancel any in-flight media workers, bump `MediaGenerationId`, and spawn a header-only probe.
     pub fn begin_media_load(&mut self, path: PathBuf, ctx: egui::Context) -> MediaGenerationId {
         self.media_cancel.store(true, Ordering::Release);
+        if let Ok(mut kf_cancel) = self.keyframe_cancel.lock() {
+            kf_cancel.store(true, Ordering::Release);
+            *kf_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut cache) = self.keyframe_cache.lock() {
+            cache.clear();
+        }
         self.generation = self.generation.next();
         self.media_cancel = Arc::new(AtomicBool::new(false));
 
@@ -82,22 +136,67 @@ impl MediaCoordinator {
         ctx: egui::Context,
     ) {
         let generation = self.generation;
-        let cancel = Arc::clone(&self.media_cancel);
-        let tx = self.worker_tx.clone();
-        thread::spawn(move || {
-            let found = if forward {
-                find_next_keyframe_cancellable(&path, from_sec, &cancel)
+        let (win_start, win_end) = if forward {
+            ((from_sec - 0.5).max(0.0), from_sec + 15.0)
+        } else {
+            let target = (from_sec - 0.05).max(0.0);
+            ((target - 15.0).max(0.0), target + 0.5)
+        };
+
+        // Fast path: reuse cached local keyframe window in RAM (0 ffprobe spawns)
+        if let Ok(cache) = self.keyframe_cache.lock()
+            && cache.covers(win_start, win_end)
+        {
+            let hit = if forward {
+                cache.find_next(from_sec)
             } else {
-                find_preceding_keyframe_cancellable(&path, (from_sec - 0.05).max(0.0), &cancel)
+                cache.find_prev(from_sec)
             };
-            if let Ok(Some(target_sec)) = found
-                && !cancel.load(Ordering::Acquire)
-            {
-                let _ = tx.send(WorkerMessage::KeyframeStepped {
+            if let Some(target_sec) = hit {
+                let _ = self.worker_tx.send(WorkerMessage::KeyframeStepped {
                     generation,
                     target_sec,
                 });
                 ctx.request_repaint();
+                return;
+            }
+        }
+
+        // Cancel any previous in-flight keyframe step so rapid taps never pile up
+        let step_cancel = if let Ok(mut guard) = self.keyframe_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            let next = Arc::new(AtomicBool::new(false));
+            *guard = Arc::clone(&next);
+            next
+        } else {
+            Arc::clone(&self.media_cancel)
+        };
+        let media_cancel = Arc::clone(&self.media_cancel);
+        let cache_arc = Arc::clone(&self.keyframe_cache);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            if let Ok(kfs) =
+                query_keyframes_near_cancellable(&path, win_start, win_end, &step_cancel)
+                && !step_cancel.load(Ordering::Acquire)
+                && !media_cancel.load(Ordering::Acquire)
+            {
+                let found = if let Ok(mut cache) = cache_arc.lock() {
+                    cache.insert(win_start, win_end, kfs);
+                    if forward {
+                        cache.find_next(from_sec)
+                    } else {
+                        cache.find_prev(from_sec)
+                    }
+                } else {
+                    None
+                };
+                if let Some(target_sec) = found {
+                    let _ = tx.send(WorkerMessage::KeyframeStepped {
+                        generation,
+                        target_sec,
+                    });
+                    ctx.request_repaint();
+                }
             }
         });
     }
@@ -121,6 +220,9 @@ impl MediaCoordinator {
     /// Request cancellation of all active media and export workers (called on app exit).
     pub fn cancel_all(&self) {
         self.media_cancel.store(true, Ordering::Release);
+        if let Ok(kf_cancel) = self.keyframe_cancel.lock() {
+            kf_cancel.store(true, Ordering::Release);
+        }
         self.export_cancel.store(true, Ordering::Release);
     }
 

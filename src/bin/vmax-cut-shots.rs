@@ -145,6 +145,7 @@ fn build_demo_media() -> (Arc<MediaInfo>, Vec<Segment>, Vec<f32>) {
             },
         ],
         keyframes,
+        file_size_bytes: None,
     });
 
     let segments = vec![

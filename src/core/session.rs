@@ -140,10 +140,6 @@ impl EditingSession {
             .export_ranges_with_scope(media_duration, checked_only)
     }
 
-    pub fn active_intervals(&self, media_duration: f64) -> Vec<(f64, f64)> {
-        self.store.active_intervals(media_duration)
-    }
-
     /// Return the nearest segment boundary strictly before `time_pos`.
     pub fn prev_boundary(&self, time_pos: f64) -> Option<f64> {
         self.store

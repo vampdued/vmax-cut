@@ -2,7 +2,8 @@
 //! isolated Phosphor Icons (`FontFamily::Name("phosphor")`), WCAG 2.1 contrast helpers,
 //! and unified spacing, sizing, and component primitives.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use egui::{
     Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
@@ -89,9 +90,12 @@ pub const SCROLL_MODE_W: f32 = 82.0;
 pub const TRACK_COMBO_W: f32 = 82.0;
 pub const SPEED_COMBO_W: f32 = 58.0;
 
+static PHOSPHOR_FAMILY: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name(Arc::from("phosphor")));
+
 /// Dedicated font family for Phosphor Icons so Inter / system fonts never hijack PUA codepoints.
 pub fn phosphor_font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("phosphor".into()))
+    FontId::new(size, PHOSPHOR_FAMILY.clone())
 }
 
 /// Build VMAX font definitions with Inter + Roboto Mono and an isolated `phosphor` icon family.
@@ -335,7 +339,6 @@ pub fn segmented_pill_button(ui: &mut Ui, label: &str, active: bool, height: f32
     .min_size(Vec2::new((height * 1.45).round(), height));
     ui.add(btn)
 }
-
 
 /// Unified VMAX dropdown menu item: tonal `accent_soft` active row + Phosphor Check icon,
 /// replacing raw solid-blue `selectable_value` blocks across all ComboBoxes.
@@ -852,11 +855,7 @@ fn icon_label_button_sized(
     let (rect, resp) = ui.allocate_exact_size(size, sense);
 
     let fill = if primary && enabled {
-        if resp.hovered() {
-            ACCENT_HOVER
-        } else {
-            ACCENT
-        }
+        if resp.hovered() { ACCENT_HOVER } else { ACCENT }
     } else if active {
         BG_CONTROL_ACTIVE
     } else if enabled && resp.is_pointer_button_down_on() {
@@ -1075,6 +1074,11 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool) -> 
         let pos = Pos2::new(box_rect.right() + 8.0, rect.center().y - g.size().y * 0.5);
         ui.painter().galley(pos, g, Color32::TRANSPARENT);
     }
+    if !label.is_empty() {
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, *checked, label)
+        });
+    }
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1089,11 +1093,10 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
     let galley = if label.is_empty() {
         None
     } else {
-        Some(ui.painter().layout_no_wrap(
-            label.to_string(),
-            font,
-            TEXT_PRIMARY,
-        ))
+        Some(
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font, TEXT_PRIMARY),
+        )
     };
     let text_w = galley.as_ref().map_or(0.0, |g| g.size().x + 8.0);
     let total_w = (circle_d + text_w).max(20.0);
@@ -1210,7 +1213,11 @@ pub fn text_input(ui: &mut Ui, buf: &mut String, opts: TextInputOpts<'_>) -> Res
         BG_ELEVATED
     };
     let pad_x = 7.0_f32;
-    let icon_space = if opts.leading_icon.is_some() { 18.0_f32 } else { 0.0_f32 };
+    let icon_space = if opts.leading_icon.is_some() {
+        18.0_f32
+    } else {
+        0.0_f32
+    };
     let inner_w = (opts.width - pad_x * 2.0 - icon_space).max(32.0);
     let (outer_rect, box_resp) =
         ui.allocate_exact_size(Vec2::new(opts.width, opts.height), Sense::hover());
@@ -1279,11 +1286,7 @@ pub fn text_input(ui: &mut Ui, buf: &mut String, opts: TextInputOpts<'_>) -> Res
 pub fn tab_button(ui: &mut Ui, label: &str, active: bool, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, BTN_H_SM), Sense::click());
     let fill = if active {
-        if resp.hovered() {
-            ACCENT_HOVER
-        } else {
-            ACCENT
-        }
+        if resp.hovered() { ACCENT_HOVER } else { ACCENT }
     } else if resp.hovered() {
         BG_CONTROL_HOVER
     } else {
@@ -1332,7 +1335,11 @@ pub fn menu_bar_trigger(
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         FontId::proportional(13.0),
-        if is_open { TEXT_PRIMARY } else { TEXT_SECONDARY },
+        if is_open {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
     );
     let w = (galley.size().x + 16.0).max(38.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_SM), Sense::click());
@@ -1361,18 +1368,21 @@ pub fn menu_bar_trigger(
             egui::StrokeKind::Inside,
         );
     }
-    let fg = if is_open || resp.hovered() {
-        TEXT_PRIMARY
+    if !is_open && resp.hovered() {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            TEXT_PRIMARY,
+        );
     } else {
-        TEXT_SECONDARY
-    };
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(13.0),
-        fg,
-    );
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(pos, galley, Color32::TRANSPARENT);
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1473,7 +1483,15 @@ pub fn popover_button(
     popup_min_w: f32,
     add_contents: impl FnOnce(&mut Ui),
 ) -> Response {
-    popover_button_impl(ui, id_salt, label, enabled, popup_min_w, false, add_contents)
+    popover_button_impl(
+        ui,
+        id_salt,
+        label,
+        enabled,
+        popup_min_w,
+        false,
+        add_contents,
+    )
 }
 
 /// Custom VMAX popover trigger that opens its floating panel *above* the trigger button
@@ -1533,8 +1551,12 @@ fn popover_button_impl(
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_MD), fill);
-    ui.painter()
-        .rect_stroke(rect, CornerRadius::same(RADIUS_MD), stroke, egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 
     ui.painter().text(
         Pos2::new(rect.left() + 9.0, rect.center().y),
@@ -1548,7 +1570,11 @@ fn popover_button_impl(
         Align2::CENTER_CENTER,
         Icon::CaretDown.glyph(),
         phosphor_font(11.0),
-        if enabled { TEXT_SECONDARY } else { TEXT_DISABLED },
+        if enabled {
+            TEXT_SECONDARY
+        } else {
+            TEXT_DISABLED
+        },
     );
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1560,7 +1586,11 @@ fn popover_button_impl(
         } else {
             let area_resp = egui::Area::new(popup_id.with("area"))
                 .order(egui::Order::Foreground)
-                .pivot(if open_above { Align2::LEFT_BOTTOM } else { Align2::LEFT_TOP })
+                .pivot(if open_above {
+                    Align2::LEFT_BOTTOM
+                } else {
+                    Align2::LEFT_TOP
+                })
                 .fixed_pos(if open_above {
                     Pos2::new(rect.left(), rect.top() - 4.0)
                 } else {
@@ -1674,8 +1704,12 @@ pub fn select_dropdown(
     };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_MD), fill);
-    ui.painter()
-        .rect_stroke(rect, CornerRadius::same(RADIUS_MD), stroke, egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 
     let text_clip = Rect::from_min_max(
         Pos2::new(rect.left() + 8.0, rect.top()),
@@ -1846,7 +1880,10 @@ pub fn slider_u8(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8
     let t = ((*value).clamp(min_v, max_v) - min_v) as f32 / (max_v - min_v) as f32;
     let thumb_x = rail_left + t * rail_len;
 
-    let rail_rect = Rect::from_min_max(Pos2::new(rail_left, cy - 2.0), Pos2::new(rail_right, cy + 2.0));
+    let rail_rect = Rect::from_min_max(
+        Pos2::new(rail_left, cy - 2.0),
+        Pos2::new(rail_right, cy + 2.0),
+    );
     ui.painter()
         .rect_filled(rail_rect, CornerRadius::same(2), BG_RECESSED);
     ui.painter().rect_stroke(
@@ -1855,7 +1892,8 @@ pub fn slider_u8(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8
         Stroke::new(1.0_f32, BORDER_STRONG),
         egui::StrokeKind::Inside,
     );
-    let fill_rect = Rect::from_min_max(Pos2::new(rail_left, cy - 2.0), Pos2::new(thumb_x, cy + 2.0));
+    let fill_rect =
+        Rect::from_min_max(Pos2::new(rail_left, cy - 2.0), Pos2::new(thumb_x, cy + 2.0));
     ui.painter()
         .rect_filled(fill_rect, CornerRadius::same(2), ACCENT);
 
@@ -1915,13 +1953,14 @@ pub fn progress_bar(ui: &mut Ui, fraction: f32, running: bool) {
             let t = (ui.input(|i| i.time) as f32 * 0.9) % 1.0;
             let pulse_w = (fill_w * 0.35).clamp(16.0, 56.0);
             let px = fill_rect.left() + (fill_w + pulse_w) * t - pulse_w;
-            let pulse_rect = Rect::from_min_size(Pos2::new(px, rect.top()), Vec2::new(pulse_w, rect.height()));
+            let pulse_rect =
+                Rect::from_min_size(Pos2::new(px, rect.top()), Vec2::new(pulse_w, rect.height()));
             ui.painter().with_clip_rect(fill_rect).rect_filled(
                 pulse_rect,
                 CornerRadius::same(4),
                 Color32::from_rgba_unmultiplied(143, 168, 255, 85),
             );
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
     }
 }
@@ -2151,7 +2190,11 @@ pub fn segmented_mode_toggle(
                       icon: Icon,
                       label: &str| {
         let fill = if !enabled {
-            if active { BG_CONTROL } else { Color32::TRANSPARENT }
+            if active {
+                BG_CONTROL
+            } else {
+                Color32::TRANSPARENT
+            }
         } else if active {
             active_fill
         } else if resp.hovered() {
@@ -2262,8 +2305,11 @@ pub fn keyframe_stepper_pill(ui: &mut Ui, height: f32, enabled: bool) -> (bool, 
 
     let paint_step = |rect: Rect, resp: &Response, icon: Icon| {
         if enabled && resp.hovered() {
-            ui.painter()
-                .rect_filled(rect.shrink(1.0), CornerRadius::same(RADIUS_SM), BG_CONTROL_HOVER);
+            ui.painter().rect_filled(
+                rect.shrink(1.0),
+                CornerRadius::same(RADIUS_SM),
+                BG_CONTROL_HOVER,
+            );
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if enabled && resp.has_focus() {
@@ -2300,9 +2346,19 @@ pub fn keyframe_stepper_pill(ui: &mut Ui, height: f32, enabled: bool) -> (bool, 
         Align2::CENTER_CENTER,
         "KF",
         FontId::monospace(11.5),
-        if enabled { TEXT_SECONDARY } else { TEXT_DISABLED },
+        if enabled {
+            TEXT_SECONDARY
+        } else {
+            TEXT_DISABLED
+        },
     );
 
+    prev_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Previous keyframe")
+    });
+    next_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Next keyframe")
+    });
     let prev_clicked = enabled && prev_resp.clicked();
     let next_clicked = enabled && next_resp.clicked();
     tooltip(prev_resp, "Previous keyframe", Some("Alt+Left"));
@@ -2339,6 +2395,9 @@ pub fn divider_v(ui: &mut Ui, height: f32) {
 
 /// Standardized VMAX hover tooltip with optional right-aligned monospace shortcut keycap.
 pub fn tooltip(resp: Response, text: &str, shortcut: Option<&str>) -> Response {
+    if !resp.hovered() {
+        return resp;
+    }
     let text = text.to_string();
     let shortcut = shortcut.map(str::to_string);
     resp.on_hover_ui(move |ui| {
@@ -2406,11 +2465,9 @@ pub fn status_badge(ui: &mut Ui, label: &str, tone: BadgeTone) -> Response {
         BadgeTone::Success => (STATUS_TEAL_BG, STATUS_TEAL_BORDER, STATUS_TEAL_TEXT),
         BadgeTone::Danger => (BG_ERROR_BANNER, CUT_DANGER, TEXT_PRIMARY),
     };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(11.5),
-        fg,
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(11.5), fg);
     let w = (galley.size().x + 16.0).max(48.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_SM), Sense::hover());
     ui.painter()
@@ -2421,13 +2478,11 @@ pub fn status_badge(ui: &mut Ui, label: &str, tone: BadgeTone) -> Response {
         Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.5),
-        fg,
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
     );
+    ui.painter().galley(pos, galley, Color32::TRANSPARENT);
     resp
 }
 
@@ -2602,6 +2657,7 @@ pub fn icon_glyph_button(
         phosphor_font(glyph_px),
         fg,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip_text));
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

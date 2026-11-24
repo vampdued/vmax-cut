@@ -32,7 +32,7 @@ impl ExportMode {
             Self::Copy => "Lossless Copy (Stream Copy)",
             Self::SmartCut => "Smart Cut (Frame-Accurate)",
             Self::ReEncode => "Re-encode (H.264)",
-            Self::Ffv1 => "Archival Lossless (FFV1 MKV)",
+            Self::Ffv1 => "Archival intermediate (FFV1 MKV)",
         }
     }
 }
@@ -80,12 +80,12 @@ impl VideoEncoder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Libx264 => "CPU (libx264)",
-            Self::H264Nvenc => "NVIDIA NVENC (h264_nvenc)",
-            Self::H264Qsv => "Intel QuickSync (h264_qsv)",
-            Self::H264Vaapi => "Linux VA-API (h264_vaapi)",
-            Self::H264VideoToolbox => "Apple VideoToolbox (h264_videotoolbox)",
-            Self::ProRes422Hq => "Apple ProRes 422 HQ (prores_ks)",
+            Self::Libx264 => "H.264 — CPU",
+            Self::H264Nvenc => "H.264 — NVIDIA NVENC",
+            Self::H264Qsv => "H.264 — Intel QuickSync",
+            Self::H264Vaapi => "H.264 — Linux VA-API",
+            Self::H264VideoToolbox => "H.264 — Apple VideoToolbox",
+            Self::ProRes422Hq => "Apple ProRes 422 HQ",
         }
     }
 }
@@ -104,7 +104,7 @@ impl ContainerFormat {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::KeepSource => "Keep Source",
+            Self::KeepSource => "Keep source",
             Self::Mkv => "Matroska (.mkv)",
             Self::Mp4 => "MP4 (.mp4)",
             Self::Mov => "QuickTime (.mov)",
@@ -140,9 +140,9 @@ impl AvoidNegativeTs {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::MakeZero => "make_zero (default)",
-            Self::Auto => "auto",
-            Self::Disabled => "disabled",
+            Self::MakeZero => "Start at zero (default)",
+            Self::Auto => "Automatic",
+            Self::Disabled => "Off",
         }
     }
 }
@@ -198,6 +198,9 @@ pub struct MediaInfo {
     /// Optional cached keyframe PTS timestamps (empty on Zero-Full-Scan open; queried on demand).
     #[serde(default)]
     pub keyframes: Vec<f64>,
+    /// Cached source file size in bytes (populated once during header probe).
+    #[serde(default)]
+    pub file_size_bytes: Option<u64>,
 }
 
 impl MediaInfo {

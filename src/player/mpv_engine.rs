@@ -88,9 +88,9 @@ impl MpvEngine {
             let _ = init.set_option("hr-seek", "yes");
             let _ = init.set_option("hr-seek-framedrop", "yes");
             let _ = init.set_option("cache", "yes");
-            let _ = init.set_option("demuxer-readahead-secs", "20");
-            let _ = init.set_option("demuxer-max-bytes", "128MiB");
-            let _ = init.set_option("demuxer-max-back-bytes", "128MiB");
+            let _ = init.set_option("demuxer-readahead-secs", "5");
+            let _ = init.set_option("demuxer-max-bytes", "48MiB");
+            let _ = init.set_option("demuxer-max-back-bytes", "48MiB");
             // Low-latency audio & zero render-thread sleep
             let _ = init.set_option("audio-buffer", "0.05");
             let _ = init.set_option("audio-pitch-correction", "yes");
@@ -101,7 +101,11 @@ impl MpvEngine {
             let _ = init.set_option("terminal", "no");
             Ok(())
         })
-        .map_err(|e| format!("Failed to initialize libmpv2: {e:?}"))?;
+        .map_err(|e| {
+            eprintln!("[VMAX Cut] Failed to initialize libmpv2: {e:?}");
+            "Could not start the video playback engine. Try reinstalling or restarting VMAX Cut."
+                .to_string()
+        })?;
 
         unsafe {
             let ctx = mpv.ctx.as_ptr();
@@ -194,7 +198,13 @@ impl MpvEngine {
     fn exec_cmd_async_tagged(&self, reply_userdata: u64, args: &[&str]) -> Result<(), String> {
         let c_args: Vec<CString> = args
             .iter()
-            .map(|s| CString::new(*s).map_err(|e| format!("Invalid NUL in mpv arg: {e}")))
+            .map(|s| {
+                CString::new(*s).map_err(|e| {
+                    eprintln!("[VMAX Cut] Invalid NUL in mpv arg: {e}");
+                    "Could not open this path because it contains an unsupported character."
+                        .to_string()
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut ptrs: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(std::ptr::null());
@@ -203,13 +213,12 @@ impl MpvEngine {
             libmpv2_sys::mpv_command_async(self.mpv.ctx.as_ptr(), reply_userdata, ptrs.as_mut_ptr())
         };
         if status < 0 {
-            let msg = format!(
-                "mpv_command_async({:?}) failed: {}",
+            eprintln!(
+                "[VMAX Cut] mpv_command_async({:?}) failed: {}",
                 args.first(),
                 mpv_error_str(status)
             );
-            eprintln!("[VMAX Cut] {msg}");
-            return Err(msg);
+            return Err("Could not complete the playback command.".to_string());
         }
         Ok(())
     }
@@ -370,12 +379,14 @@ impl MpvEngine {
                             && (*ef).reason
                                 == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
                         {
-                            let err = format!(
-                                "mpv failed to load/play file: {}",
+                            eprintln!(
+                                "[VMAX Cut] mpv failed to load/play file: {}",
                                 mpv_error_str((*ef).error)
                             );
-                            eprintln!("[VMAX Cut] {err}");
-                            self.last_error = Some(err);
+                            self.last_error = Some(
+                                "Could not play this video file. It may be corrupted or unsupported."
+                                    .to_string(),
+                            );
                         }
                     }
                     libmpv2_sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY => {
@@ -385,10 +396,12 @@ impl MpvEngine {
                             self.dispatch_next_pending();
                         }
                         if (*ev).error < 0 {
-                            let err =
-                                format!("mpv async command error: {}", mpv_error_str((*ev).error));
-                            eprintln!("[VMAX Cut] {err}");
-                            self.last_error = Some(err);
+                            eprintln!(
+                                "[VMAX Cut] mpv async command error: {}",
+                                mpv_error_str((*ev).error)
+                            );
+                            self.last_error =
+                                Some("Playback command failed. Try seeking again.".to_string());
                         }
                     }
                     _ => {}

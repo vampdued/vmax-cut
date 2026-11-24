@@ -7,9 +7,10 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::app_root;
 
@@ -38,24 +39,31 @@ pub fn resolve_tool(tool_name: &str) -> PathBuf {
 
 /// Resolve `ffmpeg` preferring bundled `bin/ffmpeg(.exe)` then `PATH`.
 pub fn resolve_ffmpeg() -> PathBuf {
-    resolve_tool("ffmpeg")
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| resolve_tool("ffmpeg")).clone()
 }
 
 /// Resolve `ffprobe` preferring bundled `bin/ffprobe(.exe)` then `PATH`.
 pub fn resolve_ffprobe() -> PathBuf {
-    resolve_tool("ffprobe")
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| resolve_tool("ffprobe")).clone()
 }
 
 /// Resolve SmartCut CLI binary, preferring `smart-media-cutter` (actively maintained post-Feb 2026)
 /// then legacy `smartcut` in `bin/` or `PATH`.
 pub fn resolve_smartcut() -> Option<PathBuf> {
-    for name in ["smart-media-cutter", "smartcut"] {
-        let candidate = resolve_tool(name);
-        if candidate.is_file() || is_executable_in_path(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    static CACHE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            for name in ["smart-media-cutter", "smartcut"] {
+                let candidate = resolve_tool(name);
+                if candidate.is_file() || is_executable_in_path(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 fn is_executable_in_path(program: &PathBuf) -> bool {
@@ -201,6 +209,8 @@ pub fn run_ffmpeg_with_progress(
     });
 
     let denom = expected_duration_sec.max(0.05);
+    let mut last_frac: f32 = -1.0;
+    let mut last_emit = Instant::now();
     if let Some(out) = stdout {
         let reader = BufReader::new(out);
         for line in reader.lines() {
@@ -214,7 +224,13 @@ pub fn run_ffmpeg_with_progress(
                 && let Some(elapsed) = parse_ffmpeg_progress_line(&l)
             {
                 let frac = (elapsed / denom).clamp(0.0, 0.99) as f32;
-                on_progress(frac);
+                if (frac - last_frac).abs() >= 0.005
+                    || last_emit.elapsed() >= Duration::from_millis(50)
+                {
+                    last_frac = frac;
+                    last_emit = Instant::now();
+                    on_progress(frac);
+                }
             }
         }
     }

@@ -237,6 +237,7 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         tracks,
         chapters,
         keyframes: Vec::new(),
+        file_size_bytes: std::fs::metadata(path).ok().map(|md| md.len()),
     })
 }
 

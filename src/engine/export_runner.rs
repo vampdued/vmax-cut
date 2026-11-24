@@ -18,7 +18,9 @@ use uuid::Uuid;
 use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo, VideoEncoder};
 use crate::engine::WorkerMessage;
 use crate::engine::cli_tools::run_ffmpeg_with_progress;
-use crate::engine::export_plan::{plan_export_jobs, resolve_selected_tracks};
+use crate::engine::export_plan::{
+    build_ffmetadata_chapters, plan_export_jobs, push_common_remux_flags, resolve_selected_tracks,
+};
 use crate::engine::probe::{
     CropRect, detect_black_bars_cancellable, find_preceding_keyframe_cancellable,
 };
@@ -57,7 +59,7 @@ pub fn run_export_job_headless(
     send_progress: &impl Fn(f32, String),
 ) -> Result<Vec<PathBuf>, String> {
     if cfg.segments.is_empty() {
-        return Err("No clips to export.".to_string());
+        return Err("No segments to export.".to_string());
     }
 
     if cfg.video_mode == ExportMode::SmartCut {
@@ -108,7 +110,7 @@ pub fn run_export_job_headless(
 
         let res = match cfg.video_mode {
             ExportMode::Copy => run_cli_copy_file(
-                &cfg.media.path,
+                cfg,
                 &job.output_path,
                 &job.ranges,
                 &selected.audio,
@@ -117,12 +119,9 @@ pub fn run_export_job_headless(
                 &job_progress,
             ),
             ExportMode::ReEncode | ExportMode::Ffv1 => run_cli_transcode_file(
-                &cfg.media.path,
+                cfg,
                 &job.output_path,
                 &job.ranges,
-                cfg.video_mode,
-                cfg.video_encoder,
-                cfg.crf,
                 crop_rect,
                 &selected.audio,
                 &selected.subtitles,
@@ -145,11 +144,16 @@ pub fn run_export_job_headless(
 
 fn push_track_maps(
     args: &mut Vec<String>,
+    audio_only: bool,
     selected_audio: &[&TrackInfo],
     selected_subs: &[&TrackInfo],
 ) {
-    args.push("-map".to_string());
-    args.push("0:v:0?".to_string());
+    if audio_only {
+        args.push("-vn".to_string());
+    } else {
+        args.push("-map".to_string());
+        args.push("0:v:0?".to_string());
+    }
     for (i, t) in selected_audio.iter().enumerate() {
         args.push("-map".to_string());
         args.push(format!("0:{}", t.stream_index));
@@ -160,20 +164,22 @@ fn push_track_maps(
             "0".to_string()
         });
     }
-    for (i, t) in selected_subs.iter().enumerate() {
-        args.push("-map".to_string());
-        args.push(format!("0:{}", t.stream_index));
-        args.push(format!("-disposition:s:{i}"));
-        args.push(if i == 0 {
-            "default".to_string()
-        } else {
-            "0".to_string()
-        });
+    if !audio_only {
+        for (i, t) in selected_subs.iter().enumerate() {
+            args.push("-map".to_string());
+            args.push(format!("0:{}", t.stream_index));
+            args.push(format!("-disposition:s:{i}"));
+            args.push(if i == 0 {
+                "default".to_string()
+            } else {
+                "0".to_string()
+            });
+        }
     }
 }
 
 fn run_cli_copy_file(
-    input_path: &Path,
+    cfg: &ExportJobConfig,
     output_path: &Path,
     ranges: &[(f64, f64)],
     selected_audio: &[&TrackInfo],
@@ -181,11 +187,15 @@ fn run_cli_copy_file(
     cancel: &AtomicBool,
     on_progress: &impl Fn(f32, String),
 ) -> Result<(), String> {
-    let input_str = input_path.to_string_lossy().into_owned();
+    let input_str = cfg.media.path.to_string_lossy().into_owned();
     let is_mp4 = output_path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov"));
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("mp4")
+                || e.eq_ignore_ascii_case("mov")
+                || e.eq_ignore_ascii_case("m4a")
+        });
 
     if ranges.len() == 1 {
         let (s, e) = ranges[0];
@@ -199,25 +209,17 @@ fn run_cli_copy_file(
             "-t".to_string(),
             format!("{dur:.6}"),
         ];
-        push_track_maps(&mut args, selected_audio, selected_subs);
-        args.extend([
-            "-c".to_string(),
-            "copy".to_string(),
-            "-avoid_negative_ts".to_string(),
-            "make_zero".to_string(),
-        ]);
-        if is_mp4 {
-            args.extend(["-movflags".to_string(), "+faststart".to_string()]);
-        }
+        push_track_maps(&mut args, cfg.audio_only, selected_audio, selected_subs);
+        args.extend(["-c".to_string(), "copy".to_string()]);
+        push_common_remux_flags(&mut args, cfg, is_mp4, true, None);
         args.push(output_path.to_string_lossy().into_owned());
         return run_ffmpeg_with_progress(&args, dur, cancel, &|f| {
-            on_progress(f, "Copying clip 1 of 1...".to_string());
+            on_progress(f, "Copying segment 1 of 1...".to_string());
         });
     }
 
-    // Multi-clip merge via temp segments + FFmpeg concat demuxer
-    let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp_dir = parent.join(format!(".vmax_concat_{}", Uuid::new_v4().simple()));
+    // Multi-segment merge via local OS temp dir + FFmpeg concat demuxer (avoids cloud-dir temp churn)
+    let tmp_dir = std::env::temp_dir().join(format!("vmax_concat_{}", Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir).map_err(|e| format!("Couldn't create temp folder: {e}"))?;
     let ext = output_path
         .extension()
@@ -239,19 +241,20 @@ fn run_cli_copy_file(
                 "-t".to_string(),
                 format!("{dur:.6}"),
             ];
-            push_track_maps(&mut args, selected_audio, selected_subs);
-            args.extend([
-                "-c".to_string(),
-                "copy".to_string(),
-                "-avoid_negative_ts".to_string(),
-                "make_zero".to_string(),
-                seg_path.to_string_lossy().into_owned(),
-            ]);
+            push_track_maps(&mut args, cfg.audio_only, selected_audio, selected_subs);
+            args.extend(["-c".to_string(), "copy".to_string()]);
+            if cfg.avoid_negative_ts != crate::core::models::AvoidNegativeTs::Disabled {
+                args.extend([
+                    "-avoid_negative_ts".to_string(),
+                    cfg.avoid_negative_ts.ffmpeg_arg().to_string(),
+                ]);
+            }
+            args.push(seg_path.to_string_lossy().into_owned());
             run_ffmpeg_with_progress(&args, dur, cancel, &|f| {
                 let overall = ((i as f32 + f) / (total_clips as f32 + 0.5)).clamp(0.0, 0.9);
                 on_progress(
                     overall,
-                    format!("Copying clip {} of {}...", i + 1, total_clips),
+                    format!("Copying segment {} of {}...", i + 1, total_clips),
                 );
             })?;
             let escaped = seg_path
@@ -263,7 +266,17 @@ fn run_cli_copy_file(
 
         let list_path = tmp_dir.join("list.txt");
         fs::write(&list_path, &concat_list)
-            .map_err(|e| format!("Couldn't write concat manifest: {e}"))?;
+            .map_err(|e| format!("Couldn't prepare merged export file list: {e}"))?;
+
+        let chapter_meta_path = if cfg.merge && cfg.segments_to_chapters {
+            let meta = build_ffmetadata_chapters(ranges, &cfg.segment_names);
+            let meta_path = tmp_dir.join("chapters.ffmeta");
+            fs::write(&meta_path, meta)
+                .map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
+            Some(meta_path)
+        } else {
+            None
+        };
 
         let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum();
         let mut concat_args = vec![
@@ -274,17 +287,24 @@ fn run_cli_copy_file(
             "0".to_string(),
             "-i".to_string(),
             list_path.to_string_lossy().into_owned(),
+        ];
+        let chapter_idx = if let Some(ref mp) = chapter_meta_path {
+            concat_args.push("-i".to_string());
+            concat_args.push(mp.to_string_lossy().into_owned());
+            Some(1usize)
+        } else {
+            None
+        };
+        concat_args.extend([
             "-map".to_string(),
             "0".to_string(),
             "-c".to_string(),
             "copy".to_string(),
-        ];
-        if is_mp4 {
-            concat_args.extend(["-movflags".to_string(), "+faststart".to_string()]);
-        }
+        ]);
+        push_common_remux_flags(&mut concat_args, cfg, is_mp4, false, chapter_idx);
         concat_args.push(output_path.to_string_lossy().into_owned());
         run_ffmpeg_with_progress(&concat_args, total_dur, cancel, &|f| {
-            on_progress(0.9 + f * 0.1, "Merging copied clips...".to_string());
+            on_progress(0.9 + f * 0.1, "Merging copied segments...".to_string());
         })
     })();
 
@@ -294,67 +314,118 @@ fn run_cli_copy_file(
 
 #[allow(clippy::too_many_arguments)]
 fn run_cli_transcode_file(
-    input_path: &Path,
+    cfg: &ExportJobConfig,
     output_path: &Path,
     ranges: &[(f64, f64)],
-    mode: ExportMode,
-    encoder: VideoEncoder,
-    crf: u8,
     crop: Option<CropRect>,
     selected_audio: &[&TrackInfo],
     _selected_subs: &[&TrackInfo],
     cancel: &AtomicBool,
     on_progress: &impl Fn(f32, String),
 ) -> Result<(), String> {
+    let mode = cfg.video_mode;
+    let encoder = cfg.video_encoder;
+    let crf = cfg.crf;
+    let audio_only = cfg.audio_only;
+    let input_str = cfg.media.path.to_string_lossy().into_owned();
+    let is_mp4 = output_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("mp4")
+                || e.eq_ignore_ascii_case("mov")
+                || e.eq_ignore_ascii_case("m4a")
+        });
     let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum();
     let n = ranges.len();
     let a_count = selected_audio.len();
+    if audio_only && a_count == 0 {
+        return Err("No audio tracks selected for Audio-only export.".to_string());
+    }
 
-    // Build frame-accurate filter_complex (`trim` + `setpts` + `atrim` + `aresample=async=1` + `concat`)
+    // Fast input-level seeking (`-ss` / `-t` before each `-i`) avoids decoding from 00:00:00
+    // on large local and cloud-mounted movies (ADR-0004).
+    let mut args = vec!["-y".to_string()];
+    for &(s, e) in ranges {
+        let dur = (e - s).max(0.01);
+        args.push("-ss".to_string());
+        args.push(format!("{s:.6}"));
+        args.push("-t".to_string());
+        args.push(format!("{dur:.6}"));
+        args.push("-i".to_string());
+        args.push(input_str.clone());
+    }
+
+    let chapter_meta_file = if cfg.merge && cfg.segments_to_chapters && n > 1 {
+        let meta = build_ffmetadata_chapters(ranges, &cfg.segment_names);
+        let p = std::env::temp_dir().join(format!("vmax_ch_{}.ffmeta", Uuid::new_v4().simple()));
+        fs::write(&p, meta).map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
+        args.push("-i".to_string());
+        args.push(p.to_string_lossy().into_owned());
+        Some(p)
+    } else {
+        None
+    };
+    let chapter_idx = chapter_meta_file.as_ref().map(|_| n);
+
     let mut fg = String::new();
     let crop_expr = crop
         .map(|c| format!(",crop={}:{}:{}:{}", c.w, c.h, c.x, c.y))
         .unwrap_or_default();
 
-    for (i, &(s, e)) in ranges.iter().enumerate() {
-        fg.push_str(&format!(
-            "[0:v:0]trim=start={s:.6}:end={e:.6},setpts=PTS-STARTPTS{crop_expr}[v{i}];"
-        ));
+    for i in 0..n {
+        if !audio_only {
+            fg.push_str(&format!("[{i}:v:0]setpts=PTS-STARTPTS{crop_expr}[v{i}];"));
+        }
         for (ai, t) in selected_audio.iter().enumerate() {
             fg.push_str(&format!(
-                "[0:{}]atrim=start={s:.6}:end={e:.6},asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0[a{i}_{ai}];",
+                "[{i}:{}]asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0[a{i}_{ai}];",
                 t.stream_index
             ));
         }
     }
 
     if n == 1 {
-        fg.push_str("[v0]null[vout]");
-        for ai in 0..a_count {
-            fg.push_str(&format!(";[a0_{ai}]anull[aout{ai}]"));
+        if !audio_only {
+            fg.push_str("[v0]null[vout]");
+            for ai in 0..a_count {
+                fg.push_str(&format!(";[a0_{ai}]anull[aout{ai}]"));
+            }
+        } else {
+            for ai in 0..a_count {
+                if ai > 0 {
+                    fg.push(';');
+                }
+                fg.push_str(&format!("[a0_{ai}]anull[aout{ai}]"));
+            }
         }
     } else {
         for i in 0..n {
-            fg.push_str(&format!("[v{i}]"));
+            if !audio_only {
+                fg.push_str(&format!("[v{i}]"));
+            }
             for ai in 0..a_count {
                 fg.push_str(&format!("[a{i}_{ai}]"));
             }
         }
-        fg.push_str(&format!("concat=n={n}:v=1:a={a_count}[vout]"));
+        let v_flag = if audio_only { 0 } else { 1 };
+        fg.push_str(&format!("concat=n={n}:v={v_flag}:a={a_count}"));
+        if !audio_only {
+            fg.push_str("[vout]");
+        }
         for ai in 0..a_count {
             fg.push_str(&format!("[aout{ai}]"));
         }
     }
 
-    let mut args = vec![
-        "-y".to_string(),
-        "-i".to_string(),
-        input_path.to_string_lossy().into_owned(),
-        "-filter_complex".to_string(),
-        fg,
-        "-map".to_string(),
-        "[vout]".to_string(),
-    ];
+    args.push("-filter_complex".to_string());
+    args.push(fg);
+    if audio_only {
+        args.push("-vn".to_string());
+    } else {
+        args.push("-map".to_string());
+        args.push("[vout]".to_string());
+    }
     for ai in 0..a_count {
         args.push("-map".to_string());
         args.push(format!("[aout{ai}]"));
@@ -367,65 +438,70 @@ fn run_cli_transcode_file(
     }
 
     if mode == ExportMode::Ffv1 {
-        args.extend([
-            "-c:v".to_string(),
-            "ffv1".to_string(),
-            "-level".to_string(),
-            "3".to_string(),
-            "-g".to_string(),
-            "1".to_string(),
-            "-pix_fmt".to_string(),
-            "yuv420p".to_string(),
-            "-c:a".to_string(),
-            "flac".to_string(),
-        ]);
+        if !audio_only {
+            args.extend([
+                "-c:v".to_string(),
+                "ffv1".to_string(),
+                "-level".to_string(),
+                "3".to_string(),
+                "-g".to_string(),
+                "1".to_string(),
+                "-pix_fmt".to_string(),
+                "yuv420p".to_string(),
+            ]);
+        }
+        if a_count > 0 {
+            args.extend(["-c:a".to_string(), "flac".to_string()]);
+        }
     } else {
-        args.extend(["-c:v".to_string(), encoder.ffmpeg_name().to_string()]);
-        match encoder {
-            VideoEncoder::Libx264 => {
-                args.extend([
-                    "-preset".to_string(),
-                    "fast".to_string(),
-                    "-crf".to_string(),
-                    crf.to_string(),
-                    "-pix_fmt".to_string(),
-                    "yuv420p".to_string(),
-                ]);
-            }
-            VideoEncoder::H264Nvenc => {
-                args.extend([
-                    "-rc".to_string(),
-                    "vbr".to_string(),
-                    "-cq".to_string(),
-                    crf.to_string(),
-                    "-preset".to_string(),
-                    "p5".to_string(),
-                    "-pix_fmt".to_string(),
-                    "yuv420p".to_string(),
-                ]);
-            }
-            VideoEncoder::H264Qsv => {
-                args.extend([
-                    "-global_quality".to_string(),
-                    crf.to_string(),
-                    "-pix_fmt".to_string(),
-                    "nv12".to_string(),
-                ]);
-            }
-            VideoEncoder::H264Vaapi => {
-                args.extend(["-qp".to_string(), crf.to_string()]);
-            }
-            VideoEncoder::H264VideoToolbox => {
-                let q = (100u8.saturating_sub(crf.saturating_mul(2))).clamp(30, 90);
-                args.extend(["-q:v".to_string(), q.to_string()]);
-            }
-            VideoEncoder::ProRes422Hq => {
-                args.extend([
-                    "-profile:v".to_string(),
-                    "3".to_string(),
-                    "-pix_fmt".to_string(),
-                    "yuv422p10le".to_string(),
-                ]);
+        if !audio_only {
+            args.extend(["-c:v".to_string(), encoder.ffmpeg_name().to_string()]);
+            match encoder {
+                VideoEncoder::Libx264 => {
+                    args.extend([
+                        "-preset".to_string(),
+                        "fast".to_string(),
+                        "-crf".to_string(),
+                        crf.to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                VideoEncoder::H264Nvenc => {
+                    args.extend([
+                        "-rc".to_string(),
+                        "vbr".to_string(),
+                        "-cq".to_string(),
+                        crf.to_string(),
+                        "-preset".to_string(),
+                        "p5".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv420p".to_string(),
+                    ]);
+                }
+                VideoEncoder::H264Qsv => {
+                    args.extend([
+                        "-global_quality".to_string(),
+                        crf.to_string(),
+                        "-pix_fmt".to_string(),
+                        "nv12".to_string(),
+                    ]);
+                }
+                VideoEncoder::H264Vaapi => {
+                    args.extend(["-qp".to_string(), crf.to_string()]);
+                }
+                VideoEncoder::H264VideoToolbox => {
+                    let q = (100u8.saturating_sub(crf.saturating_mul(2))).clamp(30, 90);
+                    args.extend(["-q:v".to_string(), q.to_string()]);
+                }
+                VideoEncoder::ProRes422Hq => {
+                    args.extend([
+                        "-profile:v".to_string(),
+                        "3".to_string(),
+                        "-pix_fmt".to_string(),
+                        "yuv422p10le".to_string(),
+                    ]);
+                }
             }
         }
         if a_count > 0 {
@@ -436,16 +512,20 @@ fn run_cli_transcode_file(
                 "192k".to_string(),
             ]);
         }
-        args.extend(["-movflags".to_string(), "+faststart".to_string()]);
     }
 
+    push_common_remux_flags(&mut args, cfg, is_mp4, false, chapter_idx);
     args.push(output_path.to_string_lossy().into_owned());
     let label = if mode == ExportMode::Ffv1 {
         "Encoding archival FFV1..."
     } else {
-        "Re-encoding clips..."
+        "Re-encoding segments..."
     };
-    run_ffmpeg_with_progress(&args, total_dur, cancel, &|f| {
+    let res = run_ffmpeg_with_progress(&args, total_dur, cancel, &|f| {
         on_progress(f, label.to_string());
-    })
+    });
+    if let Some(p) = chapter_meta_file {
+        let _ = fs::remove_file(p);
+    }
+    res
 }

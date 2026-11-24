@@ -8,6 +8,7 @@ use egui::{CornerRadius, Stroke, Vec2};
 use crate::core::models::{ContainerFormat, ExportMode, MediaInfo, OutputDirMode};
 use crate::theme::{self, Icon};
 use crate::ui::shortcuts::ShortcutAction;
+use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
 
 /// Read-only view snapshot required to render the Desktop Menu Bar and Context Strip.
 pub struct TopBarView<'a> {
@@ -19,6 +20,7 @@ pub struct TopBarView<'a> {
     pub selected_count: usize,
     pub sidebar_open: bool,
     pub media: Option<&'a MediaInfo>,
+    pub source_bytes: Option<u64>,
     pub playback_video_width: u32,
     pub playback_video_height: u32,
     pub output_dir_mode: OutputDirMode,
@@ -131,16 +133,11 @@ pub fn show_top_bar(
                         actions.push(TopBarAction::DeleteSelected);
                     }
                     theme::divider_h(ui);
-                    if theme::menu_item(
-                        ui,
-                        "Import chapters as segments",
-                        "",
-                        has_chapters,
-                    ) {
+                    if theme::menu_item(ui, "Import chapters as segments", "", has_chapters) {
                         actions.push(TopBarAction::ImportChapters);
                     }
                     theme::divider_h(ui);
-                    if theme::menu_item(ui, "Check all for export", "", view.has_media) {
+                    if theme::menu_item(ui, "Check all", "", view.has_media) {
                         actions.push(TopBarAction::CheckAll);
                     }
                     if theme::menu_item(ui, "Uncheck all", "", view.has_media) {
@@ -167,7 +164,7 @@ pub fn show_top_bar(
                     if theme::menu_item(ui, "Zoom out", "Ctrl+-", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomOut));
                     }
-                    if theme::menu_item(ui, "Reset zoom / Fit", "Ctrl+0", view.has_media) {
+                    if theme::menu_item(ui, "Reset zoom / fit", "Ctrl+0", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomReset));
                     }
                 });
@@ -274,8 +271,9 @@ pub fn show_top_bar(
                         "Export tracks: 0/0".to_string()
                     };
                     let tracks_tip = if view.has_media {
+                        let track_noun = if tot_tracks == 1 { "track" } else { "tracks" };
                         format!(
-                            "{sel_tracks} of {tot_tracks} tracks selected for export. Click to change."
+                            "{sel_tracks} of {tot_tracks} {track_noun} selected for export. Click to change."
                         )
                     } else {
                         "Open a video first".to_string()
@@ -288,102 +286,20 @@ pub fn show_top_bar(
                         310.0,
                         |ui| {
                             if let Some(m) = view.media {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("Tracks & Streams")
-                                            .small()
-                                            .strong()
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if theme::tonal_button(
-                                                ui,
-                                                "Uncheck all",
-                                                theme::BTN_H_SM,
-                                            )
-                                            .clicked()
-                                            {
-                                                selected_track_ids.clear();
-                                            }
-                                            if theme::tonal_button(
-                                                ui,
-                                                "Check all",
-                                                theme::BTN_H_SM,
-                                            )
-                                            .clicked()
-                                            {
-                                                for t in &m.tracks {
-                                                    if matches!(
-                                                        t.codec_type.as_str(),
-                                                        "audio" | "subtitle"
-                                                    ) {
-                                                        selected_track_ids.insert(t.stream_index);
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                                theme::divider_h(ui);
-                                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                                    for t in &m.tracks {
-                                        if t.codec_type == "video" {
-                                            let mut v_on = true;
-                                            let v_lbl = format!(
-                                                "#{} {} · video (required)",
-                                                t.stream_index,
-                                                t.codec_name.to_ascii_uppercase()
-                                            );
-                                            let cb = theme::checkbox(ui, &mut v_on, &v_lbl, false);
-                                            theme::tooltip(
-                                                cb,
-                                                "Video track is included unless Audio-only is selected.",
-                                                None,
-                                            );
-                                            continue;
-                                        }
-                                        let mut checked =
-                                            selected_track_ids.contains(&t.stream_index);
-                                        let title_part = if t.title.is_empty() {
-                                            String::new()
-                                        } else {
-                                            format!(" {}", t.title)
-                                        };
-                                        let row = format!(
-                                            "#{} [{}]{} · {} ({})",
-                                            t.stream_index,
-                                            t.language,
-                                            title_part,
-                                            t.codec_name,
-                                            t.codec_type
-                                        );
-                                        if theme::checkbox(ui, &mut checked, &row, true).changed() {
-                                            if checked {
-                                                selected_track_ids.insert(t.stream_index);
-                                            } else {
-                                                selected_track_ids.remove(&t.stream_index);
-                                            }
-                                        }
-                                    }
-                                });
-                                theme::divider_h(ui);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("Lang priority:")
-                                            .small()
-                                            .color(theme::TEXT_SECONDARY),
-                                    );
-                                    theme::text_input(
-                                        ui,
-                                        lang_order_csv,
-                                        theme::TextInputOpts::new(156.0)
-                                            .height(theme::BTN_H_SM)
-                                            .monospace()
-                                            .hint("eng, jpn (ISO 639-2)"),
-                                    );
-                                });
+                                show_track_selector(
+                                    ui,
+                                    m,
+                                    selected_track_ids,
+                                    lang_order_csv,
+                                    &TrackSelectorOpts {
+                                        heading: "Tracks & streams",
+                                        scroll_id: "top_bar_tracks_scroll",
+                                        max_height: 210.0,
+                                        audio_only: false,
+                                        show_rule_subtext: false,
+                                        compact_lang_input: true,
+                                    },
+                                );
                             }
                         },
                     );
@@ -397,10 +313,10 @@ pub fn show_top_bar(
                             } else {
                                 (info.width, info.height)
                             };
-                        let size_str = std::fs::metadata(&info.path)
-                            .ok()
-                            .map(|md| {
-                                let b = md.len() as f64;
+                        let size_str = view
+                            .source_bytes
+                            .map(|len| {
+                                let b = len as f64;
                                 if b >= 1e9 {
                                     format!(" · {:.1} GB", b / 1e9)
                                 } else {
@@ -448,7 +364,7 @@ pub fn show_top_bar(
                         );
                     } else {
                         ui.label(
-                            egui::RichText::new("Drop a video here, or choose File → Open")
+                            egui::RichText::new("Drop a video here, or choose File → Open video / project...")
                                 .small()
                                 .color(theme::TEXT_SECONDARY),
                         );
@@ -488,7 +404,7 @@ pub fn show_top_bar(
                             Vec2::splat(theme::BTN_H_MD),
                             false,
                             true,
-                            "About VMAX Cut & Keyboard Shortcuts",
+                            "About VMAX Cut & keyboard shortcuts",
                         )
                         .clicked()
                         {
@@ -624,10 +540,10 @@ pub fn show_top_bar(
                             );
 
                             let out_lbl = match view.output_dir_mode {
-                                OutputDirMode::SameAsSource => "Output: Source".to_string(),
+                                OutputDirMode::SameAsSource => "Output: source".to_string(),
                                 OutputDirMode::Custom => {
                                     if view.custom_output_dir.trim().is_empty() {
-                                        "Output: Custom".to_string()
+                                        "Output: custom".to_string()
                                     } else {
                                         format!(
                                             "Out: {}",

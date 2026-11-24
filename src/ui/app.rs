@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use egui::{ColorImage, TextureOptions};
 
@@ -15,7 +16,6 @@ use crate::core::timecode::{clamp_time, format_timecode};
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
-    estimate_output_bytes,
 };
 use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
@@ -29,7 +29,9 @@ use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
 use crate::ui::timeline::{TimelineAction, TimelineState};
 use crate::ui::top_bar::{TopBarAction, TopBarView, show_top_bar};
-use crate::ui::transport::{TransportAction, TransportView, show_lean_edit_dock, show_viewport_player_strip};
+use crate::ui::transport::{
+    TransportAction, TransportView, show_lean_edit_dock, show_viewport_player_strip,
+};
 use crate::ui::viewport::{ViewportAction, show_viewport};
 
 pub struct VmaxCutApp {
@@ -61,8 +63,10 @@ pub struct VmaxCutApp {
     about_open: bool,
     confirm_close_open: bool,
     allow_close: bool,
+    startup_frame_count: u8,
     did_initial_maximize: bool,
     status_toast: String,
+    status_toast_at: Option<Instant>,
     engine_error: Option<String>,
     initial_path: Option<PathBuf>,
 }
@@ -89,8 +93,8 @@ impl VmaxCutApp {
                 gl,
                 platform_get_proc_address,
                 cc.egui_ctx.clone(),
-                1280,
-                720,
+                16,
+                16,
             ) {
                 Ok(renderer) => Some(Arc::new(Mutex::new(renderer))),
                 Err(e) => {
@@ -132,8 +136,10 @@ impl VmaxCutApp {
             about_open: false,
             confirm_close_open: false,
             allow_close: false,
+            startup_frame_count: 0,
             did_initial_maximize: false,
             status_toast,
+            status_toast_at: None,
             engine_error,
             initial_path,
         }
@@ -145,6 +151,50 @@ impl VmaxCutApp {
         let (w, h) = img.dimensions();
         let ci = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
         Some(ctx.load_texture("vmax_brand_lockup", ci, TextureOptions::LINEAR))
+    }
+
+    fn set_status_toast(&mut self, msg: impl Into<String>) {
+        self.status_toast = msg.into();
+        self.status_toast_at = Some(Instant::now());
+    }
+
+    /// Central manual-seek seam: clears any active playback queue, seeks `mpv`, and keeps
+    /// the timeline viewport aligned.
+    fn seek_manual_exact(&mut self, t: f64, ensure_visible: bool) {
+        self.session.clear_playback_queue();
+        if let Some(mpv) = self.mpv.as_mut() {
+            mpv.seek_exact(t);
+        }
+        if ensure_visible {
+            self.timeline
+                .ensure_time_visible(t, self.duration(), TimelineScrollMode::Page);
+        }
+    }
+
+    fn build_transport_view(
+        &self,
+        has_media: bool,
+        effective_t: f64,
+        duration: f64,
+        fps: f64,
+    ) -> TransportView<'_> {
+        TransportView {
+            has_media,
+            effective_t,
+            duration,
+            fps,
+            playback: &self.playback,
+            media: self.media.as_deref(),
+            selected_audio_track: self.selected_audio_track,
+            selected_sub_track: self.selected_sub_track,
+            has_pending_in: self.session.pending_in().is_some(),
+            cut_mode: self.session.cut_mode(),
+            zoom: self.timeline.zoom,
+            snap_enabled: self.settings.snap_keyframes,
+            preview_active: self.session.is_preview_active(),
+            has_selection: self.session.selected_count() > 0,
+            can_merge: self.session.selected_count() >= 2,
+        }
     }
 
     fn sync_window_title(&mut self, ctx: &egui::Context) {
@@ -191,13 +241,13 @@ impl VmaxCutApp {
         {
             guard.invalidate();
         }
-        self.status_toast = format!("Loading {}...", path.display());
+        self.set_status_toast(format!("Loading {}...", path.display()));
         self.sync_window_title(ctx);
 
         if let Some(mpv) = self.mpv.as_mut()
             && let Err(e) = mpv.load_file(&path)
         {
-            self.status_toast = e;
+            self.set_status_toast(e);
         }
 
         self.coordinator.begin_media_load(path, ctx.clone());
@@ -208,9 +258,9 @@ impl VmaxCutApp {
         match self.session.load_project_from_file(path, fps) {
             Ok(video_path) => {
                 self.load_video(ctx, video_path, false);
-                self.status_toast = format!("Loaded project {}", path.display());
+                self.set_status_toast(format!("Loaded project {}", path.display()));
             }
-            Err(e) => self.status_toast = e,
+            Err(e) => self.set_status_toast(e),
         }
     }
 
@@ -230,8 +280,8 @@ impl VmaxCutApp {
             });
         if let Some(path) = target {
             match self.session.save_project_to_file(&path, &video_path) {
-                Ok(()) => self.status_toast = format!("Saved {}", path.display()),
-                Err(e) => self.status_toast = e,
+                Ok(()) => self.set_status_toast(format!("Saved {}", path.display())),
+                Err(e) => self.set_status_toast(e),
             }
         }
     }
@@ -255,14 +305,15 @@ impl VmaxCutApp {
                         ExportModalState::from_defaults(&self.settings, Some(&info));
                     self.timeline.init_detail_zoom(info.duration);
                     self.media = Some(info);
-                    self.status_toast = if ch_count > 0 {
-                        format!("Opened instantly ({ch_count} chapters)")
+                    let ch_noun = if ch_count == 1 { "chapter" } else { "chapters" };
+                    self.set_status_toast(if ch_count > 0 {
+                        format!("Opened instantly ({ch_count} {ch_noun})")
                     } else {
                         "Opened instantly".to_string()
-                    };
+                    });
                 }
                 CoordinatorEvent::ProbeFailed(e) => {
-                    self.status_toast = format!("Could not read video header: {e}");
+                    self.set_status_toast(format!("Could not read video header: {e}"));
                 }
                 CoordinatorEvent::KeyframeStepped(t) => {
                     if let Some(mpv) = self.mpv.as_mut() {
@@ -330,11 +381,11 @@ impl VmaxCutApp {
         self.settings.snap_keyframes = !self.settings.snap_keyframes;
         self.export_modal.snap_to_keyframes = self.settings.snap_keyframes;
         let _ = save_settings(&self.settings);
-        self.status_toast = if self.settings.snap_keyframes {
-            "Keyframe snap: On".to_string()
+        self.set_status_toast(if self.settings.snap_keyframes {
+            "Keyframe snap: on"
         } else {
-            "Keyframe snap: Off".to_string()
-        };
+            "Keyframe snap: off"
+        });
     }
 
     fn import_chapters(&mut self) {
@@ -343,14 +394,14 @@ impl VmaxCutApp {
         };
         let dur = self.duration();
         match self.session.import_chapters(&media.chapters, dur) {
-            Ok(0) => self.status_toast = "All chapters are already in Segments.".to_string(),
+            Ok(0) => self.set_status_toast("All chapters are already in the Segments Panel."),
             Ok(n) => {
-                self.status_toast = format!(
-                    "Imported {n} {} as Segments.",
+                self.set_status_toast(format!(
+                    "Imported {n} {} as segments.",
                     if n == 1 { "chapter" } else { "chapters" }
-                );
+                ));
             }
-            Err(e) => self.status_toast = e,
+            Err(e) => self.set_status_toast(e),
         }
     }
 
@@ -466,7 +517,7 @@ impl VmaxCutApp {
             }
             ShortcutAction::MarkOut => {
                 if let Err(err) = self.session.mark_out(self.playback.time_pos, dur) {
-                    self.status_toast = err;
+                    self.set_status_toast(err);
                 }
             }
             ShortcutAction::CancelIn => self.session.cancel_pending_in(),
@@ -490,12 +541,17 @@ impl VmaxCutApp {
             ShortcutAction::ZoomReset => self.timeline.reset_zoom(),
             ShortcutAction::Undo => {
                 if let Ok(Some(lbl)) = self.session.undo() {
-                    self.status_toast = format!("Undid: {lbl}");
+                    self.set_status_toast(format!("Undid: {lbl}"));
                 }
             }
             ShortcutAction::Redo => {
                 if let Ok(Some(lbl)) = self.session.redo() {
-                    self.status_toast = format!("Redid: {lbl}");
+                    self.set_status_toast(format!("Redid: {lbl}"));
+                }
+            }
+            ShortcutAction::OpenFile => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    self.open_path(ctx, path);
                 }
             }
             ShortcutAction::SaveProject => self.save_project(),
@@ -513,7 +569,10 @@ impl VmaxCutApp {
             ShortcutAction::SelectAll => {
                 self.session.select_all();
                 let sel_n = self.session.selected_count();
-                self.status_toast = format!("Selected {sel_n} {}", if sel_n == 1 { "segment" } else { "segments" });
+                self.set_status_toast(format!(
+                    "Selected {sel_n} {}",
+                    if sel_n == 1 { "segment" } else { "segments" }
+                ));
             }
             ShortcutAction::ToggleSelectedExport => {
                 if let Ok(n) = self.session.toggle_selected_enabled()
@@ -521,7 +580,10 @@ impl VmaxCutApp {
                 {
                     let en = self.session.enabled_count();
                     let tot = self.session.segment_count();
-                    self.status_toast = format!("Export selection: {en}/{tot} segments checked");
+                    let seg_noun = if tot == 1 { "segment" } else { "segments" };
+                    self.set_status_toast(format!(
+                        "Export selection: {en}/{tot} {seg_noun} checked"
+                    ));
                 }
             }
         }
@@ -643,19 +705,19 @@ impl VmaxCutApp {
 
     fn split_selected(&mut self) {
         if let Err(e) = self.session.split_selected(self.playback.time_pos) {
-            self.status_toast = e;
+            self.set_status_toast(e);
         }
     }
 
     fn merge_selected(&mut self) {
         if let Err(e) = self.session.merge_selected() {
-            self.status_toast = e;
+            self.set_status_toast(e);
         }
     }
 
     fn delete_selected(&mut self) {
         if let Err(e) = self.session.delete_selected() {
-            self.status_toast = e;
+            self.set_status_toast(e);
         }
     }
 
@@ -698,8 +760,8 @@ impl VmaxCutApp {
         let tc = format_timecode(self.playback.time_pos, true).replace([':', '.'], "-");
         let out = dir.join(format!("{stem}_{tc}.png"));
         match mpv.save_snapshot(&out) {
-            Ok(()) => self.status_toast = format!("Snapshot saved: {}", out.display()),
-            Err(e) => self.status_toast = e,
+            Ok(()) => self.set_status_toast(format!("Snapshot saved: {}", out.display())),
+            Err(e) => self.set_status_toast(e),
         }
     }
 
@@ -751,7 +813,7 @@ impl VmaxCutApp {
         }) {
             Ok(cfg) => cfg,
             Err(e) => {
-                self.status_toast = e;
+                self.set_status_toast(e);
                 return;
             }
         };
@@ -878,15 +940,19 @@ impl eframe::App for VmaxCutApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.did_initial_maximize {
-            self.did_initial_maximize = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            self.startup_frame_count = self.startup_frame_count.saturating_add(1);
+            if self.startup_frame_count >= 2 {
+                self.did_initial_maximize = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            } else {
+                ctx.request_repaint();
+            }
         }
         if let Some(p) = self.initial_path.take() {
             self.open_path(ctx, p);
         }
 
         self.drain_coordinator_events();
-        self.sync_window_title(ctx);
 
         if self.demo_frame.is_none()
             && let Some(mpv) = self.mpv.as_mut()
@@ -894,7 +960,7 @@ impl eframe::App for VmaxCutApp {
             mpv.flush_pending_scrub();
             self.playback = mpv.poll_snapshot();
             if !self.playback.paused {
-                ctx.request_repaint();
+                ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
         self.tick_playback_queue();
@@ -950,6 +1016,7 @@ impl eframe::App for VmaxCutApp {
                 selected_count: self.session.selected_count(),
                 sidebar_open: self.sidebar_open,
                 media: self.media.as_deref(),
+                source_bytes: self.source_bytes,
                 playback_video_width: self.playback.video_width,
                 playback_video_height: self.playback.video_height,
                 output_dir_mode: self.settings.output_dir_mode,
@@ -1021,9 +1088,7 @@ impl eframe::App for VmaxCutApp {
                             }
                         }
                         TimelineAction::SeekExact(t) => {
-                            if let Some(mpv) = self.mpv.as_mut() {
-                                mpv.seek_exact(t);
-                            }
+                            self.seek_manual_exact(t, false);
                         }
                         TimelineAction::SelectSegment {
                             uid,
@@ -1048,26 +1113,9 @@ impl eframe::App for VmaxCutApp {
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         let effective_t = self.timeline.effective_time(self.playback.time_pos);
-                        let transport_actions = show_lean_edit_dock(
-                            ui,
-                            &TransportView {
-                                has_media,
-                                effective_t,
-                                duration: dur,
-                                fps,
-                                playback: &self.playback,
-                                media: self.media.as_deref(),
-                                selected_audio_track: self.selected_audio_track,
-                                selected_sub_track: self.selected_sub_track,
-                                has_pending_in: self.session.pending_in().is_some(),
-                                cut_mode: self.session.cut_mode(),
-                                zoom: self.timeline.zoom,
-                                snap_enabled: self.settings.snap_keyframes,
-                                preview_active: self.session.is_preview_active(),
-                                has_selection: self.session.selected_count() > 0,
-                                can_merge: self.session.selected_count() >= 2,
-                            },
-                        );
+                        let transport_view =
+                            self.build_transport_view(has_media, effective_t, dur, fps);
+                        let transport_actions = show_lean_edit_dock(ui, &transport_view);
                         for act in transport_actions {
                             self.handle_transport_action(ctx, act, effective_t);
                         }
@@ -1091,11 +1139,18 @@ impl eframe::App for VmaxCutApp {
                 .show(ctx, |ui| {
                     let chapter_count = self.media.as_ref().map(|m| m.chapters.len()).unwrap_or(0);
                     let media_duration = self.duration();
+                    let effective_export_duration: f64 = self
+                        .session
+                        .export_ranges_with_scope(media_duration, true)
+                        .iter()
+                        .map(|(s, e)| (e - s).max(0.0))
+                        .sum();
                     let mut sb_view = SidebarView {
                         filter_query: &mut self.sidebar_filter_query,
                         chapter_count,
                         source_bytes: self.source_bytes,
                         media_duration,
+                        effective_export_duration,
                         cut_mode: self.session.cut_mode(),
                     };
                     let sb_actions = show_sidebar(
@@ -1141,14 +1196,7 @@ impl eframe::App for VmaxCutApp {
                             }
                             SidebarAction::ImportChapters => self.import_chapters(),
                             SidebarAction::JumpTo(t) => {
-                                if let Some(mpv) = self.mpv.as_mut() {
-                                    mpv.seek_exact(t);
-                                }
-                                self.timeline.ensure_time_visible(
-                                    t,
-                                    self.duration(),
-                                    TimelineScrollMode::Page,
-                                );
+                                self.seek_manual_exact(t, true);
                             }
                             SidebarAction::PlaySegment(uid) => self.play_segment(&uid),
                             SidebarAction::SplitSelected => self.split_selected(),
@@ -1205,26 +1253,9 @@ impl eframe::App for VmaxCutApp {
                             .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
                     )
                     .show_inside(ui, |ui| {
-                        player_actions = show_viewport_player_strip(
-                            ui,
-                            &TransportView {
-                                has_media,
-                                effective_t,
-                                duration: dur,
-                                fps,
-                                playback: &self.playback,
-                                media: self.media.as_deref(),
-                                selected_audio_track: self.selected_audio_track,
-                                selected_sub_track: self.selected_sub_track,
-                                has_pending_in: self.session.pending_in().is_some(),
-                                cut_mode: self.session.cut_mode(),
-                                zoom: self.timeline.zoom,
-                                snap_enabled: self.settings.snap_keyframes,
-                                preview_active: self.session.is_preview_active(),
-                                has_selection: self.session.selected_count() > 0,
-                                can_merge: self.session.selected_count() >= 2,
-                            },
-                        );
+                        let transport_view =
+                            self.build_transport_view(has_media, effective_t, dur, fps);
+                        player_actions = show_viewport_player_strip(ui, &transport_view);
                     });
                 for act in player_actions {
                     self.handle_transport_action(ctx, act, effective_t);
@@ -1256,7 +1287,9 @@ impl eframe::App for VmaxCutApp {
         if self.any_modal_open() {
             show_modal_backdrop(ctx);
         }
-        if let Some(media) = self.media.as_deref() {
+        if self.export_modal.open
+            && let Some(media) = self.media.as_deref()
+        {
             let checked_count = self.session.enabled_count();
             let total_clips = self.session.segment_count();
             let ranges = self
@@ -1264,8 +1297,14 @@ impl eframe::App for VmaxCutApp {
                 .export_ranges_with_scope(media.duration, self.export_modal.export_checked_only);
             let range_count = ranges.len();
             let total_duration_sec: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.0)).sum();
-            let estimated_bytes =
-                estimate_output_bytes(&media.path, media.duration, total_duration_sec);
+            let estimated_bytes = self.source_bytes.and_then(|src_bytes| {
+                if media.duration <= 0.0 || total_duration_sec <= 0.0 {
+                    None
+                } else {
+                    let ratio = (total_duration_sec / media.duration).clamp(0.0, 1.0);
+                    Some((src_bytes as f64 * ratio).round() as u64)
+                }
+            });
             if matches!(
                 show_export_dialog(
                     ctx,
@@ -1298,8 +1337,13 @@ impl eframe::App for VmaxCutApp {
             self.export_modal.output_dir = self.settings.default_output_dir.clone();
             self.export_modal.lang_order_csv = self.settings.lang_priority.join(",");
             self.export_modal.container_format = self.settings.default_container;
+            self.export_modal.avoid_negative_ts = self.settings.avoid_negative_ts;
+            self.export_modal.mov_faststart = self.settings.mov_faststart;
+            self.export_modal.preserve_metadata = self.settings.preserve_metadata;
+            self.export_modal.preserve_chapters = self.settings.preserve_chapters;
+            self.export_modal.conflict_policy = self.settings.conflict_policy;
             let _ = save_settings(&self.settings);
-            self.status_toast = "Settings saved.".to_string();
+            self.set_status_toast("Settings saved.");
         }
 
         if show_export_progress_dialog(ctx, &mut self.progress_modal) {
@@ -1320,6 +1364,55 @@ impl eframe::App for VmaxCutApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             UnsavedChangesOutcome::Cancel | UnsavedChangesOutcome::None => {}
+        }
+
+        // Non-blocking floating status toast (skipped in demo screenshot mode)
+        if self.demo_frame.is_none()
+            && let Some(set_at) = self.status_toast_at
+        {
+            let ttl = Duration::from_secs(4);
+            let elapsed = set_at.elapsed();
+            if elapsed < ttl && !self.status_toast.is_empty() {
+                let mut dismiss = false;
+                egui::Area::new(egui::Id::new("vmax_status_toast"))
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 62.0))
+                    .order(egui::Order::Foreground)
+                    .interactable(true)
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&self.status_toast)
+                                            .size(12.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    if theme::danger_icon_button(
+                                        ui,
+                                        theme::Icon::Close,
+                                        egui::Vec2::splat(20.0),
+                                        true,
+                                        "Dismiss notification",
+                                    )
+                                    .clicked()
+                                    {
+                                        dismiss = true;
+                                    }
+                                });
+                            });
+                    });
+                if dismiss {
+                    self.status_toast_at = None;
+                } else {
+                    ctx.request_repaint_after(ttl.saturating_sub(elapsed));
+                }
+            } else {
+                self.status_toast_at = None;
+            }
         }
     }
 }

@@ -14,7 +14,9 @@ use crate::core::models::{ExportJobConfig, TrackInfo};
 use crate::engine::cli_tools::{
     resolve_smartcut, run_cancellable_command, run_ffmpeg_with_progress, tail_error,
 };
-use crate::engine::export_plan::{plan_export_jobs, resolve_selected_tracks};
+use crate::engine::export_plan::{
+    plan_export_jobs, push_common_remux_flags, resolve_selected_tracks,
+};
 
 /// Run Smart Cut export via `smart-media-cutter` (or `smartcut`) CLI for all planned jobs.
 pub fn run_smart_cut_export(
@@ -23,7 +25,7 @@ pub fn run_smart_cut_export(
     on_progress: &impl Fn(f32, String),
 ) -> Result<Vec<PathBuf>, String> {
     if cfg.segments.is_empty() {
-        return Err("No clips to export.".to_string());
+        return Err("No segments to export.".to_string());
     }
     if !cfg.media.smart_cut_supported() {
         return Err(
@@ -33,7 +35,7 @@ pub fn run_smart_cut_export(
     }
 
     let binary = resolve_smartcut().ok_or_else(|| {
-        "Smart Cut binary not found. Put 'smart-media-cutter.exe' (or 'smartcut.exe') in your PATH or bin/ folder, or switch to Lossless Copy / Re-encode.".to_string()
+        "Smart Cut tool not found. Place smart-media-cutter in the app's bin/ folder or system PATH, or switch to Lossless Copy or Re-encode.".to_string()
     })?;
 
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
@@ -44,11 +46,14 @@ pub fn run_smart_cut_export(
         &cfg.selected_track_ids,
         &cfg.lang_priority,
     );
-    let needs_track_remux = track_selection_differs_from_source(
-        &cfg.media.tracks,
-        &selected.audio,
-        &selected.subtitles,
-    );
+    let needs_track_remux = cfg.audio_only
+        || !cfg.preserve_metadata
+        || !cfg.preserve_chapters
+        || track_selection_differs_from_source(
+            &cfg.media.tracks,
+            &selected.audio,
+            &selected.subtitles,
+        );
 
     let total_jobs = planned_jobs.len().max(1);
     let mut produced = Vec::with_capacity(planned_jobs.len());
@@ -80,7 +85,7 @@ pub fn run_smart_cut_export(
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("mkv");
-            out_dir.join(format!(".vmax_sc_tmp_{}.{ext}", Uuid::new_v4().simple()))
+            std::env::temp_dir().join(format!("vmax_sc_tmp_{}.{ext}", Uuid::new_v4().simple()))
         } else {
             job.output_path.clone()
         };
@@ -109,6 +114,7 @@ pub fn run_smart_cut_export(
                 ),
             );
             let remux_res = remux_selected_tracks(
+                cfg,
                 &sc_target,
                 &job.output_path,
                 &selected.audio,
@@ -150,19 +156,32 @@ fn track_selection_differs_from_source(
 }
 
 fn remux_selected_tracks(
+    cfg: &ExportJobConfig,
     input: &Path,
     output: &Path,
     selected_audio: &[&TrackInfo],
     selected_subs: &[&TrackInfo],
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let is_mp4 = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("mp4")
+                || e.eq_ignore_ascii_case("mov")
+                || e.eq_ignore_ascii_case("m4a")
+        });
     let mut args = vec![
         "-y".to_string(),
         "-i".to_string(),
         input.to_string_lossy().into_owned(),
-        "-map".to_string(),
-        "0:v:0?".to_string(),
     ];
+    if cfg.audio_only {
+        args.push("-vn".to_string());
+    } else {
+        args.push("-map".to_string());
+        args.push("0:v:0?".to_string());
+    }
     for (i, t) in selected_audio.iter().enumerate() {
         args.push("-map".to_string());
         args.push(format!("0:a:{}?", t.track_id));
@@ -173,18 +192,21 @@ fn remux_selected_tracks(
             "0".to_string()
         });
     }
-    for (i, t) in selected_subs.iter().enumerate() {
-        args.push("-map".to_string());
-        args.push(format!("0:s:{}?", t.track_id));
-        args.push(format!("-disposition:s:{i}"));
-        args.push(if i == 0 {
-            "default".to_string()
-        } else {
-            "0".to_string()
-        });
+    if !cfg.audio_only {
+        for (i, t) in selected_subs.iter().enumerate() {
+            args.push("-map".to_string());
+            args.push(format!("0:s:{}?", t.track_id));
+            args.push(format!("-disposition:s:{i}"));
+            args.push(if i == 0 {
+                "default".to_string()
+            } else {
+                "0".to_string()
+            });
+        }
     }
     args.push("-c".to_string());
     args.push("copy".to_string());
+    push_common_remux_flags(&mut args, cfg, is_mp4, true, None);
     args.push(output.to_string_lossy().into_owned());
     run_ffmpeg_with_progress(&args, 1.0, cancel, &|_| {})
 }
