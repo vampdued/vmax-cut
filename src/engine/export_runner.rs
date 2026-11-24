@@ -19,7 +19,9 @@ use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo, VideoEncoder};
 use crate::engine::WorkerMessage;
 use crate::engine::cli_tools::run_ffmpeg_with_progress;
 use crate::engine::export_plan::{plan_export_jobs, resolve_selected_tracks};
-use crate::engine::probe::{CropRect, detect_black_bars_cancellable};
+use crate::engine::probe::{
+    CropRect, detect_black_bars_cancellable, find_preceding_keyframe_cancellable,
+};
 use crate::engine::smart_cut::run_smart_cut_export;
 
 pub fn spawn_export_worker(
@@ -70,6 +72,20 @@ pub fn run_export_job_headless(
             None
         };
 
+    let mut effective_cfg = cfg.clone();
+    if effective_cfg.video_mode == ExportMode::Copy
+        && effective_cfg.snap_to_keyframes
+        && effective_cfg.media.keyframes.is_empty()
+    {
+        for (s, _) in &mut effective_cfg.segments {
+            if let Ok(Some(kf)) =
+                find_preceding_keyframe_cancellable(&effective_cfg.media.path, *s, cancel)
+            {
+                *s = kf;
+            }
+        }
+    }
+    let cfg = &effective_cfg;
     let (out_dir, planned_jobs) = plan_export_jobs(cfg)?;
     fs::create_dir_all(&out_dir).map_err(|e| format!("Couldn't create output folder: {e}"))?;
 
@@ -402,6 +418,14 @@ fn run_cli_transcode_file(
             VideoEncoder::H264VideoToolbox => {
                 let q = (100u8.saturating_sub(crf.saturating_mul(2))).clamp(30, 90);
                 args.extend(["-q:v".to_string(), q.to_string()]);
+            }
+            VideoEncoder::ProRes422Hq => {
+                args.extend([
+                    "-profile:v".to_string(),
+                    "3".to_string(),
+                    "-pix_fmt".to_string(),
+                    "yuv422p10le".to_string(),
+                ]);
             }
         }
         if a_count > 0 {

@@ -24,6 +24,8 @@ pub const SEGMENT_PALETTE: [&str; 8] = [
 
 /// 10 ms minimum floor to prevent zero-length cuts.
 pub const MIN_SEGMENT_DURATION: f64 = 0.01;
+/// Tolerance for IEEE 754 floating-point subtraction near `MIN_SEGMENT_DURATION`.
+const DURATION_EPSILON: f64 = 1e-6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProjectFile {
@@ -88,7 +90,7 @@ impl SegmentStore {
     }
 
     pub fn add(&mut self, segment: Segment, index: Option<usize>) -> Result<usize, String> {
-        if segment.duration() < MIN_SEGMENT_DURATION - 1e-9 {
+        if segment.duration() + DURATION_EPSILON < MIN_SEGMENT_DURATION {
             return Err("Segment duration must be at least 10 ms.".to_string());
         }
         let inserted = match index {
@@ -131,7 +133,7 @@ impl SegmentStore {
     }
 
     pub fn update(&mut self, uid: &str, mut updated: Segment) -> Result<Option<Segment>, String> {
-        if updated.duration() < MIN_SEGMENT_DURATION - 1e-9 {
+        if updated.duration() + DURATION_EPSILON < MIN_SEGMENT_DURATION {
             return Err("Segment end time must be greater than start time.".to_string());
         }
         let Some(idx) = self.segments.iter().position(|s| s.uid == uid) else {
@@ -157,8 +159,8 @@ impl SegmentStore {
             .map(|(_, s)| s.clone())
             .ok_or_else(|| "Segment not found.".to_string())?;
 
-        if split_sec <= seg.start_sec + MIN_SEGMENT_DURATION
-            || split_sec >= seg.end_sec - MIN_SEGMENT_DURATION
+        if split_sec <= seg.start_sec + MIN_SEGMENT_DURATION - DURATION_EPSILON
+            || split_sec >= seg.end_sec - MIN_SEGMENT_DURATION + DURATION_EPSILON
         {
             return Err("Playhead must be strictly inside the segment to split.".to_string());
         }
@@ -272,14 +274,14 @@ impl SegmentStore {
         if self.cut_mode == CutMode::Keep {
             return ordered
                 .into_iter()
-                .filter(|s| s.duration() >= MIN_SEGMENT_DURATION)
+                .filter(|s| s.duration() + DURATION_EPSILON >= MIN_SEGMENT_DURATION)
                 .map(|s| {
                     (
                         clamp_time(s.start_sec, media_duration),
                         clamp_time(s.end_sec, media_duration),
                     )
                 })
-                .filter(|(st, en)| en - st >= MIN_SEGMENT_DURATION)
+                .filter(|(st, en)| en - st + DURATION_EPSILON >= MIN_SEGMENT_DURATION)
                 .collect();
         }
 
@@ -303,12 +305,12 @@ impl SegmentStore {
         let mut kept = Vec::new();
         let mut cursor = 0.0;
         for (st, en) in merged_cuts {
-            if st - cursor >= MIN_SEGMENT_DURATION {
+            if st - cursor + DURATION_EPSILON >= MIN_SEGMENT_DURATION {
                 kept.push((cursor, st));
             }
             cursor = cursor.max(en);
         }
-        if media_duration - cursor >= MIN_SEGMENT_DURATION {
+        if media_duration - cursor + DURATION_EPSILON >= MIN_SEGMENT_DURATION {
             kept.push((cursor, media_duration));
         }
         kept
@@ -344,75 +346,6 @@ impl SegmentStore {
             segments.push(Segment::from_record(rec, fallback_fps)?);
         }
         Ok((parsed.video_path, parsed.cut_mode, segments))
-    }
-
-    pub fn export_csv(&self, path: &Path) -> Result<(), String> {
-        let mut ordered: Vec<&Segment> = self.segments.iter().collect();
-        ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
-        let mut wtr =
-            csv::Writer::from_path(path).map_err(|e| format!("Failed to open CSV: {e}"))?;
-        wtr.write_record(["start_sec", "end_sec", "name"])
-            .map_err(|e| format!("CSV header error: {e}"))?;
-        for seg in ordered {
-            wtr.write_record([
-                format!("{:.6}", seg.start_sec),
-                format!("{:.6}", seg.end_sec),
-                seg.name.clone(),
-            ])
-            .map_err(|e| format!("CSV write error: {e}"))?;
-        }
-        wtr.flush().map_err(|e| format!("CSV flush error: {e}"))
-    }
-
-    /// Parse CSV in seconds (`start_sec,end_sec[,name]`) or legacy integer frames.
-    pub fn parse_csv(path: &Path, fallback_fps: f64) -> Result<Vec<Segment>, String> {
-        let mut rdr = csv::ReaderBuilder::new()
-            .has_headers(false)
-            .flexible(true)
-            .from_path(path)
-            .map_err(|e| format!("Failed to open CSV: {e}"))?;
-        let rows: Vec<csv::StringRecord> = rdr.records().filter_map(Result::ok).collect();
-        if rows.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let header: Vec<String> = rows[0]
-            .iter()
-            .map(|c| c.trim().to_ascii_lowercase())
-            .collect();
-        let is_frame_csv =
-            header.iter().any(|h| h == "start_frame") && header.iter().any(|h| h == "end_frame");
-        let start_row = usize::from(
-            header
-                .iter()
-                .any(|h| matches!(h.as_str(), "start_sec" | "start_frame" | "start")),
-        );
-
-        let mut parsed = Vec::new();
-        for (i, row) in rows[start_row..].iter().enumerate() {
-            if row.len() < 2 {
-                continue;
-            }
-            let (Ok(mut v0), Ok(mut v1)) =
-                (row[0].trim().parse::<f64>(), row[1].trim().parse::<f64>())
-            else {
-                continue;
-            };
-            if is_frame_csv {
-                if fallback_fps <= 0.0 {
-                    continue;
-                }
-                v0 /= fallback_fps;
-                v1 /= fallback_fps;
-            }
-            if v1 <= v0 {
-                continue;
-            }
-            let name = row.get(2).map(str::trim).unwrap_or("");
-            let color = SEGMENT_PALETTE[i % SEGMENT_PALETTE.len()];
-            parsed.push(Segment::new(v0, v1, color, name));
-        }
-        Ok(parsed)
     }
 }
 

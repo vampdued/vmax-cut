@@ -290,7 +290,7 @@ mod tests {
         stack
             .push(
                 UndoCommand::SetEnabled {
-                    label: "Exclude 2 Clips".to_string(),
+                    label: "Exclude 2 Segments".to_string(),
                     states: vec![(uid1.clone(), false), (uid2.clone(), false)],
                     previous: Vec::new(),
                 },

@@ -1,5 +1,5 @@
-//! Background media workers (probe, thumbnails, streaming waveform, export, Smart Cut) powered by
-//! external `ffmpeg`/`ffprobe` in `PATH` and `smart-media-cutter`/`smartcut` via `cli_tools`.
+//! Background media workers (Zero-Full-Scan probe, on-demand local keyframe queries, export,
+//! and Smart Cut) powered by external `ffmpeg`/`ffprobe` in `PATH` and `smart-media-cutter`.
 
 pub mod cli_tools;
 pub mod coordinator;
@@ -7,8 +7,6 @@ pub mod export_plan;
 pub mod export_runner;
 pub mod probe;
 pub mod smart_cut;
-pub mod thumbnails;
-pub mod waveform;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,15 +20,9 @@ pub enum WorkerMessage {
         generation: MediaGenerationId,
         result: Result<Arc<MediaInfo>, String>,
     },
-    ThumbnailsReady {
+    KeyframeStepped {
         generation: MediaGenerationId,
-        /// `(timestamp_sec, decoded RGBA bytes, width, height)`
-        frames: Vec<(f64, Vec<u8>, u32, u32)>,
-    },
-    WaveformProgress {
-        generation: MediaGenerationId,
-        peaks: Vec<f32>,
-        finished: bool,
+        target_sec: f64,
     },
     ExportProgress {
         fraction: f32,

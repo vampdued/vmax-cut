@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use vmax_cut::core::models::{
-    CutMode, ExportJobConfig, ExportMode, MediaInfo, Segment, VideoEncoder,
+    AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportJobConfig, ExportMode,
+    MediaInfo, Segment, VideoEncoder,
 };
 use vmax_cut::core::segment_store::SegmentStore;
 use vmax_cut::engine::export_runner::run_export_job_headless;
@@ -35,6 +36,7 @@ fn build_cfg(
     ExportJobConfig {
         media,
         segments,
+        segment_names: Vec::new(),
         video_mode: mode,
         video_encoder: VideoEncoder::Libx264,
         crf: 20,
@@ -46,6 +48,14 @@ fn build_cfg(
         selected_track_ids: audio_ids,
         lang_priority: vec!["eng".to_string(), "jpn".to_string()],
         snap_to_keyframes: true,
+        container_format: ContainerFormat::KeepSource,
+        avoid_negative_ts: AvoidNegativeTs::MakeZero,
+        mov_faststart: true,
+        preserve_metadata: true,
+        preserve_chapters: true,
+        segments_to_chapters: false,
+        conflict_policy: ConflictPolicy::Overwrite,
+        audio_only: false,
     }
 }
 

@@ -1,41 +1,32 @@
 //! Deep `MediaCoordinator` module owning background worker channels, `MediaGenerationId` fencing,
-//! cancellation tokens, and probe-to-thumbnail/waveform fan-out.
+//! cancellation tokens, Zero-Full-Scan header probing, and on-demand local keyframe stepping.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::core::models::{ExportJobConfig, MediaGenerationId, MediaInfo};
 use crate::engine::WorkerMessage;
 use crate::engine::export_runner::spawn_export_worker;
-use crate::engine::probe::spawn_probe_worker;
-use crate::engine::thumbnails::spawn_thumbnail_worker;
-use crate::engine::waveform::spawn_waveform_worker;
+use crate::engine::probe::{
+    find_next_keyframe_cancellable, find_preceding_keyframe_cancellable, spawn_probe_worker,
+};
 
 /// Generation-verified events delivered from `MediaCoordinator::poll` to the UI shell.
 #[derive(Debug)]
 pub enum CoordinatorEvent {
     ProbeLoaded(Arc<MediaInfo>),
     ProbeFailed(String),
-    ThumbnailsReady {
-        generation: MediaGenerationId,
-        frames: Vec<(f64, Vec<u8>, u32, u32)>,
-    },
-    WaveformProgress {
-        peaks: Vec<f32>,
-        finished: bool,
-    },
-    ExportProgress {
-        fraction: f32,
-        status: String,
-    },
+    KeyframeStepped(f64),
+    ExportProgress { fraction: f32, status: String },
     ExportFinished(Result<Vec<PathBuf>, String>),
 }
 
-/// Owns background media worker orchestration so `VmaxCutApp` never touches channels,
-/// generation numbers, or `AtomicBool` cancellation flags directly.
+/// Owns background media worker orchestration under Zero-Full-Scan (ADR-0004):
+/// opening a file triggers only a header+chapters probe, never full-file scans.
 pub struct MediaCoordinator {
     generation: MediaGenerationId,
     media_cancel: Arc<AtomicBool>,
@@ -66,7 +57,7 @@ impl MediaCoordinator {
         self.generation
     }
 
-    /// Cancel any in-flight media workers, bump `MediaGenerationId`, and spawn a new probe worker.
+    /// Cancel any in-flight media workers, bump `MediaGenerationId`, and spawn a header-only probe.
     pub fn begin_media_load(&mut self, path: PathBuf, ctx: egui::Context) -> MediaGenerationId {
         self.media_cancel.store(true, Ordering::Release);
         self.generation = self.generation.next();
@@ -80,6 +71,35 @@ impl MediaCoordinator {
             ctx,
         );
         self.generation
+    }
+
+    /// Spawn an on-demand local keyframe lookup around `from_sec` without scanning the whole file.
+    pub fn request_keyframe_step(
+        &self,
+        path: PathBuf,
+        from_sec: f64,
+        forward: bool,
+        ctx: egui::Context,
+    ) {
+        let generation = self.generation;
+        let cancel = Arc::clone(&self.media_cancel);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            let found = if forward {
+                find_next_keyframe_cancellable(&path, from_sec, &cancel)
+            } else {
+                find_preceding_keyframe_cancellable(&path, (from_sec - 0.05).max(0.0), &cancel)
+            };
+            if let Ok(Some(target_sec)) = found
+                && !cancel.load(Ordering::Acquire)
+            {
+                let _ = tx.send(WorkerMessage::KeyframeStepped {
+                    generation,
+                    target_sec,
+                });
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Start a new background export job with a fresh cancellation token.
@@ -104,9 +124,8 @@ impl MediaCoordinator {
         self.export_cancel.store(true, Ordering::Release);
     }
 
-    /// Drain worker messages, drop stale-generation results, automatically fan out thumbnail &
-    /// waveform workers after a successful probe, and return clean UI events.
-    pub fn poll(&mut self, cache_max_bytes: u64, ctx: &egui::Context) -> Vec<CoordinatorEvent> {
+    /// Drain worker messages, drop stale-generation results, and return clean UI events.
+    pub fn poll(&mut self) -> Vec<CoordinatorEvent> {
         let mut events = Vec::new();
         while let Ok(msg) = self.worker_rx.try_recv() {
             match msg {
@@ -115,46 +134,18 @@ impl MediaCoordinator {
                         continue;
                     }
                     match result {
-                        Ok(info) => {
-                            let path = info.path.clone();
-                            let dur = info.duration;
-                            spawn_thumbnail_worker(
-                                path.clone(),
-                                dur,
-                                cache_max_bytes,
-                                generation,
-                                Arc::clone(&self.media_cancel),
-                                self.worker_tx.clone(),
-                                ctx.clone(),
-                            );
-                            spawn_waveform_worker(
-                                path,
-                                dur,
-                                generation,
-                                Arc::clone(&self.media_cancel),
-                                self.worker_tx.clone(),
-                                ctx.clone(),
-                            );
-                            events.push(CoordinatorEvent::ProbeLoaded(info));
-                        }
+                        Ok(info) => events.push(CoordinatorEvent::ProbeLoaded(info)),
                         Err(e) => events.push(CoordinatorEvent::ProbeFailed(e)),
                     }
                 }
-                WorkerMessage::ThumbnailsReady { generation, frames } => {
-                    if generation != self.generation {
-                        continue;
-                    }
-                    events.push(CoordinatorEvent::ThumbnailsReady { generation, frames });
-                }
-                WorkerMessage::WaveformProgress {
+                WorkerMessage::KeyframeStepped {
                     generation,
-                    peaks,
-                    finished,
+                    target_sec,
                 } => {
                     if generation != self.generation {
                         continue;
                     }
-                    events.push(CoordinatorEvent::WaveformProgress { peaks, finished });
+                    events.push(CoordinatorEvent::KeyframeStepped(target_sec));
                 }
                 WorkerMessage::ExportProgress { fraction, status } => {
                     events.push(CoordinatorEvent::ExportProgress { fraction, status });
@@ -177,13 +168,11 @@ mod tests {
         let mut coord = MediaCoordinator::new();
         coord.generation = MediaGenerationId(2);
 
-        // Stale generation 1 waveform & probe error must be dropped
         coord
             .worker_tx
-            .send(WorkerMessage::WaveformProgress {
+            .send(WorkerMessage::KeyframeStepped {
                 generation: MediaGenerationId(1),
-                peaks: vec![0.5],
-                finished: true,
+                target_sec: 10.0,
             })
             .unwrap();
         coord
@@ -193,24 +182,18 @@ mod tests {
                 result: Err("stale error".to_string()),
             })
             .unwrap();
-        // Current generation 2 waveform must pass through
         coord
             .worker_tx
-            .send(WorkerMessage::WaveformProgress {
+            .send(WorkerMessage::KeyframeStepped {
                 generation: MediaGenerationId(2),
-                peaks: vec![0.8],
-                finished: false,
+                target_sec: 42.5,
             })
             .unwrap();
 
-        let ctx = egui::Context::default();
-        let events = coord.poll(64 * 1024 * 1024, &ctx);
+        let events = coord.poll();
         assert_eq!(events.len(), 1);
         match &events[0] {
-            CoordinatorEvent::WaveformProgress { peaks, finished } => {
-                assert_eq!(peaks, &vec![0.8]);
-                assert!(!finished);
-            }
+            CoordinatorEvent::KeyframeStepped(t) => assert!((*t - 42.5).abs() < 1e-6),
             other => panic!("unexpected event: {other:?}"),
         }
     }

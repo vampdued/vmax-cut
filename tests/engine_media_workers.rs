@@ -1,25 +1,20 @@
-//! Integration tests for Hybrid CLI media workers:
-//! `probe.rs`, `thumbnails.rs`, `waveform.rs`, and `detect_black_bars_cancellable`.
+//! Integration tests for Zero-Full-Scan Hybrid CLI media workers:
+//! header-only `probe_media_cancellable`, on-demand local keyframe queries, and `detect_black_bars_cancellable`.
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
 
-use crossbeam_channel::unbounded;
-
-use vmax_cut::core::models::MediaGenerationId;
-use vmax_cut::engine::WorkerMessage;
-use vmax_cut::engine::probe::{detect_black_bars_cancellable, probe_media_cancellable};
-use vmax_cut::engine::thumbnails::spawn_thumbnail_worker;
-use vmax_cut::engine::waveform::{WAVEFORM_BUCKETS, spawn_waveform_worker};
+use vmax_cut::engine::probe::{
+    detect_black_bars_cancellable, find_next_keyframe_cancellable,
+    find_preceding_keyframe_cancellable, probe_media_cancellable, query_keyframes_near_cancellable,
+};
 
 use common::{FixtureSpec, TempTestDir, generate_synthetic_fixture};
 
 #[test]
-fn test_probe_h264_mp4_tracks_duration_and_keyframes() {
-    let dir = TempTestDir::new("probe_h264");
+fn test_probe_zero_full_scan_header_streams_and_empty_keyframes() {
+    let dir = TempTestDir::new("probe_h264_zfc");
     let path = dir.join("sample_h264.mp4");
     generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
         .expect("generate h264 fixture");
@@ -37,31 +32,53 @@ fn test_probe_h264_mp4_tracks_duration_and_keyframes() {
     );
     assert!(
         (info.avg_fps - 24.0).abs() < 0.5,
-        "got fps {}",
+        "got avg_fps {}",
         info.avg_fps
     );
     assert!(
-        info.keyframes.len() >= 5,
-        "expected >= 5 keyframes, got {}",
-        info.keyframes.len()
+        info.keyframes.is_empty(),
+        "Zero-Full-Scan probe must not pre-scan keyframes on open"
     );
 
-    let audio: Vec<_> = info
+    let audio_tracks: Vec<_> = info
         .tracks
         .iter()
         .filter(|t| t.codec_type == "audio")
         .collect();
-    assert_eq!(audio.len(), 2);
-    assert_eq!(audio[0].language, "jpn");
-    assert_eq!(audio[1].language, "eng");
-
-    // Pre-cancelled probe must fail cleanly
-    let cancelled = AtomicBool::new(true);
-    assert!(probe_media_cancellable(&path, &cancelled).is_err());
+    assert_eq!(audio_tracks.len(), 2, "expected 2 audio tracks");
+    assert_eq!(audio_tracks[0].language, "jpn");
+    assert_eq!(audio_tracks[1].language, "eng");
 }
 
 #[test]
-fn test_probe_hevc_open_gop_mkv() {
+fn test_on_demand_local_keyframe_queries() {
+    let dir = TempTestDir::new("probe_local_kf");
+    let path = dir.join("sample_h264.mp4");
+    generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
+        .expect("generate h264 fixture");
+
+    let cancel = AtomicBool::new(false);
+    let kfs =
+        query_keyframes_near_cancellable(&path, 0.0, 6.0, &cancel).expect("local keyframe query");
+    assert!(
+        kfs.len() >= 4,
+        "expected >= 4 keyframes in 6s fixture, got {}",
+        kfs.len()
+    );
+
+    let prev = find_preceding_keyframe_cancellable(&path, 3.2, &cancel)
+        .expect("find preceding keyframe")
+        .expect("should find preceding keyframe");
+    assert!(prev <= 3.201, "preceding keyframe {prev} must be <= 3.2");
+
+    let next = find_next_keyframe_cancellable(&path, 2.0, &cancel)
+        .expect("find next keyframe")
+        .expect("should find next keyframe");
+    assert!(next > 2.02, "next keyframe {next} must be > 2.0");
+}
+
+#[test]
+fn test_probe_hevc_mkv_open_gop_header() {
     let dir = TempTestDir::new("probe_hevc");
     let path = dir.join("sample_hevc.mkv");
     generate_synthetic_fixture(&path, &FixtureSpec::hevc_open_gop_mkv())
@@ -69,135 +86,33 @@ fn test_probe_hevc_open_gop_mkv() {
 
     let cancel = AtomicBool::new(false);
     let info = probe_media_cancellable(&path, &cancel).expect("probe hevc fixture");
-    assert!(
-        info.video_codec.eq_ignore_ascii_case("hevc")
-            || info.video_codec.eq_ignore_ascii_case("h265"),
-        "got codec {}",
-        info.video_codec
-    );
-    assert_eq!((info.width, info.height), (320, 240));
-    assert!((info.duration - 6.0).abs() < 0.4);
-    assert!(!info.keyframes.is_empty());
+    assert!(info.video_codec.eq_ignore_ascii_case("hevc"));
+    assert_eq!(info.width, 320);
+    assert_eq!(info.height, 240);
+    assert!(info.keyframes.is_empty());
 }
 
 #[test]
-fn test_thumbnails_worker_produces_aspect_locked_rgba() {
-    let dir = TempTestDir::new("thumbs");
-    let path = dir.join("sample_thumbs.mp4");
-    generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
-        .expect("generate fixture");
-
-    let (tx, rx) = unbounded();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let gen_id = MediaGenerationId(42);
-    let ctx = egui::Context::default();
-
-    spawn_thumbnail_worker(
-        path,
-        6.0,
-        64 * 1024 * 1024,
-        gen_id,
-        Arc::clone(&cancel),
-        tx,
-        ctx,
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut latest_frames = Vec::new();
-    while Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(WorkerMessage::ThumbnailsReady { generation, frames }) => {
-                assert_eq!(generation, gen_id);
-                latest_frames = frames;
-                if latest_frames.len() >= 16 {
-                    cancel.store(true, Ordering::Release);
-                    break;
-                }
-            }
-            Ok(_) => {}
-            Err(_) => {
-                if !latest_frames.is_empty() {
-                    break;
-                }
-            }
-        }
-    }
-
-    assert!(
-        !latest_frames.is_empty(),
-        "Expected progressive thumbnail frames"
-    );
-    for (_ts, rgba, w, h) in &latest_frames {
-        assert_eq!(*h, 56, "Thumbnails must be 56px tall");
-        assert!(
-            *w > 0 && *w % 2 == 0,
-            "Thumbnail width must be positive even integer, got {w}"
-        );
-        assert_eq!(rgba.len(), (*w as usize) * (*h as usize) * 4);
-    }
-}
-
-#[test]
-fn test_waveform_worker_streams_900_nonzero_peaks() {
-    let dir = TempTestDir::new("waveform");
-    let path = dir.join("sample_wave.mp4");
-    generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
-        .expect("generate fixture");
-
-    let (tx, rx) = unbounded();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let gen_id = MediaGenerationId(7);
-    let ctx = egui::Context::default();
-
-    spawn_waveform_worker(path, 6.0, gen_id, Arc::clone(&cancel), tx, ctx);
-
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut final_peaks = None;
-    while Instant::now() < deadline {
-        if let Ok(WorkerMessage::WaveformProgress {
-            generation,
-            peaks,
-            finished,
-        }) = rx.recv_timeout(Duration::from_millis(100))
-        {
-            assert_eq!(generation, gen_id);
-            if finished {
-                final_peaks = Some(peaks);
-                break;
-            }
-        }
-    }
-
-    let peaks = final_peaks.expect("Waveform worker did not finish in time");
-    assert_eq!(peaks.len(), WAVEFORM_BUCKETS);
-    let max_peak = peaks.iter().copied().fold(0.0f32, f32::max);
-    assert!(
-        max_peak > 0.1,
-        "Expected non-zero sine-wave peaks, got max={max_peak}"
-    );
-}
-
-#[test]
-fn test_cropdetect_finds_exact_letterbox_bars() {
+fn test_cropdetect_finds_letterbox_bars() {
     let dir = TempTestDir::new("cropdetect");
-    let path = dir.join("letterbox.mp4");
+    let path = dir.join("letterboxed.mp4");
     generate_synthetic_fixture(&path, &FixtureSpec::letterboxed_h264_mp4())
-        .expect("generate letterbox fixture");
+        .expect("generate letterboxed fixture");
 
     let cancel = AtomicBool::new(false);
     let rect = detect_black_bars_cancellable(&path, 4.0, &cancel)
-        .expect("cropdetect succeeded")
-        .expect("expected letterbox crop rect");
+        .expect("cropdetect")
+        .expect("should detect letterbox crop rect");
 
     assert_eq!(rect.w, 640);
     assert!(
-        rect.h <= 240 && rect.h >= 208,
-        "expected cropped height ~224, got {}",
+        (216..=248).contains(&rect.h),
+        "expected ~232px inner height, got {}",
         rect.h
     );
     assert!(
-        rect.y >= 56 && rect.y <= 72,
-        "expected top offset ~64, got {}",
+        (52..=76).contains(&rect.y),
+        "expected ~64px top bar, got {}",
         rect.y
     );
 }

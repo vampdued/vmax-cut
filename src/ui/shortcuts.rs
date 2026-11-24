@@ -10,6 +10,8 @@ pub enum ShortcutAction {
     SeekRelative(i32),
     JumpStart,
     JumpEnd,
+    PrevKeyframe,
+    NextKeyframe,
     PrevBoundary,
     NextBoundary,
     MarkIn,
@@ -18,7 +20,7 @@ pub enum ShortcutAction {
     SplitAtPlayhead,
     MergeSelected,
     DeleteSelected,
-    PlaySelectedClip,
+    PlaySelectedSegment,
     PreviewAll,
     ZoomIn,
     ZoomOut,
@@ -32,13 +34,11 @@ pub enum ShortcutAction {
     ToggleSnap,
     SelectAll,
     ToggleSelectedExport,
-    CycleWorkspaceLayout,
 }
 
 /// Poll keyboard input and return a single editing action if no text input holds keyboard focus.
 pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
     if ctx.wants_keyboard_input() {
-        // Pressing Esc inside a text input clears focus instead of canceling the In point.
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::NULL));
         }
@@ -48,6 +48,7 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
     ctx.input(|i| {
         let ctrl = i.modifiers.command || i.modifiers.ctrl;
         let shift = i.modifiers.shift;
+        let alt = i.modifiers.alt;
 
         if ctrl && i.key_pressed(Key::Z) {
             return Some(if shift {
@@ -90,7 +91,14 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
             return Some(ShortcutAction::ZoomReset);
         }
 
-        if ctrl {
+        if alt && i.key_pressed(Key::ArrowLeft) {
+            return Some(ShortcutAction::PrevKeyframe);
+        }
+        if alt && i.key_pressed(Key::ArrowRight) {
+            return Some(ShortcutAction::NextKeyframe);
+        }
+
+        if ctrl || alt {
             return None;
         }
 
@@ -142,14 +150,11 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         if i.key_pressed(Key::X) {
             return Some(ShortcutAction::ToggleSelectedExport);
         }
-        if i.key_pressed(Key::Tab) {
-            return Some(ShortcutAction::CycleWorkspaceLayout);
-        }
         if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
             return Some(ShortcutAction::DeleteSelected);
         }
         if i.key_pressed(Key::Enter) {
-            return Some(ShortcutAction::PlaySelectedClip);
+            return Some(ShortcutAction::PlaySelectedSegment);
         }
         if i.key_pressed(Key::F5) {
             return Some(ShortcutAction::PreviewAll);

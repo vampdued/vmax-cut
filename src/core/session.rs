@@ -7,7 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::core::models::{CutMode, Segment};
+use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 use crate::core::timecode::{SnapDirection, clamp_time, snap_to_nearest_keyframe};
 use crate::core::undo::{UndoCommand, UndoStack};
@@ -161,15 +161,6 @@ impl EditingSession {
             .find(|&b| b > time_pos + 0.05)
     }
 
-    /// Export all segments to CSV and return the number of exported clips.
-    pub fn export_csv_to_file(&self, path: &Path) -> Result<usize, String> {
-        if self.store.is_empty() {
-            return Err("No clips to export.".to_string());
-        }
-        self.store.export_csv(path)?;
-        Ok(self.store.len())
-    }
-
     /// Replace segments and select the first clip (used by automated screenshot/demo harness).
     pub fn load_demo_segments(&mut self, segments: Vec<Segment>) {
         self.store.replace_all(segments);
@@ -300,19 +291,52 @@ impl EditingSession {
         Ok(())
     }
 
-    /// Import segments from CSV via an undoable `Replace` command.
-    pub fn import_csv_from_file(&mut self, path: &Path, fps: f64) -> Result<usize, String> {
-        let imported = SegmentStore::parse_csv(path, fps)?;
-        let count = imported.len();
-        let clip_word = if count == 1 { "Clip" } else { "Clips" };
-        let cmd = UndoCommand::Replace {
-            label: format!("Import {count} CSV {clip_word}"),
-            new_segments: imported,
-            old_segments: Vec::new(),
+    /// Import container chapters as named Segments via one undoable batch command,
+    /// skipping any chapter whose start timestamp already exists within 0.5s.
+    pub fn import_chapters(
+        &mut self,
+        chapters: &[ChapterInfo],
+        duration: f64,
+    ) -> Result<usize, String> {
+        let mut cmds = Vec::new();
+        for ch in chapters {
+            let s = clamp_time(ch.start_sec, duration);
+            let e = clamp_time(ch.end_sec, duration);
+            if e - s < MIN_SEGMENT_DURATION {
+                continue;
+            }
+            let already_present = self
+                .store
+                .segments()
+                .iter()
+                .any(|seg| (seg.start_sec - s).abs() < 0.5);
+            if already_present {
+                continue;
+            }
+            let color = self.store.next_color();
+            let seg = Segment::new(s, e, color, &ch.title);
+            cmds.push(UndoCommand::Add {
+                segment: seg,
+                index: None,
+            });
+        }
+        let added = cmds.len();
+        if added == 0 {
+            return Ok(0);
+        }
+        let label = if added == 1 {
+            "Import 1 Chapter".to_string()
+        } else {
+            format!("Import {added} Chapters")
         };
-        self.undo.push(cmd, &mut self.store)?;
-        self.selected_uids.clear();
-        Ok(self.store.len())
+        self.undo.push(
+            UndoCommand::Batch {
+                label,
+                commands: cmds,
+            },
+            &mut self.store,
+        )?;
+        Ok(added)
     }
 
     /// Mark an In point (optionally snapped to the nearest preceding keyframe).
@@ -395,7 +419,44 @@ impl EditingSession {
         Ok(merged_uid)
     }
 
-    /// Delete all currently selected clips and clear the selection.
+    /// Undoably delete a single segment by UID.
+    pub fn delete_segment_by_uid(&mut self, uid: &str) -> Result<(), String> {
+        self.undo.push(
+            UndoCommand::Delete {
+                uids: vec![uid.to_string()],
+                removed: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        self.selected_uids.remove(uid);
+        Ok(())
+    }
+
+    /// Undoably enable export checkboxes for the given UIDs (`Check shown` filter action).
+    pub fn enable_segments(&mut self, uids: &[String]) -> Result<usize, String> {
+        let mut states = Vec::new();
+        for uid in uids {
+            if let Some((_, seg)) = self.store.get_by_uid(uid)
+                && !seg.enabled
+            {
+                states.push((uid.clone(), true));
+            }
+        }
+        let n = states.len();
+        if n == 0 {
+            return Ok(0);
+        }
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label: format!("Check {n} Filtered Segments"),
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        Ok(n)
+    }
+
     pub fn delete_selected(&mut self) -> Result<usize, String> {
         if self.selected_uids.is_empty() {
             return Ok(0);
@@ -476,9 +537,9 @@ impl EditingSession {
         };
         let next = !seg.enabled;
         let label = if next {
-            "Include Clip in Export".to_string()
+            "Include Segment in Export".to_string()
         } else {
-            "Exclude Clip from Export".to_string()
+            "Exclude Segment from Export".to_string()
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -507,7 +568,7 @@ impl EditingSession {
         let states: Vec<(String, bool)> = selected.into_iter().map(|(u, _)| (u, target)).collect();
         let count = states.len();
         let verb = if target { "Include" } else { "Exclude" };
-        let noun = if count == 1 { "Clip" } else { "Clips" };
+        let noun = if count == 1 { "Segment" } else { "Segments" };
         self.undo.push(
             UndoCommand::SetEnabled {
                 label: format!("{verb} {count} {noun}"),
@@ -533,9 +594,9 @@ impl EditingSession {
         }
         let count = states.len();
         let label = if enabled {
-            "Include All Clips".to_string()
+            "Include All Segments".to_string()
         } else {
-            "Exclude All Clips".to_string()
+            "Exclude All Segments".to_string()
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -587,7 +648,7 @@ impl EditingSession {
         }
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: "Export Only This Clip".to_string(),
+                label: "Export Only This Segment".to_string(),
                 states,
                 previous: Vec::new(),
             },
@@ -615,7 +676,7 @@ impl EditingSession {
         let count = cmds.len();
         let label = format!(
             "Recolor {count} {}",
-            if count == 1 { "Clip" } else { "Clips" }
+            if count == 1 { "Segment" } else { "Segments" }
         );
         self.undo.push(
             UndoCommand::Batch {
@@ -646,6 +707,11 @@ impl EditingSession {
         self.playback_queue.clear();
         self.playback_queue.push_back((s, e));
         Some(s)
+    }
+
+    /// Returns true while a single-clip or Preview All playback queue is active.
+    pub fn is_preview_active(&self) -> bool {
+        !self.playback_queue.is_empty()
     }
 
     /// Queue all active export ranges for sequential preview and return the first start timestamp.
@@ -871,5 +937,30 @@ mod tests {
         // Boundary navigation
         assert_eq!(session.prev_boundary(10.0), Some(6.0));
         assert_eq!(session.next_boundary(10.0), Some(60.0));
+    }
+
+    #[test]
+    fn test_import_chapters_adds_unique_and_is_undoable() {
+        let mut session = EditingSession::new();
+        let chapters = vec![
+            ChapterInfo {
+                title: "Opening".into(),
+                start_sec: 0.0,
+                end_sec: 120.0,
+            },
+            ChapterInfo {
+                title: "Song 1".into(),
+                start_sec: 120.0,
+                end_sec: 360.0,
+            },
+        ];
+        assert_eq!(session.import_chapters(&chapters, 600.0).unwrap(), 2);
+        assert_eq!(session.segment_count(), 2);
+        assert_eq!(session.segments()[1].name, "Song 1");
+
+        assert_eq!(session.import_chapters(&chapters, 600.0).unwrap(), 0);
+
+        session.undo().unwrap();
+        assert_eq!(session.segment_count(), 0);
     }
 }

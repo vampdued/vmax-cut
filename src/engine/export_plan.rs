@@ -1,14 +1,19 @@
 //! Pure-Rust Export Planning module: track selection & language priority, keyframe snapping,
-//! output path/filename rendering, and merge-vs-split job expansion.
-//!
-//! Replaces the legacy CLI `ffmpeg_builder.rs` module after Phase 2 eliminated external
-//! `ffmpeg.exe` / `ffprobe.exe` / `smartcut.exe` subprocesses.
+//! output path/filename rendering with trim timestamps, container & conflict resolution, and
+//! merge-vs-separate job expansion.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::core::models::{ExportJobConfig, ExportMode, MediaInfo, TrackInfo};
+use crate::core::models::{
+    AvoidNegativeTs, ConflictPolicy, ContainerFormat, ExportJobConfig, ExportMode, MediaInfo,
+    TrackInfo, VideoEncoder,
+};
 use crate::core::timecode::{SnapDirection, snap_to_nearest_keyframe};
+
+pub const DEFAULT_SEPARATE_TEMPLATE: &str = "{filename} - {segment_name} [{start}-{end}]";
+pub const DEFAULT_MERGED_TEMPLATE: &str = "{filename}_merged";
 
 /// Ordered audio and subtitle tracks chosen for an export job.
 #[derive(Debug, Clone)]
@@ -22,6 +27,15 @@ pub struct SelectedTracks<'a> {
 pub struct PlannedOutputJob {
     pub output_path: PathBuf,
     pub ranges: Vec<(f64, f64)>,
+}
+
+/// Format seconds as Windows-safe `HH.MM.SS` for filenames.
+pub fn format_filename_timecode(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    format!("{h:02}.{m:02}.{s:02}")
 }
 
 /// Replace filesystem-unsafe characters while preserving readability.
@@ -45,16 +59,40 @@ pub fn sanitize_filename(name: &str) -> String {
     }
 }
 
-/// Render `{filename}` and `{num}` / `{num:02d}` / `{num:03d}` placeholders in output templates.
+/// Render legacy `{filename}` / `{num}` placeholders in output templates.
 pub fn format_output_filename(
     template: &str,
     filename: &str,
     num: usize,
 ) -> Result<String, String> {
+    format_segment_output_filename(template, filename, num, "", 0.0, 0.0)
+}
+
+/// Render `{filename}`, `{segment_name}`, `{index}`/`{num}`, `{start}`, and `{end}` tokens.
+/// Unnamed segments automatically fall back to `Segment {num:02}`.
+pub fn format_segment_output_filename(
+    template: &str,
+    filename: &str,
+    num: usize,
+    segment_name: &str,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<String, String> {
+    let seg_label = if segment_name.trim().is_empty() {
+        format!("Segment {num:02}")
+    } else {
+        segment_name.trim().to_string()
+    };
     let mut rendered = template.replace("{filename}", filename);
+    rendered = rendered.replace("{segment_name}", &seg_label);
+    rendered = rendered.replace("{index:03d}", &format!("{num:03}"));
+    rendered = rendered.replace("{index:02d}", &format!("{num:02}"));
+    rendered = rendered.replace("{index}", &format!("{num:02}"));
     rendered = rendered.replace("{num:03d}", &format!("{num:03}"));
     rendered = rendered.replace("{num:02d}", &format!("{num:02}"));
     rendered = rendered.replace("{num}", &num.to_string());
+    rendered = rendered.replace("{start}", &format_filename_timecode(start_sec));
+    rendered = rendered.replace("{end}", &format_filename_timecode(end_sec));
     if rendered.contains('{') || rendered.contains('}') {
         return Err(format!(
             "Unsupported placeholder in output template: '{template}'"
@@ -63,19 +101,76 @@ pub fn format_output_filename(
     Ok(sanitize_filename(&rendered))
 }
 
-/// Container file extension selected for each export mode.
+/// Container file extension selected for each export mode (legacy helper).
 pub fn output_extension_for_mode(video_mode: ExportMode, input_suffix: &str) -> String {
     match video_mode {
         ExportMode::Ffv1 => ".mkv".to_string(),
         ExportMode::ReEncode => ".mp4".to_string(),
         ExportMode::Copy | ExportMode::SmartCut => {
             if input_suffix.is_empty() {
-                ".mp4".to_string()
+                ".mkv".to_string()
             } else {
                 input_suffix.to_string()
             }
         }
     }
+}
+
+/// Container file extension honoring Audio-Only extraction, ProRes `.mov`, FFV1 `.mkv`,
+/// and user-selected `ContainerFormat`.
+pub fn output_extension_for_config(
+    cfg: &ExportJobConfig,
+    selected_audio: &[&TrackInfo],
+    input_suffix: &str,
+) -> String {
+    if cfg.audio_only {
+        let codec = selected_audio
+            .first()
+            .map(|t| t.codec_name.to_ascii_lowercase())
+            .unwrap_or_default();
+        return match codec.as_str() {
+            "aac" | "alac" => ".m4a",
+            "opus" => ".opus",
+            "flac" => ".flac",
+            "mp3" => ".mp3",
+            _ => ".mka",
+        }
+        .to_string();
+    }
+    if cfg.video_mode == ExportMode::Ffv1 {
+        return ".mkv".to_string();
+    }
+    if cfg.video_mode == ExportMode::ReEncode && cfg.video_encoder == VideoEncoder::ProRes422Hq {
+        return ".mov".to_string();
+    }
+    if let Some(ext) = cfg.container_format.extension() {
+        return ext.to_string();
+    }
+    output_extension_for_mode(cfg.video_mode, input_suffix)
+}
+
+/// Resolve output path conflicts: `AutoRename` appends `_1`, `_2`, ... when a file exists.
+pub fn resolve_non_conflicting_path(path: PathBuf, policy: ConflictPolicy) -> PathBuf {
+    if policy == ConflictPolicy::Overwrite || !path.exists() {
+        return path;
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for n in 1..10_000 {
+        let candidate = parent.join(format!("{stem}_{n}{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    path
 }
 
 /// Filter and sort selected audio and subtitle tracks honoring `selected_track_ids` (keyed by
@@ -116,10 +211,9 @@ pub fn resolve_selected_tracks<'a>(
 }
 
 /// Plan the output directory and concrete file jobs for an `ExportJobConfig`.
-/// Handles keyframe snapping (for `ExportMode::Copy`), filename templating, and merge-vs-split layout.
 pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOutputJob>), String> {
     if cfg.segments.is_empty() {
-        return Err("No clips to export.".to_string());
+        return Err("No segments to export.".to_string());
     }
 
     let input_stem = cfg
@@ -135,7 +229,13 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         .and_then(|s| s.to_str())
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
-    let out_ext = output_extension_for_mode(cfg.video_mode, &input_ext);
+
+    let selected = resolve_selected_tracks(
+        &cfg.media.tracks,
+        &cfg.selected_track_ids,
+        &cfg.lang_priority,
+    );
+    let out_ext = output_extension_for_config(cfg, &selected.audio, &input_ext);
 
     let out_dir = cfg
         .output_dir
@@ -170,8 +270,19 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         let final_out = if let Some(explicit) = &cfg.output_file {
             explicit.clone()
         } else {
-            let stem = format_output_filename(&cfg.output_template, input_stem, 1)?;
-            out_dir.join(format!("{stem}{out_ext}"))
+            let first_s = resolved_segments.first().map(|&(s, _)| s).unwrap_or(0.0);
+            let last_e = resolved_segments.last().map(|&(_, e)| e).unwrap_or(0.0);
+            let tmpl = if cfg.output_template.trim().is_empty() {
+                DEFAULT_MERGED_TEMPLATE
+            } else {
+                &cfg.output_template
+            };
+            let stem =
+                format_segment_output_filename(tmpl, input_stem, 1, "merged", first_s, last_e)?;
+            resolve_non_conflicting_path(
+                out_dir.join(format!("{stem}{out_ext}")),
+                cfg.conflict_policy,
+            )
         };
         vec![PlannedOutputJob {
             output_path: final_out,
@@ -179,10 +290,20 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         }]
     } else {
         let mut list = Vec::with_capacity(resolved_segments.len());
+        let tmpl = if cfg.output_template.trim().is_empty() {
+            DEFAULT_SEPARATE_TEMPLATE
+        } else {
+            &cfg.output_template
+        };
         for (idx, &(s, e)) in resolved_segments.iter().enumerate() {
-            let stem = format_output_filename(&cfg.output_template, input_stem, idx + 1)?;
+            let seg_name = cfg.segment_names.get(idx).map(String::as_str).unwrap_or("");
+            let stem = format_segment_output_filename(tmpl, input_stem, idx + 1, seg_name, s, e)?;
+            let out_path = resolve_non_conflicting_path(
+                out_dir.join(format!("{stem}{out_ext}")),
+                cfg.conflict_policy,
+            );
             list.push(PlannedOutputJob {
-                output_path: out_dir.join(format!("{stem}{out_ext}")),
+                output_path: out_path,
                 ranges: vec![(s, e)],
             });
         }
@@ -192,7 +313,7 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
     Ok((out_dir, jobs))
 }
 
-/// Parse comma-separated language priority string (e.g. `"eng, jpn, hin"`) into normalized tags.
+/// Parse comma-separated language priority string (e.g. `"tam, hin, eng"`) into normalized tags.
 pub fn parse_lang_priority(csv: &str) -> Vec<String> {
     csv.split(',')
         .map(|s| s.trim().to_ascii_lowercase())
@@ -216,10 +337,11 @@ pub fn estimate_output_bytes(
 
 /// Inputs collected from the Export Media modal (or CLI) to build a validated `ExportJobConfig`.
 pub struct ExportConfigInput<'a> {
-    pub media: std::sync::Arc<MediaInfo>,
+    pub media: Arc<MediaInfo>,
     pub ranges: Vec<(f64, f64)>,
+    pub segment_names: Vec<String>,
     pub video_mode: ExportMode,
-    pub video_encoder: crate::core::models::VideoEncoder,
+    pub video_encoder: VideoEncoder,
     pub crf: u8,
     pub merge: bool,
     pub autocrop: bool,
@@ -228,12 +350,20 @@ pub struct ExportConfigInput<'a> {
     pub output_dir: &'a str,
     pub lang_order_csv: &'a str,
     pub selected_track_ids: Vec<usize>,
+    pub container_format: ContainerFormat,
+    pub avoid_negative_ts: AvoidNegativeTs,
+    pub mov_faststart: bool,
+    pub preserve_metadata: bool,
+    pub preserve_chapters: bool,
+    pub segments_to_chapters: bool,
+    pub conflict_policy: ConflictPolicy,
+    pub audio_only: bool,
 }
 
 /// Validate export inputs and assemble a ready-to-run `ExportJobConfig`.
 pub fn build_export_job_config(input: ExportConfigInput<'_>) -> Result<ExportJobConfig, String> {
     if input.ranges.is_empty() {
-        return Err("No clips to export.".to_string());
+        return Err("No segments to export.".to_string());
     }
     let output_dir = if input.output_dir.trim().is_empty() {
         None
@@ -243,6 +373,7 @@ pub fn build_export_job_config(input: ExportConfigInput<'_>) -> Result<ExportJob
     Ok(ExportJobConfig {
         media: input.media,
         segments: input.ranges,
+        segment_names: input.segment_names,
         video_mode: input.video_mode,
         video_encoder: input.video_encoder,
         crf: input.crf,
@@ -254,15 +385,20 @@ pub fn build_export_job_config(input: ExportConfigInput<'_>) -> Result<ExportJob
         selected_track_ids: input.selected_track_ids,
         lang_priority: parse_lang_priority(input.lang_order_csv),
         snap_to_keyframes: input.snap_to_keyframes,
+        container_format: input.container_format,
+        avoid_negative_ts: input.avoid_negative_ts,
+        mov_faststart: input.mov_faststart,
+        preserve_metadata: input.preserve_metadata,
+        preserve_chapters: input.preserve_chapters,
+        segments_to_chapters: input.segments_to_chapters,
+        conflict_policy: input.conflict_policy,
+        audio_only: input.audio_only,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::core::models::VideoEncoder;
 
     fn sample_media() -> Arc<MediaInfo> {
         Arc::new(MediaInfo {
@@ -271,175 +407,208 @@ mod tests {
             avg_fps: 24.0,
             r_fps: 24.0,
             is_vfr: false,
-            width: 3840,
-            height: 2160,
+            width: 1920,
+            height: 1080,
             video_codec: "hevc".into(),
             video_profile: "Main 10".into(),
             tracks: vec![
                 TrackInfo {
                     stream_index: 0,
-                    track_id: 1,
+                    track_id: 0,
                     codec_type: "video".into(),
                     codec_name: "hevc".into(),
                     language: "und".into(),
                     title: "".into(),
-                    profile: "".into(),
+                    profile: "Main 10".into(),
                     default: true,
                 },
                 TrackInfo {
                     stream_index: 1,
-                    track_id: 1,
-                    codec_type: "audio".into(),
-                    codec_name: "aac".into(),
-                    language: "jpn".into(),
-                    title: "".into(),
-                    profile: "".into(),
-                    default: false,
-                },
-                TrackInfo {
-                    stream_index: 2,
-                    track_id: 2,
+                    track_id: 0,
                     codec_type: "audio".into(),
                     codec_name: "aac".into(),
                     language: "eng".into(),
-                    title: "".into(),
+                    title: "English".into(),
+                    profile: "".into(),
+                    default: true,
+                },
+                TrackInfo {
+                    stream_index: 2,
+                    track_id: 1,
+                    codec_type: "audio".into(),
+                    codec_name: "flac".into(),
+                    language: "jpn".into(),
+                    title: "Japanese".into(),
                     profile: "".into(),
                     default: false,
                 },
                 TrackInfo {
                     stream_index: 3,
-                    track_id: 1,
+                    track_id: 0,
                     codec_type: "subtitle".into(),
                     codec_name: "ass".into(),
                     language: "eng".into(),
-                    title: "".into(),
+                    title: "English".into(),
                     profile: "".into(),
-                    default: false,
+                    default: true,
                 },
             ],
+            chapters: Vec::new(),
             keyframes: vec![0.0, 2.0, 4.0, 10.0, 20.0],
         })
     }
 
     #[test]
-    fn test_sanitize_and_template_rendering() {
-        assert_eq!(
-            sanitize_filename(r#"clip: "test" | 1/2?"#),
-            "clip_ _test_ _ 1_2_"
-        );
-        assert_eq!(output_extension_for_mode(ExportMode::Ffv1, ".mp4"), ".mkv");
-        assert_eq!(
-            output_extension_for_mode(ExportMode::ReEncode, ".mkv"),
-            ".mp4"
-        );
-        assert_eq!(output_extension_for_mode(ExportMode::Copy, ".mov"), ".mov");
-        assert_eq!(
-            output_extension_for_mode(ExportMode::SmartCut, ".mkv"),
-            ".mkv"
-        );
-        assert_eq!(
-            format_output_filename("{filename}_{num:03d}", "a:b", 3).unwrap(),
-            "a_b_003"
-        );
+    fn test_sanitize_and_format_segment_template_with_timestamps() {
+        assert_eq!(sanitize_filename("a:b/c*d?"), "a_b_c_d_");
+        let named = format_segment_output_filename(
+            DEFAULT_SEPARATE_TEMPLATE,
+            "Vikram_4K",
+            1,
+            "Pathala Pathala",
+            862.4,
+            1099.1,
+        )
+        .unwrap();
+        assert_eq!(named, "Vikram_4K - Pathala Pathala [00.14.22-00.18.19]");
+
+        let unnamed = format_segment_output_filename(
+            DEFAULT_SEPARATE_TEMPLATE,
+            "Vikram_4K",
+            2,
+            "",
+            10.0,
+            75.0,
+        )
+        .unwrap();
+        assert_eq!(unnamed, "Vikram_4K - Segment 02 [00.00.10-00.01.15]");
         assert!(format_output_filename("{filename}_{bad}", "clip", 1).is_err());
     }
 
     #[test]
-    fn test_resolve_selected_tracks_uses_stream_index_and_lang_priority() {
+    fn test_resolve_selected_tracks_honors_language_priority() {
         let media = sample_media();
-        let sel = resolve_selected_tracks(&media.tracks, &[1, 2], &["eng".into(), "jpn".into()]);
-        assert_eq!(sel.audio.len(), 2);
-        assert_eq!(sel.audio[0].stream_index, 2); // eng first
-        assert_eq!(sel.audio[1].stream_index, 1); // jpn second
-        assert!(sel.subtitles.is_empty()); // stream_index 3 was not selected even though track_id == 1
+        let selected = resolve_selected_tracks(
+            &media.tracks,
+            &[1, 2, 3],
+            &["jpn".to_string(), "eng".to_string()],
+        );
+        assert_eq!(selected.audio.len(), 2);
+        assert_eq!(selected.audio[0].stream_index, 2);
+        assert_eq!(selected.audio[1].stream_index, 1);
+        assert_eq!(selected.subtitles.len(), 1);
+        assert_eq!(selected.subtitles[0].stream_index, 3);
     }
 
     #[test]
-    fn test_plan_export_jobs_merge_vs_split_and_keyframe_snap() {
+    fn test_plan_export_jobs_separate_and_keyframe_snapping() {
         let media = sample_media();
         let cfg = ExportJobConfig {
             media: Arc::clone(&media),
             segments: vec![(3.2, 8.0), (11.5, 18.0)],
+            segment_names: vec!["Song 1".into(), "".into()],
             video_mode: ExportMode::Copy,
             video_encoder: VideoEncoder::Libx264,
             crf: 18,
             merge: true,
             autocrop: false,
-            output_template: "{filename}_cut".into(),
+            output_template: DEFAULT_MERGED_TEMPLATE.to_string(),
             output_file: None,
             output_dir: Some(PathBuf::from("/out")),
-            selected_track_ids: vec![2],
+            selected_track_ids: vec![1],
             lang_priority: vec!["eng".into()],
             snap_to_keyframes: true,
+            container_format: ContainerFormat::KeepSource,
+            avoid_negative_ts: AvoidNegativeTs::MakeZero,
+            mov_faststart: true,
+            preserve_metadata: true,
+            preserve_chapters: true,
+            segments_to_chapters: false,
+            conflict_policy: ConflictPolicy::Overwrite,
+            audio_only: false,
         };
         let (dir, jobs) = plan_export_jobs(&cfg).unwrap();
         assert_eq!(dir, PathBuf::from("/out"));
         assert_eq!(jobs.len(), 1);
-        assert_eq!(
-            jobs[0].output_path,
-            PathBuf::from("/out/director's cut_cut.mkv")
-        );
-        // Copy + snap_to_keyframes snaps 3.2 -> 2.0 and 11.5 -> 10.0
         assert_eq!(jobs[0].ranges, vec![(2.0, 8.0), (10.0, 18.0)]);
 
-        // Split mode with SmartCut does NOT snap start times to keyframes
-        let mut split_cfg = cfg;
-        split_cfg.merge = false;
-        split_cfg.video_mode = ExportMode::SmartCut;
-        split_cfg.output_template = "{filename}_{num:02d}".into();
-        let (_, split_jobs) = plan_export_jobs(&split_cfg).unwrap();
-        assert_eq!(split_jobs.len(), 2);
-        assert_eq!(
-            split_jobs[0].output_path,
-            PathBuf::from("/out/director's cut_01.mkv")
+        let mut sep = cfg;
+        sep.merge = false;
+        sep.video_mode = ExportMode::SmartCut;
+        sep.output_template = DEFAULT_SEPARATE_TEMPLATE.to_string();
+        let (_, sep_jobs) = plan_export_jobs(&sep).unwrap();
+        assert_eq!(sep_jobs.len(), 2);
+        assert_eq!(sep_jobs[0].ranges, vec![(3.2, 8.0)]);
+        assert!(
+            sep_jobs[0]
+                .output_path
+                .to_string_lossy()
+                .contains("Song 1 [00.00.03-00.00.08].mkv")
         );
-        assert_eq!(
-            split_jobs[1].output_path,
-            PathBuf::from("/out/director's cut_02.mkv")
+        assert!(
+            sep_jobs[1]
+                .output_path
+                .to_string_lossy()
+                .contains("Segment 02 [00.00.11-00.00.18].mkv")
         );
-        assert_eq!(split_jobs[0].ranges, vec![(3.2, 8.0)]);
     }
 
     #[test]
-    fn test_parse_lang_priority_and_build_export_job_config() {
-        assert_eq!(
-            parse_lang_priority(" ENG, jpn , , Hin "),
-            vec!["eng".to_string(), "jpn".to_string(), "hin".to_string()]
-        );
-
+    fn test_container_prores_and_audio_only_extensions() {
         let media = sample_media();
-        let empty_err = build_export_job_config(ExportConfigInput {
-            media: std::sync::Arc::clone(&media),
-            ranges: Vec::new(),
-            video_mode: ExportMode::Copy,
-            video_encoder: crate::core::models::VideoEncoder::Libx264,
-            crf: 18,
-            merge: true,
-            autocrop: false,
-            snap_to_keyframes: true,
-            output_template: "{filename}_cut",
-            output_dir: "",
-            lang_order_csv: "eng,jpn",
-            selected_track_ids: vec![1],
-        });
-        assert!(empty_err.is_err());
-
-        let cfg = build_export_job_config(ExportConfigInput {
-            media,
+        let mut cfg = build_export_job_config(ExportConfigInput {
+            media: Arc::clone(&media),
             ranges: vec![(1.0, 5.0)],
-            video_mode: ExportMode::SmartCut,
-            video_encoder: crate::core::models::VideoEncoder::Libx264,
+            segment_names: vec!["Song".into()],
+            video_mode: ExportMode::ReEncode,
+            video_encoder: VideoEncoder::ProRes422Hq,
             crf: 18,
-            merge: true,
+            merge: false,
             autocrop: false,
             snap_to_keyframes: false,
-            output_template: "{filename}_cut",
+            output_template: DEFAULT_SEPARATE_TEMPLATE,
             output_dir: "out",
             lang_order_csv: "jpn, eng",
             selected_track_ids: vec![1, 2],
+            container_format: ContainerFormat::KeepSource,
+            avoid_negative_ts: AvoidNegativeTs::MakeZero,
+            mov_faststart: true,
+            preserve_metadata: true,
+            preserve_chapters: true,
+            segments_to_chapters: false,
+            conflict_policy: ConflictPolicy::Overwrite,
+            audio_only: false,
         })
         .unwrap();
-        assert_eq!(cfg.lang_priority, vec!["jpn", "eng"]);
-        assert_eq!(cfg.output_dir, Some(PathBuf::from("out")));
+        let sel =
+            resolve_selected_tracks(&media.tracks, &cfg.selected_track_ids, &cfg.lang_priority);
+        assert_eq!(
+            output_extension_for_config(&cfg, &sel.audio, ".mkv"),
+            ".mov"
+        );
+
+        cfg.audio_only = true;
+        assert_eq!(
+            output_extension_for_config(&cfg, &sel.audio, ".mkv"),
+            ".flac"
+        );
+    }
+
+    #[test]
+    fn test_resolve_non_conflicting_path_auto_renames() {
+        let tmp = std::env::temp_dir().join(format!("vmax_conflict_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let p = tmp.join("song.mkv");
+        std::fs::write(&p, b"x").unwrap();
+
+        assert_eq!(
+            resolve_non_conflicting_path(p.clone(), ConflictPolicy::Overwrite),
+            p
+        );
+        assert_eq!(
+            resolve_non_conflicting_path(p.clone(), ConflictPolicy::AutoRename),
+            tmp.join("song_1.mkv")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

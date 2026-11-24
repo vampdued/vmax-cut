@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-env-changed=MPV_LIB_DIR");
 
     if let Ok(dir) = std::env::var("MPV_LIB_DIR")

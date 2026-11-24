@@ -1,0 +1,10 @@
+[package]
+name = "vmax-ui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Reusable VMAX dark design system, WCAG-verified tokens, Phosphor icons, and panic-free egui 0.31 widgets."
+
+[dependencies]
+egui = "0.31"
+egui-phosphor = "0.9"
