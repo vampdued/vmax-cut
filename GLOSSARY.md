@@ -67,3 +67,11 @@ _Avoid_: Bookmark, cue point
 **Audio-Only Extraction**:
 A secondary utility that exports only the audio stream(s) of marked Segments without video.
 _Avoid_: Rip audio, soundtrack export
+
+**Segments Panel**:
+The resizable right-hand triage pane listing marked Segments, search filter, and active-Segment In/Out trim controls.
+_Avoid_: Sidebar, clip bin, playlist
+
+**Overview Ribbon**:
+The permanently 100%-fit upper timeline strip showing all Segments, Chapter Markers, and the active zoom viewport bracket.
+_Avoid_: Minimap, top timeline, scrubber bar

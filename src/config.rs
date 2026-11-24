@@ -11,6 +11,7 @@ use crate::core::models::{
 };
 
 pub const APP_NAME: &str = "VMAX Cut";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_SLUG: &str = "vmax-cut";
 pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 

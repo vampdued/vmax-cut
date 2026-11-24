@@ -13,6 +13,7 @@ use crate::ui::shortcuts::ShortcutAction;
 pub struct TopBarView<'a> {
     pub has_media: bool,
     pub can_export: bool,
+    pub checked_export_count: usize,
     pub can_undo: bool,
     pub can_redo: bool,
     pub selected_count: usize,
@@ -80,206 +81,108 @@ pub fn show_top_bar(
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open Video / Project...").clicked() {
-                        ui.close_menu();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                theme::menu_bar_trigger(ui, "vmax_menu_file", "File", |ui| {
+                    if theme::menu_item(ui, "Open video / project...", "Ctrl+O", true) {
                         actions.push(TopBarAction::OpenFileDialog);
                     }
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Save Project (Ctrl+S)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Save project", "Ctrl+S", view.has_media) {
                         actions.push(TopBarAction::SaveProject);
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            view.can_export,
-                            egui::Button::new("Export Media... (Ctrl+E)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Export segments...", "Ctrl+E", view.can_export) {
                         actions.push(TopBarAction::OpenExportModal);
                     }
                 });
 
-                ui.menu_button("Edit", |ui| {
-                    if ui
-                        .add_enabled(view.can_undo, egui::Button::new("Undo (Ctrl+Z)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                theme::menu_bar_trigger(ui, "vmax_menu_edit", "Edit", |ui| {
+                    if theme::menu_item(ui, "Undo", "Ctrl+Z", view.can_undo) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::Undo));
                     }
-                    if ui
-                        .add_enabled(view.can_redo, egui::Button::new("Redo (Ctrl+Y)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Redo", "Ctrl+Y", view.can_redo) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::Redo));
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            view.has_media,
-                            egui::Button::new("Select All Segments (Ctrl+A)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Select all segments", "Ctrl+A", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::SelectAll));
                     }
-                    ui.separator();
-                    if ui.button("Settings...").clicked() {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Settings...", "", true) {
                         actions.push(TopBarAction::OpenPreferences);
                     }
                 });
 
-                ui.menu_button("Segments", |ui| {
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Mark In (I)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                theme::menu_bar_trigger(ui, "vmax_menu_segments", "Segments", |ui| {
+                    if theme::menu_item(ui, "Mark In", "I", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::MarkIn));
                     }
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Mark Out (O)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Mark Out", "O", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::MarkOut));
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            view.selected_count == 1,
-                            egui::Button::new("Split at Playhead (S)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Split at playhead", "S", view.selected_count == 1) {
                         actions.push(TopBarAction::SplitSelected);
                     }
-                    if ui
-                        .add_enabled(
-                            view.selected_count >= 2,
-                            egui::Button::new("Merge Selected (M)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Merge selected", "M", view.selected_count >= 2) {
                         actions.push(TopBarAction::MergeSelected);
                     }
-                    if ui
-                        .add_enabled(
-                            view.selected_count > 0,
-                            egui::Button::new("Delete Selected (Del)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Delete selected", "Del", view.selected_count > 0) {
                         actions.push(TopBarAction::DeleteSelected);
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(
-                            has_chapters,
-                            egui::Button::new("Import Movie Chapters as Segments"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(
+                        ui,
+                        "Import chapters as segments",
+                        "",
+                        has_chapters,
+                    ) {
                         actions.push(TopBarAction::ImportChapters);
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Check All for Export"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Check all for export", "", view.has_media) {
                         actions.push(TopBarAction::CheckAll);
                     }
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Uncheck All"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Uncheck all", "", view.has_media) {
                         actions.push(TopBarAction::CheckNone);
                     }
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Invert Export Selection"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Invert export selection", "", view.has_media) {
                         actions.push(TopBarAction::CheckInvert);
                     }
                 });
 
-                ui.menu_button("View", |ui| {
+                theme::menu_bar_trigger(ui, "vmax_menu_view", "View", |ui| {
                     let lbl = if view.sidebar_open {
-                        "Hide Segments Panel (Ctrl+B)"
+                        "Hide Segments Panel"
                     } else {
-                        "Show Segments Panel (Ctrl+B)"
+                        "Show Segments Panel"
                     };
-                    if ui.button(lbl).clicked() {
-                        ui.close_menu();
+                    if theme::menu_item(ui, lbl, "Ctrl+B", true) {
                         actions.push(TopBarAction::ToggleSidebar);
                     }
-                    ui.separator();
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Zoom In (Ctrl++)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Zoom in", "Ctrl++", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomIn));
                     }
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Zoom Out (Ctrl+-)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Zoom out", "Ctrl+-", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomOut));
                     }
-                    if ui
-                        .add_enabled(
-                            view.has_media,
-                            egui::Button::new("Reset Zoom / Fit (Ctrl+0)"),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Reset zoom / Fit", "Ctrl+0", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomReset));
                     }
                 });
 
-                ui.menu_button("Tools", |ui| {
-                    if ui
-                        .add_enabled(view.has_media, egui::Button::new("Quick Snapshot (F12)"))
-                        .clicked()
-                    {
-                        ui.close_menu();
+                theme::menu_bar_trigger(ui, "vmax_menu_tools", "Tools", |ui| {
+                    if theme::menu_item(ui, "Quick snapshot", "F12", view.has_media) {
                         actions.push(TopBarAction::QuickSnapshot);
                     }
-                    if ui
-                        .add_enabled(
-                            view.can_export,
-                            egui::Button::new("Audio-Only Extraction..."),
-                        )
-                        .clicked()
-                    {
-                        ui.close_menu();
+                    if theme::menu_item(ui, "Audio-only extraction...", "", view.can_export) {
                         actions.push(TopBarAction::OpenAudioOnlyExport);
                     }
                 });
 
-                ui.menu_button("Help", |ui| {
-                    if ui.button("About VMAX Cut & Shortcuts...").clicked() {
-                        ui.close_menu();
+                theme::menu_bar_trigger(ui, "vmax_menu_help", "Help", |ui| {
+                    if theme::menu_item(ui, "About VMAX Cut & shortcuts...", "", true) {
                         actions.push(TopBarAction::OpenAbout);
                     }
                 });
@@ -335,14 +238,14 @@ pub fn show_top_bar(
                         Vec2::splat(theme::BTN_H_MD),
                         false,
                         view.has_media,
-                        "Save Project (Ctrl+S)",
+                        "Save project (Ctrl+S)",
                     )
                     .clicked()
                     {
                         actions.push(TopBarAction::SaveProject);
                     }
 
-                    ui.separator();
+                    theme::divider_v(ui, theme::BTN_H_MD);
 
                     // Non-blocking Tracks popover
                     let (sel_tracks, tot_tracks) = if let Some(m) = view.media {
@@ -366,9 +269,9 @@ pub fn show_top_bar(
                     };
 
                     let tracks_lbl = if view.has_media {
-                        format!("{sel_tracks} of {tot_tracks} tracks")
+                        format!("Export tracks: {sel_tracks}/{tot_tracks}")
                     } else {
-                        "No tracks".to_string()
+                        "Export tracks: 0/0".to_string()
                     };
                     let tracks_tip = if view.has_media {
                         format!(
@@ -377,120 +280,114 @@ pub fn show_top_bar(
                     } else {
                         "Open a video first".to_string()
                     };
-                    ui.add_enabled_ui(view.media.is_some(), |ui| {
-                        ui.menu_button(
-                            egui::RichText::new(tracks_lbl).small().color(if view.has_media {
-                                theme::TEXT_PRIMARY
-                            } else {
-                                theme::TEXT_DISABLED
-                            }),
-                            |ui| {
-                                ui.set_min_width(310.0);
-                                if let Some(m) = view.media {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Tracks & Streams")
-                                                .small()
-                                                .strong()
-                                                .color(theme::TEXT_PRIMARY),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if theme::tonal_button(
-                                                    ui,
-                                                    "Uncheck all",
-                                                    theme::BTN_H_SM,
-                                                )
-                                                .clicked()
-                                                {
-                                                    selected_track_ids.clear();
-                                                }
-                                                if theme::tonal_button(
-                                                    ui,
-                                                    "Check all",
-                                                    theme::BTN_H_SM,
-                                                )
-                                                .clicked()
-                                                {
-                                                    for t in &m.tracks {
-                                                        if matches!(
-                                                            t.codec_type.as_str(),
-                                                            "audio" | "subtitle"
-                                                        ) {
-                                                            selected_track_ids
-                                                                .insert(t.stream_index);
-                                                        }
+                    let tracks_resp = theme::popover_button(
+                        ui,
+                        "vmax_tracks_popover",
+                        &tracks_lbl,
+                        view.media.is_some(),
+                        310.0,
+                        |ui| {
+                            if let Some(m) = view.media {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Tracks & Streams")
+                                            .small()
+                                            .strong()
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if theme::tonal_button(
+                                                ui,
+                                                "Uncheck all",
+                                                theme::BTN_H_SM,
+                                            )
+                                            .clicked()
+                                            {
+                                                selected_track_ids.clear();
+                                            }
+                                            if theme::tonal_button(
+                                                ui,
+                                                "Check all",
+                                                theme::BTN_H_SM,
+                                            )
+                                            .clicked()
+                                            {
+                                                for t in &m.tracks {
+                                                    if matches!(
+                                                        t.codec_type.as_str(),
+                                                        "audio" | "subtitle"
+                                                    ) {
+                                                        selected_track_ids.insert(t.stream_index);
                                                     }
                                                 }
-                                            },
-                                        );
-                                    });
-                                    ui.separator();
-                                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                                        for t in &m.tracks {
-                                            if t.codec_type == "video" {
-                                                let mut v_on = true;
-                                                ui.add_enabled(
-                                                    false,
-                                                    egui::Checkbox::new(
-                                                        &mut v_on,
-                                                        format!(
-                                                            "#{} {} · video (required)",
-                                                            t.stream_index,
-                                                            t.codec_name.to_ascii_uppercase()
-                                                        ),
-                                                    ),
-                                                )
-                                                .on_disabled_hover_text(
-                                                    "Video track is included unless Audio-only is selected.",
-                                                );
-                                                continue;
                                             }
-                                            let mut checked =
-                                                selected_track_ids.contains(&t.stream_index);
-                                            let title_part = if t.title.is_empty() {
-                                                String::new()
-                                            } else {
-                                                format!(" {}", t.title)
-                                            };
-                                            let row = format!(
-                                                "#{} [{}]{} · {} ({})",
+                                        },
+                                    );
+                                });
+                                theme::divider_h(ui);
+                                egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                                    for t in &m.tracks {
+                                        if t.codec_type == "video" {
+                                            let mut v_on = true;
+                                            let v_lbl = format!(
+                                                "#{} {} · video (required)",
                                                 t.stream_index,
-                                                t.language,
-                                                title_part,
-                                                t.codec_name,
-                                                t.codec_type
+                                                t.codec_name.to_ascii_uppercase()
                                             );
-                                            if ui.checkbox(&mut checked, row).changed() {
-                                                if checked {
-                                                    selected_track_ids.insert(t.stream_index);
-                                                } else {
-                                                    selected_track_ids.remove(&t.stream_index);
-                                                }
+                                            let cb = theme::checkbox(ui, &mut v_on, &v_lbl, false);
+                                            theme::tooltip(
+                                                cb,
+                                                "Video track is included unless Audio-only is selected.",
+                                                None,
+                                            );
+                                            continue;
+                                        }
+                                        let mut checked =
+                                            selected_track_ids.contains(&t.stream_index);
+                                        let title_part = if t.title.is_empty() {
+                                            String::new()
+                                        } else {
+                                            format!(" {}", t.title)
+                                        };
+                                        let row = format!(
+                                            "#{} [{}]{} · {} ({})",
+                                            t.stream_index,
+                                            t.language,
+                                            title_part,
+                                            t.codec_name,
+                                            t.codec_type
+                                        );
+                                        if theme::checkbox(ui, &mut checked, &row, true).changed() {
+                                            if checked {
+                                                selected_track_ids.insert(t.stream_index);
+                                            } else {
+                                                selected_track_ids.remove(&t.stream_index);
                                             }
                                         }
-                                    });
-                                    ui.separator();
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Lang priority:")
-                                                .small()
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        ui.add(
-                                            egui::TextEdit::singleline(lang_order_csv)
-                                                .desired_width(150.0)
-                                                .hint_text("eng, jpn (ISO 639-2)"),
-                                        );
-                                    });
-                                }
-                            },
-                        )
-                        .response
-                        .on_hover_text(tracks_tip.clone())
-                        .on_disabled_hover_text(tracks_tip);
-                    });
+                                    }
+                                });
+                                theme::divider_h(ui);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Lang priority:")
+                                            .small()
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    theme::text_input(
+                                        ui,
+                                        lang_order_csv,
+                                        theme::TextInputOpts::new(156.0)
+                                            .height(theme::BTN_H_SM)
+                                            .monospace()
+                                            .hint("eng, jpn (ISO 639-2)"),
+                                    );
+                                });
+                            }
+                        },
+                    );
+                    theme::tooltip(tracks_resp, &tracks_tip, None);
 
                     // Source specs + muted plain-language probe status
                     if let Some(info) = view.media {
@@ -522,7 +419,7 @@ pub fn show_top_bar(
                             .color(theme::TEXT_SECONDARY),
                         );
                         let (pill_rect, pill_resp) = ui.allocate_exact_size(
-                            Vec2::new(92.0, theme::BTN_H_SM),
+                            Vec2::new(92.0, theme::BTN_H_MD),
                             egui::Sense::hover(),
                         );
                         let p = ui.painter();
@@ -540,12 +437,14 @@ pub fn show_top_bar(
                         p.text(
                             pill_rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "Header probed",
+                            "Instant open",
                             egui::FontId::proportional(11.0),
                             theme::STATUS_TEAL_TEXT,
                         );
-                        pill_resp.on_hover_text(
-                            "Track info was read from the file header so opening was instant. No features are limited.",
+                        theme::tooltip(
+                            pill_resp,
+                            "Opened from the file header without scanning the full file. All editing features are ready.",
+                            None,
                         );
                     } else {
                         ui.label(
@@ -596,19 +495,49 @@ pub fn show_top_bar(
                             actions.push(TopBarAction::OpenAbout);
                         }
 
-                        ui.separator();
+                        theme::divider_v(ui, theme::BTN_H_MD);
 
-                        ui.add_enabled_ui(view.has_media, |ui| {
+                        // Primary Export CTA — always reachable on Top Context Strip even when sidebar is collapsed
+                        let export_lbl = if view.checked_export_count > 0 {
+                            format!("Export {}", view.checked_export_count)
+                        } else {
+                            "Export".to_string()
+                        };
+                        let exp_tip = if view.can_export {
+                            "Export checked segments"
+                        } else {
+                            "Select at least one segment to export"
+                        };
+                        let exp_r = theme::icon_label_button_h(
+                            ui,
+                            Icon::Export,
+                            &export_lbl,
+                            theme::BTN_H_MD,
+                            false,
+                            true,
+                            view.can_export,
+                        );
+                        let exp_sc = if view.can_export { Some("Ctrl+E") } else { None };
+                        if theme::tooltip(exp_r, exp_tip, exp_sc).clicked() {
+                            actions.push(TopBarAction::OpenExportModal);
+                        }
+
+                        {
                             let merge_val = view.merge;
-                            egui::ComboBox::from_id_salt("top_export_shape")
-                                .width(110.0)
-                                .selected_text(if merge_val {
-                                    "Merge 1 file"
-                                } else {
-                                    "Separate files"
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.set_min_width(210.0);
+                            let shape_resp = theme::select_dropdown(
+                                ui,
+                                theme::DropdownOpts::new(
+                                    "top_export_shape",
+                                    114.0,
+                                    if merge_val {
+                                        "Merge 1 file"
+                                    } else {
+                                        "Separate files"
+                                    },
+                                )
+                                .popup_min_w(210.0)
+                                .enabled(view.has_media),
+                                |ui| {
                                     if theme::dropdown_option(
                                         ui,
                                         "Separate files (1 per segment)",
@@ -619,17 +548,29 @@ pub fn show_top_bar(
                                     if theme::dropdown_option(ui, "Merge into 1 file", merge_val) {
                                         actions.push(TopBarAction::SetMerge(true));
                                     }
-                                })
-                                .response
-                                .on_hover_text("Output file layout")
-                                .on_disabled_hover_text("Open a video first");
+                                },
+                            );
+                            theme::tooltip(
+                                shape_resp,
+                                if view.has_media {
+                                    "Output file layout"
+                                } else {
+                                    "Open a video first"
+                                },
+                                None,
+                            );
 
                             let mode_val = view.export_mode;
-                            egui::ComboBox::from_id_salt("top_export_tier")
-                                .width(118.0)
-                                .selected_text(export_tier_short_label(mode_val))
-                                .show_ui(ui, |ui| {
-                                    ui.set_min_width(160.0);
+                            let tier_resp = theme::select_dropdown(
+                                ui,
+                                theme::DropdownOpts::new(
+                                    "top_export_tier",
+                                    114.0,
+                                    export_tier_short_label(mode_val),
+                                )
+                                .popup_min_w(160.0)
+                                .enabled(view.has_media),
+                                |ui| {
                                     for (m, lbl) in [
                                         (ExportMode::Copy, "Lossless Copy"),
                                         (ExportMode::SmartCut, "Smart Cut"),
@@ -640,28 +581,47 @@ pub fn show_top_bar(
                                             actions.push(TopBarAction::SetExportMode(m));
                                         }
                                     }
-                                })
-                                .response
-                                .on_hover_text("Export tier (synced with Export dialog)")
-                                .on_disabled_hover_text("Open a video first");
+                                },
+                            );
+                            theme::tooltip(
+                                tier_resp,
+                                if view.has_media {
+                                    "Export tier (synced with Export dialog)"
+                                } else {
+                                    "Open a video first"
+                                },
+                                None,
+                            );
 
-                            ui.separator();
+                            theme::divider_v(ui, theme::BTN_H_MD);
 
                             let cont_val = view.container_format;
-                            egui::ComboBox::from_id_salt("top_container_fmt")
-                                .width(106.0)
-                                .selected_text(cont_val.label())
-                                .show_ui(ui, |ui| {
-                                    ui.set_min_width(156.0);
+                            let cont_resp = theme::select_dropdown(
+                                ui,
+                                theme::DropdownOpts::new(
+                                    "top_container_fmt",
+                                    114.0,
+                                    cont_val.label(),
+                                )
+                                .popup_min_w(156.0)
+                                .enabled(view.has_media),
+                                |ui| {
                                     for c in ContainerFormat::ALL {
                                         if theme::dropdown_option(ui, c.label(), cont_val == c) {
                                             actions.push(TopBarAction::SetContainerFormat(c));
                                         }
                                     }
-                                })
-                                .response
-                                .on_hover_text("Output container format")
-                                .on_disabled_hover_text("Open a video first");
+                                },
+                            );
+                            theme::tooltip(
+                                cont_resp,
+                                if view.has_media {
+                                    "Output container format"
+                                } else {
+                                    "Open a video first"
+                                },
+                                None,
+                            );
 
                             let out_lbl = match view.output_dir_mode {
                                 OutputDirMode::SameAsSource => "Output: Source".to_string(),
@@ -676,7 +636,7 @@ pub fn show_top_bar(
                                     }
                                 }
                             };
-                            if theme::icon_label_button_h(
+                            let out_resp = theme::icon_label_button_h(
                                 ui,
                                 Icon::Folder,
                                 &out_lbl,
@@ -684,16 +644,16 @@ pub fn show_top_bar(
                                 view.output_dir_mode == OutputDirMode::Custom,
                                 false,
                                 view.has_media,
-                            )
-                            .on_hover_text(
-                                "Output folder: click to toggle Source folder vs. Custom folder",
-                            )
-                            .on_disabled_hover_text("Open a video first")
-                            .clicked()
-                            {
+                            );
+                            let out_tip = if view.has_media {
+                                "Output folder: click to toggle Source folder vs. Custom folder"
+                            } else {
+                                "Open a video first"
+                            };
+                            if theme::tooltip(out_resp, out_tip, None).clicked() {
                                 actions.push(TopBarAction::ToggleOutputDirMode);
                             }
-                        });
+                        }
                     });
                 },
             );

@@ -2,7 +2,9 @@
 
 Mechanical rules (`cargo fmt`, `cargo clippy -D warnings`, `src/core/` purity, zero `unsafe` in `src/engine/`, and single subprocess seam in `src/engine/cli_tools.rs`) are enforced by `.\scripts\check.ps1`. Use this file during review for judgement calls no linter can catch.
 
-## 1. Zero-Shift UI Layout (`src/ui/`)
+## 1. Zero-Shift UI Layout & Design System (`src/theme.rs`, `src/ui/`)
+
+- Follow [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) and [`ADR-0005`](docs/adr/0005-design-system-and-ui-standards.md) for all tokens, 3-tier heights/radii, VMAX dropdowns, accessibility floors, and sentence-case UX copy.
 
 - Keep modal heights fixed across tabs and radio-mode switches (`Export Media`: `710×505px`, `Preferences`: `540×320px`). Disable inactive controls instead of conditionally unmounting them.
 - Keep transport readouts fixed-width with tabular monospace (`Timecode`, `Duration`, `F | N` badge) so playback digits never jitter neighboring buttons.

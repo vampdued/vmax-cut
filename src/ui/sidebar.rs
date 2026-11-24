@@ -191,7 +191,7 @@ fn row_play_button(ui: &mut egui::Ui, enabled: bool, seg_label: &str) -> egui::R
     }
     let a11y_label = format!("Play {seg_label}");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &a11y_label));
-    resp.on_hover_text("Play segment")
+    theme::tooltip(resp, "Play segment", None)
 }
 
 /// Render a single compact segment pill with exact width (works identically in 1, 2, or 3 columns).
@@ -230,7 +230,7 @@ fn show_segment_pill(
             theme::accent_soft()
         }
     } else if idx % 2 == 1 {
-        Color32::from_rgb(0x18, 0x1A, 0x20)
+        theme::BG_ROW_ALT
     } else {
         theme::BG_ELEVATED
     };
@@ -244,7 +244,7 @@ fn show_segment_pill(
             },
         )
     } else {
-        Stroke::new(1.0_f32, Color32::from_rgb(0x24, 0x28, 0x32))
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
     };
 
     // Frame margin = 10 left + 4 right = 14 px; inner_w = pill_w - 14 keeps outer rect exact without overflow
@@ -275,7 +275,8 @@ fn show_segment_pill(
                     } else {
                         "Include segment in export"
                     };
-                    if ui.checkbox(&mut enabled, "").on_hover_text(cb_tip).changed() {
+                    let cb_resp = theme::checkbox(ui, &mut enabled, "", true);
+                    if theme::tooltip(cb_resp, cb_tip, None).changed() {
                         actions.push(SidebarAction::ToggleEnabled(seg.uid.clone()));
                     }
 
@@ -287,9 +288,11 @@ fn show_segment_pill(
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
                             if is_renaming {
-                                let te = ui.add(
-                                    egui::TextEdit::singleline(&mut editor.rename_buf)
-                                        .desired_width(body_w - 4.0),
+                                let te = theme::text_input(
+                                    ui,
+                                    &mut editor.rename_buf,
+                                    theme::TextInputOpts::new((body_w - 4.0).max(60.0))
+                                        .height(theme::BTN_H_SM),
                                 );
                                 if editor.rename_just_started {
                                     te.request_focus();
@@ -391,13 +394,15 @@ fn show_segment_pill(
                             format_timecode(seg.end_sec, true),
                             format_timecode(dur, false),
                         );
-                        let body_resp = ui
-                            .interact(
+                        let body_resp = theme::tooltip(
+                            ui.interact(
                                 body_alloc.response.rect,
                                 ui.id().with(("seg_body", &seg.uid)),
                                 Sense::click(),
-                            )
-                            .on_hover_text(tip);
+                            ),
+                            &tip,
+                            None,
+                        );
                         let a11y_txt = format!(
                             "{display_name}, {}, {state_word}",
                             format_compact_duration(dur)
@@ -543,38 +548,42 @@ pub fn show_sidebar(
         } else {
             format!("{checked_count} of {total_count} segments checked for export")
         };
-        egui::Frame::new()
-            .fill(badge_fill)
-            .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-            .stroke(Stroke::new(1.0_f32, badge_stroke))
-            .inner_margin(egui::Margin::symmetric(6, 1))
-            .show(ui, |ui| {
-                ui.label(egui::RichText::new(badge_txt).monospace().size(10.5).color(
-                    if checked_count > 0 {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_SECONDARY
-                    },
-                ));
-            })
-            .response
-            .on_hover_text(badge_tip);
+        let (badge_rect, badge_resp) =
+            ui.allocate_exact_size(Vec2::new(38.0, theme::BTN_H_SM), Sense::hover());
+        ui.painter()
+            .rect_filled(badge_rect, CornerRadius::same(theme::RADIUS_SM), badge_fill);
+        ui.painter().rect_stroke(
+            badge_rect,
+            CornerRadius::same(theme::RADIUS_SM),
+            Stroke::new(1.0_f32, badge_stroke),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge_rect.center(),
+            Align2::CENTER_CENTER,
+            badge_txt,
+            egui::FontId::monospace(10.5),
+            if checked_count > 0 {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_SECONDARY
+            },
+        );
+        theme::tooltip(badge_resp, &badge_tip, None);
 
         // Distinct, parallel-verb action buttons (no double-dimming, no toggle illusion)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             let can_uncheck = has_media && checked_count > 0;
-            if theme::tonal_button_enabled(ui, "Uncheck all", 22.0, can_uncheck)
-                .on_hover_text("Uncheck all segments")
-                .clicked()
-            {
+            let uncheck_resp =
+                theme::tonal_button_fixed(ui, "Uncheck all", 78.0, theme::BTN_H_SM, can_uncheck);
+            if theme::tooltip(uncheck_resp, "Uncheck all segments", None).clicked() {
                 actions.push(SidebarAction::DisableAll);
             }
             let can_check_all = has_media && total_count > 0 && checked_count < total_count;
-            if theme::tonal_button_enabled(ui, "Check all", 22.0, can_check_all)
-                .on_hover_text("Check all segments")
-                .clicked()
-            {
+            let check_resp =
+                theme::tonal_button_fixed(ui, "Check all", 78.0, theme::BTN_H_SM, can_check_all);
+            if theme::tooltip(check_resp, "Check all segments", None).clicked() {
                 actions.push(SidebarAction::EnableAll);
             }
         });
@@ -604,43 +613,29 @@ pub fn show_sidebar(
                 (ui.available_width() - 88.0).max(100.0)
             };
 
-            egui::Frame::new()
-                .fill(Color32::from_rgb(0x0E, 0x10, 0x14))
-                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                .inner_margin(egui::Margin::symmetric(7, 2))
-                .show(ui, |ui| {
-                    ui.set_width((search_box_w - 16.0).floor().max(80.0));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(
-                            egui::RichText::new(Icon::Search.glyph())
-                                .font(theme::phosphor_font(12.5))
-                                .color(theme::TEXT_DISABLED),
-                        );
-                        let edit_w = (ui.available_width() - if has_query { 26.0 } else { 4.0 })
-                            .floor()
-                            .max(48.0);
-                        ui.add(
-                            egui::TextEdit::singleline(view.filter_query)
-                                .frame(false)
-                                .desired_width(edit_w)
-                                .hint_text("Filter segments..."),
-                        );
-                        if has_query
-                            && theme::danger_icon_button(
-                                ui,
-                                Icon::Close,
-                                Vec2::splat(18.0),
-                                true,
-                                "Clear filter",
-                            )
-                            .clicked()
-                        {
-                            view.filter_query.clear();
-                        }
-                    });
-                });
+            let input_w = (search_box_w - if has_query { theme::BTN_H_SM + 4.0 } else { 0.0 })
+                .floor()
+                .max(88.0);
+            theme::text_input(
+                ui,
+                view.filter_query,
+                theme::TextInputOpts::new(input_w)
+                    .height(theme::BTN_H_SM)
+                    .leading_icon(Icon::Search)
+                    .hint("Filter segments..."),
+            );
+            if has_query
+                && theme::danger_icon_button(
+                    ui,
+                    Icon::Close,
+                    Vec2::splat(theme::BTN_H_SM),
+                    true,
+                    "Clear filter",
+                )
+                .clicked()
+            {
+                view.filter_query.clear();
+            }
 
             if !q_lower.is_empty()
                 && theme::tonal_button(ui, "Check shown", theme::BTN_H_SM).clicked()
@@ -655,14 +650,14 @@ pub fn show_sidebar(
     });
 
     ui.add_space(6.0);
-    ui.separator();
+    theme::divider_h(ui);
     ui.add_space(5.0);
 
     // -----------------------------------------------------------------------
     // 3. RESPONSIVE SEGMENT GRID (flush right alignment; 0 double-subtracted scrollbar gap)
     // -----------------------------------------------------------------------
-    let two_row_trim = ui.available_width() < 328.0;
-    let footer_h = if two_row_trim { 134.0_f32 } else { 104.0_f32 };
+    let two_row_trim = ui.available_width() < 292.0;
+    let footer_h = if two_row_trim { 138.0_f32 } else { 106.0_f32 };
     let list_h = (ui.available_height() - footer_h).max(80.0);
 
     egui::ScrollArea::vertical()
@@ -710,12 +705,16 @@ pub fn show_sidebar(
                         } else {
                             "chapters"
                         };
-                        if theme::tonal_button(
+                        let imp_r = theme::tonal_button(
                             ui,
                             &format!("Import {} {ch_word}", view.chapter_count),
                             theme::BTN_H_MD,
+                        );
+                        if theme::tooltip(
+                            imp_r,
+                            "Import embedded chapters as segments",
+                            None,
                         )
-                        .on_hover_text("Import embedded movie chapters as segments")
                         .clicked()
                         {
                             actions.push(SidebarAction::ImportChapters);
@@ -778,7 +777,7 @@ pub fn show_sidebar(
     // 4. FIXED-HEIGHT, FLUSH-ALIGNED FOOTER (zero layout shift on selection)
     // -----------------------------------------------------------------------
     ui.add_space(4.0);
-    ui.separator();
+    theme::divider_h(ui);
     ui.add_space(6.0);
 
     // Row 1: Atomic In / Out trim groups (side-by-side >= 328px, stacked < 328px; Pin always hugs input)
@@ -795,35 +794,32 @@ pub fn show_sidebar(
             _ => true,
         };
     ui.add_enabled_ui(single_selected.is_some(), |ui| {
-        let label_w = 22.0_f32;
+        let row_h = theme::BTN_H_MD;
         if two_row_trim {
-            let input_w = (ui.available_width() - label_w - theme::BTN_H_SM - 24.0)
+            let label_w = 22.0_f32;
+            let input_w = (ui.available_width() - label_w - row_h - 14.0)
                 .floor()
-                .clamp(98.0, 140.0);
-            fixed_row(ui, theme::BTN_H_SM, |ui| {
+                .clamp(94.0, 148.0);
+            fixed_row(ui, row_h, |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.add_sized(
-                    Vec2::new(label_w, theme::BTN_H_SM),
+                    Vec2::new(label_w, row_h),
                     egui::Label::new(
                         egui::RichText::new("In")
                             .size(11.0)
                             .color(theme::TEXT_SECONDARY),
                     ),
                 );
-                let s_resp = ui.add(
-                    egui::TextEdit::singleline(&mut editor.start_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w)
-                        .hint_text("--:--:--.---"),
+                let s_resp = theme::text_input(
+                    ui,
+                    &mut editor.start_text,
+                    theme::TextInputOpts::new(input_w)
+                        .height(row_h)
+                        .monospace()
+                        .invalid(trim_invalid)
+                        .enabled(single_selected.is_some())
+                        .hint("--:--:--.---"),
                 );
-                if trim_invalid {
-                    ui.painter().rect_stroke(
-                        s_resp.rect,
-                        CornerRadius::same(theme::RADIUS_MD),
-                        Stroke::new(1.5_f32, theme::CUT_DANGER),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 s_focused = s_resp.has_focus();
                 if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     s_lost_enter = true;
@@ -831,7 +827,7 @@ pub fn show_sidebar(
                 if theme::toggle_icon_button(
                     ui,
                     Icon::Pin,
-                    Vec2::splat(theme::BTN_H_SM),
+                    Vec2::splat(row_h),
                     false,
                     single_selected.is_some(),
                     "Set In to playhead",
@@ -843,30 +839,26 @@ pub fn show_sidebar(
                 }
             });
             ui.add_space(6.0);
-            fixed_row(ui, theme::BTN_H_SM, |ui| {
+            fixed_row(ui, row_h, |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.add_sized(
-                    Vec2::new(label_w, theme::BTN_H_SM),
+                    Vec2::new(label_w, row_h),
                     egui::Label::new(
                         egui::RichText::new("Out")
                             .size(11.0)
                             .color(theme::TEXT_SECONDARY),
                     ),
                 );
-                let e_resp = ui.add(
-                    egui::TextEdit::singleline(&mut editor.end_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w)
-                        .hint_text("--:--:--.---"),
+                let e_resp = theme::text_input(
+                    ui,
+                    &mut editor.end_text,
+                    theme::TextInputOpts::new(input_w)
+                        .height(row_h)
+                        .monospace()
+                        .invalid(trim_invalid)
+                        .enabled(single_selected.is_some())
+                        .hint("--:--:--.---"),
                 );
-                if trim_invalid {
-                    ui.painter().rect_stroke(
-                        e_resp.rect,
-                        CornerRadius::same(theme::RADIUS_MD),
-                        Stroke::new(1.5_f32, theme::CUT_DANGER),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 e_focused = e_resp.has_focus();
                 if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     e_lost_enter = true;
@@ -874,7 +866,7 @@ pub fn show_sidebar(
                 if theme::toggle_icon_button(
                     ui,
                     Icon::Pin,
-                    Vec2::splat(theme::BTN_H_SM),
+                    Vec2::splat(row_h),
                     false,
                     single_selected.is_some(),
                     "Set Out to playhead",
@@ -886,37 +878,37 @@ pub fn show_sidebar(
                 }
             });
         } else {
-            let avail_w = (ui.available_width() - 1.0).floor().max(320.0);
-            let input_w = (((avail_w - 12.0) * 0.5) - label_w - theme::BTN_H_SM - 18.0)
+            let in_label_w = 14.0_f32;
+            let out_label_w = 22.0_f32;
+            let mid_gap = 6.0_f32;
+            let avail_w = (ui.available_width() - 1.0).floor().max(292.0);
+            let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 4.0 + mid_gap;
+            let input_w = ((avail_w - fixed_overhead) * 0.5)
                 .floor()
-                .clamp(98.0, 114.0);
-            fixed_row(ui, theme::BTN_H_SM, |ui| {
+                .clamp(92.0, 128.0);
+            fixed_row(ui, row_h, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.spacing_mut().interact_size.y = theme::BTN_H_SM;
+                ui.spacing_mut().interact_size.y = row_h;
 
                 // Atomic In group
                 ui.add_sized(
-                    Vec2::new(label_w, theme::BTN_H_SM),
+                    Vec2::new(in_label_w, row_h),
                     egui::Label::new(
                         egui::RichText::new("In")
                             .size(11.0)
                             .color(theme::TEXT_SECONDARY),
                     ),
                 );
-                let s_resp = ui.add(
-                    egui::TextEdit::singleline(&mut editor.start_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w)
-                        .hint_text("--:--:--.---"),
+                let s_resp = theme::text_input(
+                    ui,
+                    &mut editor.start_text,
+                    theme::TextInputOpts::new(input_w)
+                        .height(row_h)
+                        .monospace()
+                        .invalid(trim_invalid)
+                        .enabled(single_selected.is_some())
+                        .hint("--:--:--.---"),
                 );
-                if trim_invalid {
-                    ui.painter().rect_stroke(
-                        s_resp.rect,
-                        CornerRadius::same(theme::RADIUS_MD),
-                        Stroke::new(1.5_f32, theme::CUT_DANGER),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 s_focused = s_resp.has_focus();
                 if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     s_lost_enter = true;
@@ -924,7 +916,7 @@ pub fn show_sidebar(
                 if theme::toggle_icon_button(
                     ui,
                     Icon::Pin,
-                    Vec2::splat(theme::BTN_H_SM),
+                    Vec2::splat(row_h),
                     false,
                     single_selected.is_some(),
                     "Set In to playhead",
@@ -935,31 +927,27 @@ pub fn show_sidebar(
                     actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(mid_gap);
 
                 // Atomic Out group
                 ui.add_sized(
-                    Vec2::new(label_w, theme::BTN_H_SM),
+                    Vec2::new(out_label_w, row_h),
                     egui::Label::new(
                         egui::RichText::new("Out")
                             .size(11.0)
                             .color(theme::TEXT_SECONDARY),
                     ),
                 );
-                let e_resp = ui.add(
-                    egui::TextEdit::singleline(&mut editor.end_text)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(input_w)
-                        .hint_text("--:--:--.---"),
+                let e_resp = theme::text_input(
+                    ui,
+                    &mut editor.end_text,
+                    theme::TextInputOpts::new(input_w)
+                        .height(row_h)
+                        .monospace()
+                        .invalid(trim_invalid)
+                        .enabled(single_selected.is_some())
+                        .hint("--:--:--.---"),
                 );
-                if trim_invalid {
-                    ui.painter().rect_stroke(
-                        e_resp.rect,
-                        CornerRadius::same(theme::RADIUS_MD),
-                        Stroke::new(1.5_f32, theme::CUT_DANGER),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 e_focused = e_resp.has_focus();
                 if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     e_lost_enter = true;
@@ -967,7 +955,7 @@ pub fn show_sidebar(
                 if theme::toggle_icon_button(
                     ui,
                     Icon::Pin,
-                    Vec2::splat(theme::BTN_H_SM),
+                    Vec2::splat(row_h),
                     false,
                     single_selected.is_some(),
                     "Set Out to playhead",
@@ -1010,22 +998,19 @@ pub fn show_sidebar(
             .floor()
             .clamp(62.0, 104.0);
 
-        if theme::icon_label_button_fixed(ui, Icon::Split, "Split", btn_w, false, sel_count == 1)
-            .on_hover_text("Split selected segment at playhead (S)")
-            .clicked()
-        {
+        let split_r =
+            theme::icon_label_button_fixed(ui, Icon::Split, "Split", btn_w, false, sel_count == 1);
+        if theme::tooltip(split_r, "Split selected segment at playhead", Some("S")).clicked() {
             actions.push(SidebarAction::SplitSelected);
         }
-        if theme::icon_label_button_fixed(ui, Icon::Merge, "Merge", btn_w, false, sel_count >= 2)
-            .on_hover_text("Merge selected segments (M)")
-            .clicked()
-        {
+        let merge_r =
+            theme::icon_label_button_fixed(ui, Icon::Merge, "Merge", btn_w, false, sel_count >= 2);
+        if theme::tooltip(merge_r, "Merge selected segments", Some("M")).clicked() {
             actions.push(SidebarAction::MergeSelected);
         }
-        if theme::icon_label_button_fixed(ui, Icon::Check, "Check", btn_w, false, sel_count > 0)
-            .on_hover_text("Check or uncheck selected segments (X)")
-            .clicked()
-        {
+        let check_r =
+            theme::icon_label_button_fixed(ui, Icon::Check, "Check", btn_w, false, sel_count > 0);
+        if theme::tooltip(check_r, "Check or uncheck selected segments", Some("X")).clicked() {
             actions.push(SidebarAction::ToggleSelectedEnabled);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1073,13 +1058,15 @@ pub fn show_sidebar(
     };
 
     fixed_row(ui, 18.0, |ui| {
-        ui.label(egui::RichText::new(summary_lbl).size(11.5).color(
-            if is_cut && checked_count > 0 {
-                theme::CUT_DANGER
-            } else {
-                theme::TEXT_SECONDARY
-            },
-        ));
+        ui.label(
+            egui::RichText::new(summary_lbl)
+                .size(11.5)
+                .color(if is_cut && checked_count > 0 {
+                    theme::CUT_DANGER
+                } else {
+                    theme::TEXT_SECONDARY
+                }),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 egui::RichText::new(format!(

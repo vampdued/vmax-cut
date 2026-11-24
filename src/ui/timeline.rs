@@ -220,7 +220,12 @@ impl TimelineState {
         )
     }
 
-    fn emit_scrub_if_changed(&mut self, t: f64, min_dt: f64, actions: &mut Vec<TimelineAction>) {
+    fn emit_scrub_if_changed(
+        &mut self,
+        t: f64,
+        min_dt: f64,
+        actions: &mut Vec<TimelineAction>,
+    ) {
         let should_send = match self.last_scrub_dispatched {
             Some(prev) => (t - prev).abs() >= min_dt,
             None => true,
@@ -277,52 +282,8 @@ impl TimelineState {
             );
         }
 
-        // Collapse dead timeline void when no video is loaded
-        if duration <= 0.0 {
-            let (empty_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 32.0), Sense::hover());
-            let ep = ui.painter_at(empty_rect);
-            ep.rect_filled(empty_rect, 0.0, Color32::from_rgb(0x0B, 0x0C, 0x10));
-            ep.line_segment(
-                [empty_rect.left_top(), empty_rect.right_top()],
-                Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-            );
-            ep.line_segment(
-                [empty_rect.left_bottom(), empty_rect.right_bottom()],
-                Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-            );
-            ep.text(
-                empty_rect.center(),
-                Align2::CENTER_CENTER,
-                "No video loaded — timeline will appear here",
-                FontId::proportional(12.0),
-                theme::TEXT_DISABLED,
-            );
-            return actions;
-        }
-
-        // Dedicated non-overlapping Marking strip above the Overview Ribbon
-        if let Some(in_sec) = pending_in {
-            let (mk_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::hover());
-            let mp = ui.painter_at(mk_rect);
-            mp.rect_filled(mk_rect, 0.0, theme::INFO_BANNER_BG);
-            mp.line_segment(
-                [mk_rect.left_top(), mk_rect.right_top()],
-                Stroke::new(1.0_f32, theme::ACCENT),
-            );
-            mp.text(
-                mk_rect.center(),
-                Align2::CENTER_CENTER,
-                format!(
-                    "Marking… In {} — press O for Out, Esc to cancel",
-                    format_timecode(in_sec, true)
-                ),
-                FontId::monospace(11.5),
-                theme::FOCUS_RING,
-            );
-        }
-
         // Minimum meaningful scrub delta (1 pixel of overview width, clamped to [0.015s, 0.06s])
-        let ov_min_dt = (duration / f64::from(avail_w)).clamp(0.015, 0.06);
+        let ov_min_dt = (duration.max(0.0) / f64::from(avail_w)).clamp(0.015, 0.06);
 
         // ------------------------------------------------------------
         // 1. UPPER 22px FULL-MOVIE OVERVIEW RIBBON (process input FIRST, then paint)
@@ -368,7 +329,7 @@ impl TimelineState {
         // Paint Overview Ribbon using the freshly updated `eff_time` & `self.scroll_x` (zero lag)
         let ov_eff_time = self.effective_time(playhead_sec);
         let ov_painter = ui.painter_at(ov_rect);
-        ov_painter.rect_filled(ov_rect, 0.0, Color32::from_rgb(0x0A, 0x0B, 0x0F));
+        ov_painter.rect_filled(ov_rect, 0.0, theme::BG_TIMELINE_OV);
         ov_painter.line_segment(
             [ov_rect.left_top(), ov_rect.right_top()],
             Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
@@ -456,7 +417,8 @@ impl TimelineState {
             }
 
             // Overview playhead (always synced with lower detail timeline)
-            let ph_x = ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
+            let ph_x =
+                ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
             ov_painter.line_segment(
                 [
                     Pos2::new(ph_x, ov_rect.top() + 2.0),
@@ -478,8 +440,10 @@ impl TimelineState {
             [ov_rect.left_bottom(), ov_rect.right_bottom()],
             Stroke::new(1.0_f32, theme::BORDER_STRONG),
         );
-        ov_resp.on_hover_text(
-            "Upper Timeline (100% Fit): click or drag anywhere to jump across the full video",
+        theme::tooltip(
+            ov_resp,
+            "Overview Ribbon (100% Fit): click or drag anywhere to jump across the full video",
+            None,
         );
 
         // ------------------------------------------------------------
@@ -533,8 +497,7 @@ impl TimelineState {
                 if pre_content_w <= 0.0 {
                     return 0.0;
                 }
-                let frac =
-                    f64::from((x - rect.left() + pre_scroll) / pre_content_w).clamp(0.0, 1.0);
+                let frac = f64::from((x - rect.left() + pre_scroll) / pre_content_w).clamp(0.0, 1.0);
                 frac * duration
             };
 
@@ -624,19 +587,16 @@ impl TimelineState {
                     DragMode::TrimStart(uid) => {
                         if self.zoom > 1.01 {
                             if pos.x < rect.left() + 18.0 {
-                                self.scroll_x =
-                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x = (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             } else if pos.x > rect.right() - 18.0 {
-                                self.scroll_x =
-                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x = (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             }
                         }
                         let trim_t = if pre_content_w > 0.0 {
-                            let frac =
-                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
-                                    .clamp(0.0, 1.0);
+                            let frac = f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                .clamp(0.0, 1.0);
                             clamp_time(frac * duration, duration)
                         } else {
                             t
@@ -653,27 +613,23 @@ impl TimelineState {
                     DragMode::TrimEnd(uid) => {
                         if self.zoom > 1.01 {
                             if pos.x < rect.left() + 18.0 {
-                                self.scroll_x =
-                                    (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x = (self.scroll_x - 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             } else if pos.x > rect.right() - 18.0 {
-                                self.scroll_x =
-                                    (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
+                                self.scroll_x = (self.scroll_x + 8.0).clamp(0.0, pre_max_scroll).round();
                                 self.manual_pan_hold = true;
                             }
                         }
                         let trim_t = if pre_content_w > 0.0 {
-                            let frac =
-                                f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
-                                    .clamp(0.0, 1.0);
+                            let frac = f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
+                                .clamp(0.0, 1.0);
                             clamp_time(frac * duration, duration)
                         } else {
                             t
                         };
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let e_clamped = trim_t
-                                .max(seg.start_sec + MIN_SEGMENT_DURATION)
-                                .min(duration);
+                            let e_clamped =
+                                trim_t.max(seg.start_sec + MIN_SEGMENT_DURATION).min(duration);
                             self.trim_preview = Some((uid, seg.start_sec, e_clamped));
                             self.scrub_preview_sec = Some(e_clamped);
                             self.settle_target = None;
@@ -757,11 +713,11 @@ impl TimelineState {
         let eff_time = self.effective_time(playhead_sec);
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(ruler_rect, 0.0, Color32::from_rgb(0x13, 0x15, 0x1A));
-        painter.rect_filled(lane_rect, 0.0, Color32::from_rgb(0x0D, 0x0E, 0x12));
+        painter.rect_filled(ruler_rect, 0.0, theme::BG_TIMELINE_RULER);
+        painter.rect_filled(lane_rect, 0.0, theme::BG_TIMELINE_LANE);
         painter.line_segment(
             [ruler_rect.left_bottom(), ruler_rect.right_bottom()],
-            Stroke::new(1.0_f32, Color32::from_rgb(0x23, 0x27, 0x31)),
+            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
         );
         painter.line_segment(
             [rect.left_bottom(), rect.right_bottom()],
@@ -785,10 +741,7 @@ impl TimelineState {
 
         if duration > 0.0 {
             // Cursor feedback for edge trimming and zoomed ruler panning
-            if matches!(
-                self.drag_mode,
-                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
-            ) {
+            if matches!(self.drag_mode, DragMode::TrimStart(_) | DragMode::TrimEnd(_)) {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             } else if self.drag_mode == DragMode::RulerPan {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -965,7 +918,7 @@ impl TimelineState {
             }
 
             // Passive amber Chapter Marker ticks
-            let ch_color = Color32::from_rgb(0xF5, 0x9E, 0x0B);
+            let ch_color = theme::CHAPTER_AMBER;
             for ch in chapters {
                 let cx = time_to_x(ch.start_sec, rect);
                 if cx < rect.left() || cx > rect.right() {
@@ -1019,10 +972,7 @@ impl TimelineState {
                 ));
 
                 // Live trim HUD badge (timecode + signed delta) while stretching a segment edge
-                if matches!(
-                    self.drag_mode,
-                    DragMode::TrimStart(_) | DragMode::TrimEnd(_)
-                ) {
+                if matches!(self.drag_mode, DragMode::TrimStart(_) | DragMode::TrimEnd(_)) {
                     let delta = eff_time - self.trim_origin_edge_sec;
                     let sign = if delta >= 0.0 { "+" } else { "-" };
                     let hud_txt = format!(
@@ -1037,10 +987,8 @@ impl TimelineState {
                     );
                     let pill_w = galley.size().x + 12.0;
                     let pill_h = 18.0_f32;
-                    let pill_x = (px - pill_w * 0.5).clamp(
-                        rect.left() + 4.0,
-                        (rect.right() - pill_w - 4.0).max(rect.left() + 4.0),
-                    );
+                    let pill_x = (px - pill_w * 0.5)
+                        .clamp(rect.left() + 4.0, (rect.right() - pill_w - 4.0).max(rect.left() + 4.0));
                     let pill_rect = Rect::from_min_size(
                         Pos2::new(pill_x, ruler_rect.top() + 2.0),
                         Vec2::new(pill_w, pill_h),
@@ -1048,7 +996,7 @@ impl TimelineState {
                     painter.rect_filled(
                         pill_rect,
                         CornerRadius::same(theme::RADIUS_SM),
-                        Color32::from_rgb(0x18, 0x20, 0x33),
+                        theme::INFO_BANNER_BG,
                     );
                     painter.rect_stroke(
                         pill_rect,
@@ -1066,6 +1014,38 @@ impl TimelineState {
                     );
                 }
             }
+        } else {
+            // Empty-state Dual-Scale Timeline skeleton (exact 22 + 24 + 44 = 90 px height -> zero UI shift on import)
+            let tick_spacing = 120.0_f32;
+            let mut x = ruler_rect.left() + 8.0;
+            let mut idx = 0_usize;
+            while x <= ruler_rect.right() - 8.0 {
+                painter.line_segment(
+                    [
+                        Pos2::new(x, ruler_rect.bottom() - 5.0),
+                        Pos2::new(x, ruler_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                );
+                if idx == 0 {
+                    painter.text(
+                        Pos2::new(x + 4.0, ruler_rect.top() + 7.5),
+                        Align2::LEFT_CENTER,
+                        "00:00:00",
+                        FontId::monospace(10.5),
+                        theme::TEXT_DISABLED,
+                    );
+                }
+                x += tick_spacing;
+                idx += 1;
+            }
+            painter.text(
+                lane_rect.center(),
+                Align2::CENTER_CENTER,
+                "No video loaded — open a video to populate the timeline",
+                FontId::proportional(12.0),
+                theme::TEXT_DISABLED,
+            );
         }
 
         actions

@@ -1,6 +1,6 @@
 [package]
 name = "vmax-cut"
-version = "3.0.0"
+version = "3.0.0-alpha.0.0.13"
 edition = "2024"
 description = "VMAX Cut — Native, PTS-accurate segment video trimmer built with egui (glow), libmpv2, and FFmpeg."
 license = "MIT"
@@ -10,6 +10,7 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 egui = "0.31"
 egui_glow = "0.31"
 egui-phosphor = "0.9"
+vmax-ui = { path = "crates/vmax-ui" }
 glow = "0.16"
 libmpv2 = { version = "4", features = ["render"] }
 libmpv2-sys = "4"

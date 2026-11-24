@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
+use crate::core::timecode::format_timecode;
 use crate::player::gl_renderer::MpvGlRenderer;
 use crate::theme::{self, Icon};
 
@@ -63,13 +64,9 @@ pub fn show_viewport(
 
     if !has_video {
         let mut action = ViewportAction::None;
-        let card_size = Vec2::new(430.0, 224.0);
+        let card_size = Vec2::new(444.0, 252.0);
         let card_rect = Rect::from_center_size(available.center(), card_size);
-        painter.rect_filled(
-            card_rect,
-            CornerRadius::same(theme::RADIUS_LG),
-            theme::BG_PANEL,
-        );
+        painter.rect_filled(card_rect, CornerRadius::same(theme::RADIUS_LG), theme::BG_PANEL);
         painter.rect_stroke(
             card_rect,
             CornerRadius::same(theme::RADIUS_LG),
@@ -78,28 +75,21 @@ pub fn show_viewport(
         );
 
         ui.scope_builder(
-            egui::UiBuilder::new().max_rect(card_rect.shrink(26.0)),
+            egui::UiBuilder::new().max_rect(card_rect.shrink(24.0)),
             |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
                     if let Some(tex) = brand_lockup {
-                        let size = tex.size_vec2();
-                        let target_w = 185.0_f32;
-                        let target_h = if size.x > 0.0 {
-                            target_w * (size.y / size.x)
-                        } else {
-                            36.0
-                        };
-                        ui.image((tex.id(), Vec2::new(target_w, target_h)));
-                    } else {
-                        ui.label(
-                            egui::RichText::new("VMAX CUT v3")
-                                .strong()
-                                .size(20.0)
-                                .color(theme::TEXT_PRIMARY),
-                        );
+                        ui.image((tex.id(), Vec2::splat(56.0)));
+                        ui.add_space(8.0);
                     }
-                    ui.add_space(14.0);
+                    ui.label(
+                        egui::RichText::new("VMAX Cut")
+                            .strong()
+                            .size(20.0)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new("Drop a video or project file here to start trimming")
                             .color(theme::TEXT_PRIMARY),
@@ -107,7 +97,7 @@ pub fn show_viewport(
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "Frame-accurate trimming  ·  Lossless Copy, Smart Cut & FFV1",
+                            "Instant lossless trimming  ·  Lossless Copy, Smart Cut & Archival Master",
                         )
                         .small()
                         .color(theme::TEXT_SECONDARY),
@@ -117,7 +107,7 @@ pub fn show_viewport(
                         ui,
                         Icon::Open,
                         "Open video...",
-                        32.0,
+                        theme::BTN_H_LG,
                         false,
                         true,
                         true,
@@ -171,7 +161,42 @@ pub fn show_viewport(
         painter.add(cb);
     }
 
-    let _ = pending_in;
+    // Floating zero-shift Marking HUD overlay anchored inside bottom-center of video frame
+    if let Some(in_sec) = pending_in {
+        let hud_painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("vmax_viewport_marking_hud"),
+        ));
+        let label = format!(
+            "Marking… In {}  ·  Press O for Out, Esc to cancel",
+            format_timecode(in_sec, true)
+        );
+        let galley = hud_painter.layout_no_wrap(
+            label,
+            egui::FontId::monospace(11.5),
+            theme::INFO_BANNER_TEXT,
+        );
+        let pill_w = (galley.size().x + 24.0).min((available.width() - 24.0).max(160.0));
+        let pill_h = 26.0_f32;
+        let pill_center = egui::Pos2::new(available.center().x, available.bottom() - 24.0);
+        let pill_rect = egui::Rect::from_center_size(pill_center, egui::Vec2::new(pill_w, pill_h));
+        hud_painter.rect_filled(
+            pill_rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            Color32::from_rgba_unmultiplied(18, 22, 34, 228),
+        );
+        hud_painter.rect_stroke(
+            pill_rect,
+            CornerRadius::same(theme::RADIUS_MD),
+            Stroke::new(1.0_f32, theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::Pos2::new(
+            pill_rect.center().x - galley.size().x * 0.5,
+            pill_rect.center().y - galley.size().y * 0.5,
+        );
+        hud_painter.galley(text_pos, galley, Color32::TRANSPARENT);
+    }
 
     let resp = ui.allocate_rect(available, egui::Sense::click());
     if resp.clicked() {

@@ -709,6 +709,11 @@ impl EditingSession {
         Some(s)
     }
 
+    /// Returns true while a single-clip or Preview All playback queue is active.
+    pub fn is_preview_active(&self) -> bool {
+        !self.playback_queue.is_empty()
+    }
+
     /// Queue all active export ranges for sequential preview and return the first start timestamp.
     pub fn queue_preview_all(&mut self, duration: f64) -> Option<f64> {
         let ranges = self.store.export_ranges(duration);
