@@ -8,12 +8,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use egui::{Color32, CornerRadius, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use crate::config::{AppSettings, reveal_in_file_manager};
 use crate::core::models::{
     AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportMode, MediaInfo,
-    OutputDirMode, VideoEncoder,
+    OutputDirMode, Segment, VideoEncoder,
 };
 use crate::core::timecode::format_timecode;
 use crate::engine::export_plan::{
@@ -37,9 +37,18 @@ pub fn show_modal_backdrop(ctx: &egui::Context) {
         });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportTab {
+    #[default]
+    OutputFormat,
+    Tracks,
+    Advanced,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportModalState {
     pub open: bool,
+    pub active_tab: ExportTab,
     pub video_mode: ExportMode,
     pub video_encoder: VideoEncoder,
     pub crf: u8,
@@ -73,6 +82,7 @@ impl ExportModalState {
         }
         Self {
             open: false,
+            active_tab: ExportTab::OutputFormat,
             video_mode: ExportMode::Copy,
             video_encoder: settings.default_encoder,
             crf: settings.default_crf,
@@ -103,6 +113,9 @@ impl ExportModalState {
 pub enum ExportDialogOutcome {
     None,
     StartExport,
+    SetOutputDir(PathBuf),
+    UseSourceDir,
+    ResetDefaults,
 }
 
 fn meta_pill(ui: &mut egui::Ui, text: &str, accent: bool) {
@@ -144,6 +157,7 @@ fn mode_radio_row(
     current: &mut ExportMode,
     target: ExportMode,
     title: &str,
+    badge: &str,
     subtitle: &str,
     enabled: bool,
 ) {
@@ -159,12 +173,14 @@ fn mode_radio_row(
         theme::BORDER_SUBTLE
     };
     ui.add_enabled_ui(enabled, |ui| {
+        let row_w = ui.available_width().max(180.0);
         let resp = egui::Frame::new()
             .fill(fill)
             .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-            .inner_margin(egui::Margin::symmetric(9, 6))
+            .inner_margin(egui::Margin::symmetric(9, 7))
             .stroke(Stroke::new(1.0_f32, stroke_col))
             .show(ui, |ui| {
+                ui.set_min_width((row_w - 20.0).max(150.0));
                 ui.horizontal(|ui| {
                     let radio_resp = theme::radio_button(ui, selected, "");
                     radio_resp.widget_info(|| {
@@ -179,12 +195,40 @@ fn mode_radio_row(
                         *current = target;
                     }
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            egui::RichText::new(title)
-                                .strong()
-                                .color(theme::TEXT_PRIMARY),
-                        );
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::Frame::new()
+                                        .fill(theme::BG_PANEL)
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new(badge)
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(theme::FOCUS_RING),
+                                            );
+                                        });
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(title)
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        });
                         ui.label(
                             egui::RichText::new(subtitle)
                                 .small()
@@ -198,7 +242,115 @@ fn mode_radio_row(
             *current = target;
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(5.0);
+}
+
+fn paint_locked_column(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::BG_ELEVATED,
+    );
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(12.0);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    child.set_clip_rect(inner);
+    add_contents(&mut child);
+}
+
+fn spec_kv_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(label)
+                .small()
+                .color(theme::TEXT_SECONDARY),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(value)
+                        .small()
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .truncate(),
+            );
+        });
+    });
+}
+
+fn build_ffmpeg_preview_cmd(
+    state: &ExportModalState,
+    media: &MediaInfo,
+    ranges: &[(f64, f64)],
+    sample_out_name: &str,
+) -> String {
+    let in_name = media
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("input.mkv");
+    let (s, e) = ranges
+        .first()
+        .copied()
+        .unwrap_or((0.0, media.duration.min(10.0)));
+    let dur = (e - s).max(0.01);
+    let mut parts = vec![
+        "ffmpeg".to_string(),
+        "-ss".to_string(),
+        format!("{s:.2}"),
+        "-i".to_string(),
+        format!("\"{in_name}\""),
+        "-t".to_string(),
+        format!("{dur:.2}"),
+    ];
+    if state.audio_only {
+        parts.push("-vn".to_string());
+    } else {
+        match state.video_mode {
+            ExportMode::Copy => parts.extend(["-c".to_string(), "copy".to_string()]),
+            ExportMode::SmartCut => parts.push("[smartcut boundary + -c copy]".to_string()),
+            ExportMode::ReEncode => {
+                parts.extend([
+                    "-c:v".to_string(),
+                    state.video_encoder.ffmpeg_name().to_string(),
+                ]);
+                if state.video_encoder != VideoEncoder::ProRes422Hq {
+                    parts.extend(["-crf".to_string(), state.crf.to_string()]);
+                }
+                if state.autocrop {
+                    parts.extend(["-vf".to_string(), "crop=...".to_string()]);
+                }
+            }
+            ExportMode::Ffv1 => {
+                parts.extend([
+                    "-c:v".to_string(),
+                    "ffv1".to_string(),
+                    "-c:a".to_string(),
+                    "flac".to_string(),
+                ]);
+            }
+        }
+    }
+    if state.mov_faststart && !state.audio_only {
+        parts.extend(["-movflags".to_string(), "+faststart".to_string()]);
+    }
+    if state.avoid_negative_ts != AvoidNegativeTs::Disabled {
+        parts.extend([
+            "-avoid_negative_ts".to_string(),
+            state.avoid_negative_ts.ffmpeg_arg().to_string(),
+        ]);
+    }
+    parts.push(format!("\"{sample_out_name}\""));
+    parts.join(" ")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,12 +359,13 @@ pub fn show_export_dialog(
     state: &mut ExportModalState,
     media: &MediaInfo,
     cut_mode: CutMode,
+    output_dir_mode: OutputDirMode,
     checked_count: usize,
     total_segments: usize,
-    range_count: usize,
+    ranges: &[(f64, f64)],
+    segments: &[Segment],
     total_duration_sec: f64,
     estimated_bytes: Option<u64>,
-    first_segment: Option<(&str, f64, f64)>,
 ) -> ExportDialogOutcome {
     if !state.open {
         return ExportDialogOutcome::None;
@@ -220,16 +373,21 @@ pub fn show_export_dialog(
     let mut outcome = ExportDialogOutcome::None;
     let mut keep_open = state.open;
     let mut close_clicked = false;
+    let range_count = ranges.len();
+
+    let screen = ctx.screen_rect();
+    let modal_w = (screen.width() - 48.0).clamp(880.0, 1120.0);
+    let modal_h = (screen.height() - 56.0).clamp(540.0, 624.0);
 
     theme::modal_window(
         ctx,
         "vmax_export_modal",
-        "Export Media",
-        Vec2::new(768.0, 608.0),
+        "Export media",
+        Vec2::new(modal_w, modal_h),
         true,
         &mut keep_open,
         |ui| {
-            // Header: Export Scope + Consolidated Summary Pill
+            // Header: Scope pills + Mode badge
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("Export:")
@@ -257,422 +415,753 @@ pub fn show_export_dialog(
                     state.export_checked_only = false;
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let files_out = if state.merge { 1 } else { range_count };
-                    let file_word = if files_out == 1 { "file" } else { "files" };
-                    let seg_word = if range_count == 1 {
-                        "segment"
-                    } else {
-                        "segments"
-                    };
-                    let est_part = estimated_bytes
-                        .filter(|&b| b > 0 && range_count > 0)
-                        .map(|b| format!(" · {}", format_estimated_size(b)))
-                        .unwrap_or_default();
-                    let summary = format!(
-                        "{range_count} {seg_word} · {} total · {files_out} {file_word}{est_part}",
-                        format_timecode(total_duration_sec, false)
-                    );
-                    meta_pill(ui, &summary, true);
-                });
-            });
-            ui.add_space(4.0);
-            let mode_desc = if cut_mode == CutMode::Cut {
-                format!(
-                    "Mode: Cut (remove) — marked segments will be removed; the remaining {} will be exported.",
-                    format_timecode(total_duration_sec, false)
-                )
-            } else {
-                format!(
-                    "Mode: Keep — {range_count} {} ({}) will be exported.",
-                    if range_count == 1 {
-                        "segment"
-                    } else {
-                        "segments"
-                    },
-                    format_timecode(total_duration_sec, false)
-                )
-            };
-            ui.label(
-                egui::RichText::new(mode_desc)
-                    .small()
-                    .color(if cut_mode == CutMode::Cut {
-                        theme::CUT_DANGER
-                    } else {
-                        theme::TEXT_SECONDARY
-                    }),
-            );
-
-            ui.add_space(8.0);
-
-            ui.columns(2, |cols| {
-                // LEFT COLUMN: Export Tier, Fixed-Height Tier Options, Shape, Container, Filename
+                ui.add_space(6.0);
+                let mode_pill_txt = if cut_mode == CutMode::Cut {
+                    "Cut mode"
+                } else {
+                    "Keep mode"
+                };
                 egui::Frame::new()
-                    .fill(theme::BG_ELEVATED)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(egui::Margin::same(12))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .show(&mut cols[0], |ui| {
-                        ui.set_min_size(Vec2::new(346.0, 456.0));
+                    .fill(if cut_mode == CutMode::Cut {
+                        theme::cut_danger_soft()
+                    } else {
+                        theme::accent_soft()
+                    })
+                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if cut_mode == CutMode::Cut {
+                            theme::CUT_DANGER
+                        } else {
+                            theme::ACCENT
+                        },
+                    ))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new("Export tier")
+                            egui::RichText::new(mode_pill_txt)
                                 .small()
-                                .strong()
                                 .color(theme::TEXT_PRIMARY),
                         );
-                        ui.add_space(5.0);
+                    });
+            });
 
-                        mode_radio_row(
-                            ui,
-                            &mut state.video_mode,
-                            ExportMode::Copy,
-                            "Lossless Copy (default)",
-                            "Fastest. No re-encoding; cuts start on nearest keyframe.",
-                            true,
-                        );
-                        let sc_sub = if media.smart_cut_supported() {
-                            "Frame-exact. Only frames around each cut are re-encoded."
+            ui.add_space(10.0);
+
+            // 3-Column Studio Layout: Pre-allocated exact body_rect partitioned into 3 flush Rects.
+            // Derived strictly from modal_w / modal_h (never ui.available_width()) -> 0.0 px drift.
+            let inner_w = (modal_w - 28.0).max(820.0);
+            let body_h = (modal_h - 122.0).max(400.0);
+            let col_gap = 12.0_f32;
+            let left_w = 268.0_f32;
+            let right_w = 324.0_f32;
+            let center_w = (inner_w - left_w - right_w - col_gap * 2.0).max(240.0);
+
+            // Precompute preview filenames for both Right Column and FFmpeg command preview
+            let stem = media
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("video");
+            let in_ext = media
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_else(|| ".mkv".to_string());
+            let first_audio_codec = media
+                .tracks
+                .iter()
+                .find(|t| {
+                    t.codec_type == "audio" && state.selected_track_ids.contains(&t.stream_index)
+                })
+                .map(|t| t.codec_name.as_str());
+            let preview_ext = output_extension_for_parts(
+                state.video_mode,
+                state.container_format,
+                state.video_encoder,
+                state.audio_only,
+                first_audio_codec,
+                &in_ext,
+            );
+            let active_names: Vec<&str> = segments
+                .iter()
+                .filter(|s| !state.export_checked_only || s.enabled)
+                .map(|s| s.name.as_str())
+                .collect();
+
+            let mut preview_files: Vec<(String, f64, Option<u64>)> = Vec::new();
+            if state.merge && !ranges.is_empty() {
+                let (s0, _) = ranges[0];
+                let (_, e_last) = ranges[ranges.len() - 1];
+                let name = format_segment_output_filename(
+                    &state.output_template,
+                    stem,
+                    1,
+                    "Merged",
+                    s0,
+                    e_last,
+                )
+                .map(|n| format!("{n}{preview_ext}"))
+                .unwrap_or_else(|err| err);
+                preview_files.push((name, total_duration_sec, estimated_bytes));
+            } else {
+                for (i, &(s, e)) in ranges.iter().take(24).enumerate() {
+                    let seg_dur = (e - s).max(0.0);
+                    let seg_name = active_names
+                        .get(i)
+                        .copied()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or("Segment");
+                    let name = format_segment_output_filename(
+                        &state.output_template,
+                        stem,
+                        i + 1,
+                        seg_name,
+                        s,
+                        e,
+                    )
+                    .map(|n| format!("{n}{preview_ext}"))
+                    .unwrap_or_else(|err| err);
+                    let est = estimated_bytes.and_then(|tot| {
+                        if total_duration_sec > 0.0 {
+                            Some(((tot as f64) * (seg_dur / total_duration_sec)).round() as u64)
                         } else {
-                            "Not supported for VP9 Profile 2/3 videos. Use Lossless Copy or Re-encode."
-                        };
-                        mode_radio_row(
-                            ui,
-                            &mut state.video_mode,
-                            ExportMode::SmartCut,
-                            "Smart Cut",
-                            sc_sub,
-                            media.smart_cut_supported(),
-                        );
-                        mode_radio_row(
-                            ui,
-                            &mut state.video_mode,
-                            ExportMode::ReEncode,
-                            "Re-encode",
-                            "Most compatible. Re-encodes video (H.264, NVENC, or ProRes) for editing or sharing.",
-                            true,
-                        );
-                        mode_radio_row(
-                            ui,
-                            &mut state.video_mode,
-                            ExportMode::Ffv1,
-                            "Archival intermediate",
-                            "Lossless FFV1 video and FLAC audio in Matroska (.mkv).",
-                            true,
-                        );
+                            None
+                        }
+                    });
+                    preview_files.push((name, seg_dur, est));
+                }
+            }
+            let sample_out_name = preview_files
+                .first()
+                .map(|(n, _, _)| n.as_str())
+                .unwrap_or("output.mkv");
 
-                        // Fixed-height tier-specific options slot (zero shift when switching tiers or encoders)
-                        ui.add_space(4.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 74.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                match state.video_mode {
-                                    ExportMode::Copy => {
-                                        theme::checkbox(
-                                            ui,
-                                            &mut state.snap_to_keyframes,
-                                            "Snap Lossless Copy starts to nearest keyframe",
-                                            true,
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Cuts may start slightly earlier to avoid frozen leading frames.",
-                                            )
-                                            .small()
-                                            .color(theme::TEXT_DISABLED),
-                                        );
-                                    }
-                                    ExportMode::SmartCut => {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Only the cut edges are re-encoded; everything in between stays lossless.",
-                                            )
-                                            .small()
-                                            .color(theme::TEXT_SECONDARY),
-                                        );
-                                    }
-                                    ExportMode::ReEncode => {
+            let (body_rect, _) =
+                ui.allocate_exact_size(Vec2::new(inner_w, body_h), egui::Sense::hover());
+            let left_rect = Rect::from_min_size(body_rect.min, Vec2::new(left_w, body_h));
+            let center_rect = Rect::from_min_size(
+                Pos2::new(left_rect.right() + col_gap, body_rect.top()),
+                Vec2::new(center_w, body_h),
+            );
+            let right_rect = Rect::from_min_size(
+                Pos2::new(center_rect.right() + col_gap, body_rect.top()),
+                Vec2::new(right_w, body_h),
+            );
+
+            // ------------------------------------------------------------
+            // 1. LEFT RAIL: Export Tier Cards + Reset
+            // ------------------------------------------------------------
+            paint_locked_column(ui, left_rect, |ui| {
+                ui.label(
+                    egui::RichText::new("Export tier")
+                        .small()
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(6.0);
+
+                mode_radio_row(
+                    ui,
+                    &mut state.video_mode,
+                    ExportMode::Copy,
+                    "Lossless Copy",
+                    "Fastest",
+                    "No re-encoding. Starts on nearest keyframe.",
+                    true,
+                );
+                let sc_sub = if media.smart_cut_supported() {
+                    "Re-encodes only cut edges; interior stays lossless."
+                } else {
+                    "Not supported for VP9 Profile 2/3 videos."
+                };
+                mode_radio_row(
+                    ui,
+                    &mut state.video_mode,
+                    ExportMode::SmartCut,
+                    "Smart Cut",
+                    "Exact",
+                    sc_sub,
+                    media.smart_cut_supported(),
+                );
+                mode_radio_row(
+                    ui,
+                    &mut state.video_mode,
+                    ExportMode::ReEncode,
+                    "Re-encode",
+                    "Compatible",
+                    "Full encode using H.264, NVENC, or ProRes.",
+                    true,
+                );
+                mode_radio_row(
+                    ui,
+                    &mut state.video_mode,
+                    ExportMode::Ffv1,
+                    "Archival intermediate",
+                    "FFV1",
+                    "FFV1 video and FLAC audio in Matroska (.mkv).",
+                    true,
+                );
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Defaults synced")
+                                .small()
+                                .color(theme::TEXT_DISABLED),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::tonal_button(ui, "Reset", theme::BTN_H_SM).clicked() {
+                                outcome = ExportDialogOutcome::ResetDefaults;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    theme::divider_h(ui);
+                });
+            });
+
+            // ------------------------------------------------------------
+            // 2. CENTER INSPECTOR: Tabbed Output & Format | Tracks | Advanced
+            // ------------------------------------------------------------
+            paint_locked_column(ui, center_rect, |ui| {
+                // Track badge count
+                let selectable_tracks = media
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.codec_type.as_str(), "audio" | "subtitle"))
+                    .count();
+                let chosen_tracks = media
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        matches!(t.codec_type.as_str(), "audio" | "subtitle")
+                            && state.selected_track_ids.contains(&t.stream_index)
+                    })
+                    .count();
+                let vid_tracks = usize::from(
+                    !state.audio_only && media.tracks.iter().any(|t| t.codec_type == "video"),
+                );
+                let tracks_tab_lbl = format!(
+                    "Tracks ({}/{})",
+                    chosen_tracks + vid_tracks,
+                    selectable_tracks + vid_tracks
+                );
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if theme::segmented_pill_button(
+                        ui,
+                        "Output & format",
+                        state.active_tab == ExportTab::OutputFormat,
+                        theme::BTN_H_SM,
+                    )
+                    .clicked()
+                    {
+                        state.active_tab = ExportTab::OutputFormat;
+                    }
+                    if theme::segmented_pill_button(
+                        ui,
+                        &tracks_tab_lbl,
+                        state.active_tab == ExportTab::Tracks,
+                        theme::BTN_H_SM,
+                    )
+                    .clicked()
+                    {
+                        state.active_tab = ExportTab::Tracks;
+                    }
+                    if theme::segmented_pill_button(
+                        ui,
+                        "Advanced",
+                        state.active_tab == ExportTab::Advanced,
+                        theme::BTN_H_SM,
+                    )
+                    .clicked()
+                    {
+                        state.active_tab = ExportTab::Advanced;
+                    }
+                });
+                ui.add_space(6.0);
+                theme::divider_h(ui);
+                ui.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                                .id_salt("exp_center_scroll")
+                                .max_height((body_h - 62.0).max(240.0))
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                )
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match state.active_tab {
+                                    ExportTab::OutputFormat => {
+                                        // Output folder
+                                        let is_source_dir =
+                                            output_dir_mode == OutputDirMode::SameAsSource;
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                egui::RichText::new("Encoder")
+                                                egui::RichText::new("Output folder")
                                                     .small()
-                                                    .color(theme::TEXT_SECONDARY),
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
                                             );
-                                            theme::select_dropdown(
-                                                ui,
-                                                theme::DropdownOpts::new(
-                                                    "exp_enc_combo",
-                                                    210.0,
-                                                    state.video_encoder.label(),
-                                                )
-                                                .popup_min_w(220.0),
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    for enc in VideoEncoder::ALL {
-                                                        if theme::dropdown_option(
+                                                    if !is_source_dir
+                                                        && theme::tonal_button(
                                                             ui,
-                                                            enc.label(),
-                                                            state.video_encoder == enc,
-                                                        ) {
-                                                            state.video_encoder = enc;
-                                                        }
+                                                            "Use source",
+                                                            theme::BTN_H_SM,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        outcome =
+                                                            ExportDialogOutcome::UseSourceDir;
                                                     }
+                                                    ui.label(
+                                                        egui::RichText::new(if is_source_dir {
+                                                            "Same as source"
+                                                        } else {
+                                                            "Custom"
+                                                        })
+                                                        .small()
+                                                        .color(theme::TEXT_DISABLED),
+                                                    );
                                                 },
                                             );
                                         });
-                                        // Always mounted, disabled for ProRes (zero vertical shift)
-                                        ui.add_enabled_ui(
-                                            state.video_encoder != VideoEncoder::ProRes422Hq,
-                                            |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new("Quality (CRF)")
-                                                            .small()
-                                                            .color(theme::TEXT_SECONDARY),
-                                                    );
-                                                    theme::slider_u8(
-                                                        ui,
-                                                        &mut state.crf,
-                                                        14..=28,
+                                        ui.add_space(4.0);
+                                        let shown_dir = if is_source_dir {
+                                            media
+                                                .path
+                                                .parent()
+                                                .map(|p| p.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| "Source folder".to_string())
+                                        } else {
+                                            state.output_dir.clone()
+                                        };
+                                        ui.horizontal(|ui| {
+                                            let box_w = (ui.available_width() - 80.0).max(120.0);
+                                            egui::Frame::new()
+                                                .fill(theme::BG_CANVAS)
+                                                .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                                .stroke(Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                                                .inner_margin(egui::Margin::symmetric(8, 4))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(box_w - 18.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&shown_dir)
+                                                                .monospace()
+                                                                .small()
+                                                                .color(theme::TEXT_PRIMARY),
+                                                        )
+                                                        .truncate(),
                                                     );
                                                 });
-                                            },
-                                        );
-                                        theme::checkbox(
-                                            ui,
-                                            &mut state.autocrop,
-                                            "Auto-crop letterbox black bars",
-                                            true,
-                                        );
-                                    }
-                                    ExportMode::Ffv1 => {
-                                        theme::checkbox(
-                                            ui,
-                                            &mut state.autocrop,
-                                            "Auto-crop letterbox black bars",
-                                            true,
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Outputs Matroska (.mkv) with FFV1 video and FLAC audio.",
+                                            if theme::tonal_button_fixed(
+                                                ui,
+                                                "Browse...",
+                                                74.0,
+                                                theme::BTN_H_SM,
+                                                true,
                                             )
-                                            .small()
-                                            .color(theme::TEXT_DISABLED),
+                                            .clicked()
+                                                && let Some(dir) =
+                                                    rfd::FileDialog::new().pick_folder()
+                                            {
+                                                outcome = ExportDialogOutcome::SetOutputDir(dir);
+                                            }
+                                        });
+
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new("Output")
+                                                .small()
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
                                         );
-                                    }
-                                }
-                            },
-                        );
-
-                        ui.add_space(4.0);
-                        theme::divider_h(ui);
-                        ui.add_space(6.0);
-
-                        // Separate vs Merged + Container
-                        ui.horizontal(|ui| {
-                            if theme::radio_button(ui, !state.merge, "Separate files").clicked() {
-                                state.merge = false;
-                                if state.output_template == DEFAULT_MERGED_TEMPLATE {
-                                    state.output_template = DEFAULT_SEPARATE_TEMPLATE.to_string();
-                                }
-                            }
-                            if theme::radio_button(ui, state.merge, "Merged file (single output)").clicked() {
-                                state.merge = true;
-                                if state.output_template == DEFAULT_SEPARATE_TEMPLATE {
-                                    state.output_template = DEFAULT_MERGED_TEMPLATE.to_string();
-                                }
-                            }
-                        });
-
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Container")
-                                    .small()
-                                    .color(theme::TEXT_SECONDARY),
-                            );
-                            theme::select_dropdown(
-                                ui,
-                                theme::DropdownOpts::new(
-                                    "exp_container_combo",
-                                    135.0,
-                                    state.container_format.label(),
-                                )
-                                .popup_min_w(156.0),
-                                |ui| {
-                                    for c in ContainerFormat::ALL {
-                                        if theme::dropdown_option(
-                                            ui,
-                                            c.label(),
-                                            state.container_format == c,
-                                        ) {
-                                            state.container_format = c;
-                                        }
-                                    }
-                                },
-                            );
-                            theme::checkbox(ui, &mut state.audio_only, "Audio-only", true);
-                        });
-
-                        ui.add_space(6.0);
-                        let tpl_w = ui.available_width().max(180.0);
-                        theme::text_input(
-                            ui,
-                            &mut state.output_template,
-                            theme::TextInputOpts::new(tpl_w)
-                                .monospace()
-                                .hint(DEFAULT_SEPARATE_TEMPLATE),
-                        );
-                        let stem = media
-                            .path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("video");
-                        let in_ext = media
-                            .path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| format!(".{e}"))
-                            .unwrap_or_else(|| ".mkv".to_string());
-                        let first_audio_codec = media
-                            .tracks
-                            .iter()
-                            .find(|t| {
-                                t.codec_type == "audio"
-                                    && state.selected_track_ids.contains(&t.stream_index)
-                            })
-                            .map(|t| t.codec_name.as_str());
-                        let preview_ext = output_extension_for_parts(
-                            state.video_mode,
-                            state.container_format,
-                            state.video_encoder,
-                            state.audio_only,
-                            first_audio_codec,
-                            &in_ext,
-                        );
-                        let (prev_seg_name, prev_s, prev_e) =
-                            first_segment.unwrap_or(("Segment 01", 0.0, 10.0));
-                        let preview_name = format_segment_output_filename(
-                            &state.output_template,
-                            stem,
-                            1,
-                            prev_seg_name,
-                            prev_s,
-                            prev_e,
-                        )
-                        .map(|n| format!("{n}{preview_ext}"))
-                        .unwrap_or_else(|e| e);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(preview_name)
-                                    .monospace()
-                                    .small()
-                                    .color(theme::FOCUS_RING),
-                            )
-                            .truncate(),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Times use dots because colons are illegal in Windows filenames.",
-                            )
-                            .small()
-                            .color(theme::TEXT_DISABLED),
-                        );
-                    });
-
-                // RIGHT COLUMN: Bounded ScrollArea so expanding Advanced remux never stretches modal
-                egui::Frame::new()
-                    .fill(theme::BG_ELEVATED)
-                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
-                    .inner_margin(egui::Margin::same(12))
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .show(&mut cols[1], |ui| {
-                        ui.set_min_size(Vec2::new(346.0, 456.0));
-                        show_track_selector(
-                            ui,
-                            media,
-                            &mut state.selected_track_ids,
-                            &mut state.lang_order_csv,
-                            &TrackSelectorOpts {
-                                heading: "Tracks",
-                                scroll_id: "exp_tracks_scroll",
-                                max_height: 220.0,
-                                audio_only: state.audio_only,
-                                show_rule_subtext: true,
-                                compact_lang_input: false,
-                            },
-                        );
-                        ui.add_space(10.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("exp_right_col_scroll")
-                            .max_height(194.0)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                theme::divider_h(ui);
-                                ui.add_space(6.0);
-
-                                let adv_changed = usize::from(
-                                    state.avoid_negative_ts != AvoidNegativeTs::MakeZero,
-                                ) + usize::from(!state.mov_faststart)
-                                    + usize::from(!state.preserve_metadata)
-                                    + usize::from(!state.preserve_chapters)
-                                    + usize::from(state.segments_to_chapters)
-                                    + usize::from(
-                                        state.conflict_policy == ConflictPolicy::Overwrite,
-                                    );
-                                let adv_hdr = if adv_changed > 0 {
-                                    format!("Advanced remux options · {adv_changed} non-default")
-                                } else {
-                                    "Advanced remux options".to_string()
-                                };
-
-                                theme::disclosure_section(
-                                    ui,
-                                    "exp_adv_remux",
-                                    &adv_hdr,
-                                    false,
-                                    |ui| {
+                                        ui.add_space(4.0);
                                         ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("Fix timestamp offset")
+                                            let sep_lbl = if state.merge {
+                                                "Separate files".to_string()
+                                            } else {
+                                                format!("Separate files ({range_count})")
+                                            };
+                                            if theme::segmented_pill_button(
+                                                ui,
+                                                &sep_lbl,
+                                                !state.merge,
+                                                theme::BTN_H_SM,
+                                            )
+                                            .clicked()
+                                            {
+                                                state.merge = false;
+                                                if state.output_template == DEFAULT_MERGED_TEMPLATE
+                                                {
+                                                    state.output_template =
+                                                        DEFAULT_SEPARATE_TEMPLATE.to_string();
+                                                }
+                                            }
+                                            if theme::segmented_pill_button(
+                                                ui,
+                                                "Merged file (1)",
+                                                state.merge,
+                                                theme::BTN_H_SM,
+                                            )
+                                            .clicked()
+                                            {
+                                                state.merge = true;
+                                                if state.output_template
+                                                    == DEFAULT_SEPARATE_TEMPLATE
+                                                {
+                                                    state.output_template =
+                                                        DEFAULT_MERGED_TEMPLATE.to_string();
+                                                }
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    theme::checkbox(
+                                                        ui,
+                                                        &mut state.audio_only,
+                                                        "Audio-only",
+                                                        true,
+                                                    );
+                                                },
+                                            );
+                                        });
+
+                                        ui.add_space(6.0);
+                                        ui.columns(2, |c2| {
+                                            c2[0].label(
+                                                egui::RichText::new("Container")
                                                     .small()
                                                     .color(theme::TEXT_SECONDARY),
                                             );
+                                            c2[0].add_space(3.0);
+                                            let cw = c2[0].available_width().max(110.0);
                                             theme::select_dropdown(
-                                                ui,
+                                                &mut c2[0],
                                                 theme::DropdownOpts::new(
-                                                    "exp_avoid_neg_ts",
-                                                    135.0,
-                                                    state.avoid_negative_ts.label(),
+                                                    "exp_container_combo",
+                                                    cw,
+                                                    state.container_format.label(),
                                                 )
                                                 .popup_min_w(160.0),
                                                 |ui| {
-                                                    for opt in [
-                                                        AvoidNegativeTs::MakeZero,
-                                                        AvoidNegativeTs::Auto,
-                                                        AvoidNegativeTs::Disabled,
-                                                    ] {
+                                                    for c in ContainerFormat::ALL {
                                                         if theme::dropdown_option(
                                                             ui,
-                                                            opt.label(),
-                                                            state.avoid_negative_ts == opt,
+                                                            c.label(),
+                                                            state.container_format == c,
                                                         ) {
-                                                            state.avoid_negative_ts = opt;
+                                                            state.container_format = c;
                                                         }
                                                     }
                                                 },
                                             );
+
+                                            c2[1].label(
+                                                egui::RichText::new("Existing files")
+                                                    .small()
+                                                    .color(theme::TEXT_SECONDARY),
+                                            );
+                                            c2[1].add_space(3.0);
+                                            let ew = c2[1].available_width().max(110.0);
+                                            let conflict_lbl = match state.conflict_policy {
+                                                ConflictPolicy::AutoRename => "Auto-number (_01)",
+                                                ConflictPolicy::Overwrite => "Overwrite",
+                                            };
+                                            theme::select_dropdown(
+                                                &mut c2[1],
+                                                theme::DropdownOpts::new(
+                                                    "exp_conflict_combo",
+                                                    ew,
+                                                    conflict_lbl,
+                                                )
+                                                .popup_min_w(160.0),
+                                                |ui| {
+                                                    if theme::dropdown_option(
+                                                        ui,
+                                                        "Auto-number (_01)",
+                                                        state.conflict_policy
+                                                            == ConflictPolicy::AutoRename,
+                                                    ) {
+                                                        state.conflict_policy =
+                                                            ConflictPolicy::AutoRename;
+                                                    }
+                                                    if theme::dropdown_option(
+                                                        ui,
+                                                        "Overwrite",
+                                                        state.conflict_policy
+                                                            == ConflictPolicy::Overwrite,
+                                                    ) {
+                                                        state.conflict_policy =
+                                                            ConflictPolicy::Overwrite;
+                                                    }
+                                                },
+                                            );
                                         });
+
+                                        ui.add_space(6.0);
+                                        theme::divider_h(ui);
+                                        ui.add_space(6.0);
+
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(ui.available_width(), 74.0),
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| match state.video_mode {
+                                            ExportMode::Copy => {
+                                                ui.label(
+                                                    egui::RichText::new("Lossless Copy options")
+                                                        .small()
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.add_space(4.0);
+                                                theme::checkbox(
+                                                    ui,
+                                                    &mut state.snap_to_keyframes,
+                                                    "Snap starts to nearest preceding keyframe",
+                                                    true,
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Avoids frozen leading frames during stream copy.",
+                                                    )
+                                                    .small()
+                                                    .color(theme::TEXT_DISABLED),
+                                                );
+                                            }
+                                            ExportMode::SmartCut => {
+                                                ui.label(
+                                                    egui::RichText::new("Smart Cut options")
+                                                        .small()
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Only the cut edges are re-encoded; everything in between stays lossless.",
+                                                    )
+                                                    .small()
+                                                    .color(theme::TEXT_SECONDARY),
+                                                );
+                                            }
+                                            ExportMode::ReEncode => {
+                                                ui.label(
+                                                    egui::RichText::new("Re-encode options")
+                                                        .small()
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Encoder")
+                                                            .small()
+                                                            .color(theme::TEXT_SECONDARY),
+                                                    );
+                                                    theme::select_dropdown(
+                                                        ui,
+                                                        theme::DropdownOpts::new(
+                                                            "exp_enc_combo",
+                                                            210.0,
+                                                            state.video_encoder.label(),
+                                                        )
+                                                        .popup_min_w(220.0),
+                                                        |ui| {
+                                                            for enc in VideoEncoder::ALL {
+                                                                if theme::dropdown_option(
+                                                                    ui,
+                                                                    enc.label(),
+                                                                    state.video_encoder == enc,
+                                                                ) {
+                                                                    state.video_encoder = enc;
+                                                                }
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_enabled_ui(
+                                                    state.video_encoder != VideoEncoder::ProRes422Hq,
+                                                    |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(
+                                                                    "Quality (CRF)",
+                                                                )
+                                                                .small()
+                                                                .color(theme::TEXT_SECONDARY),
+                                                            );
+                                                            theme::slider_u8(
+                                                                ui,
+                                                                &mut state.crf,
+                                                                14..=28,
+                                                            );
+                                                        });
+                                                    },
+                                                );
+                                                theme::checkbox(
+                                                    ui,
+                                                    &mut state.autocrop,
+                                                    "Auto-crop letterbox black bars",
+                                                    true,
+                                                );
+                                            }
+                                            ExportMode::Ffv1 => {
+                                                ui.label(
+                                                    egui::RichText::new("Archival options")
+                                                        .small()
+                                                        .strong()
+                                                        .color(theme::TEXT_PRIMARY),
+                                                );
+                                                ui.add_space(4.0);
+                                                theme::checkbox(
+                                                    ui,
+                                                    &mut state.autocrop,
+                                                    "Auto-crop letterbox black bars",
+                                                    true,
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        "Outputs Matroska (.mkv) with FFV1 video and FLAC audio.",
+                                                    )
+                                                    .small()
+                                                    .color(theme::TEXT_DISABLED),
+                                                );
+                                            }
+                                        });
+
+                                        ui.add_space(6.0);
+                                        theme::divider_h(ui);
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Filename template")
+                                                    .small()
+                                                    .strong()
+                                                    .color(theme::TEXT_PRIMARY),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Colons become dots on Windows",
+                                                        )
+                                                        .small()
+                                                        .color(theme::TEXT_DISABLED),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.add_space(4.0);
+                                        let tpl_w = ui.available_width().max(180.0);
+                                        theme::text_input(
+                                            ui,
+                                            &mut state.output_template,
+                                            theme::TextInputOpts::new(tpl_w)
+                                                .monospace()
+                                                .hint(DEFAULT_SEPARATE_TEMPLATE),
+                                        );
+                                        ui.add_space(5.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                                            for tok in [
+                                                "{filename}",
+                                                "{segment_name}",
+                                                "{index}",
+                                                "{start}",
+                                                "{end}",
+                                            ] {
+                                                if theme::tonal_button(ui, tok, theme::BTN_H_SM)
+                                                    .clicked()
+                                                {
+                                                    state.output_template.push_str(tok);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ExportTab::Tracks => {
+                                        show_track_selector(
+                                            ui,
+                                            media,
+                                            &mut state.selected_track_ids,
+                                            &mut state.lang_order_csv,
+                                            &TrackSelectorOpts {
+                                                heading: "Included streams",
+                                                scroll_id: "exp_tracks_scroll",
+                                                max_height: (body_h - 190.0).max(160.0),
+                                                audio_only: state.audio_only,
+                                                show_rule_subtext: true,
+                                                compact_lang_input: false,
+                                            },
+                                        );
+                                    }
+                                    ExportTab::Advanced => {
+                                        ui.label(
+                                            egui::RichText::new("Remux & timestamps")
+                                                .small()
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new("Avoid negative timestamps")
+                                                .small()
+                                                .color(theme::TEXT_SECONDARY),
+                                        );
+                                        ui.add_space(3.0);
+                                        theme::select_dropdown(
+                                            ui,
+                                            theme::DropdownOpts::new(
+                                                "exp_avoid_neg_ts",
+                                                200.0,
+                                                state.avoid_negative_ts.label(),
+                                            )
+                                            .popup_min_w(200.0),
+                                            |ui| {
+                                                for opt in [
+                                                    AvoidNegativeTs::MakeZero,
+                                                    AvoidNegativeTs::Auto,
+                                                    AvoidNegativeTs::Disabled,
+                                                ] {
+                                                    if theme::dropdown_option(
+                                                        ui,
+                                                        opt.label(),
+                                                        state.avoid_negative_ts == opt,
+                                                    ) {
+                                                        state.avoid_negative_ts = opt;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                        ui.add_space(6.0);
                                         theme::checkbox(
                                             ui,
                                             &mut state.mov_faststart,
-                                            "Optimize MP4 for web streaming (faststart)",
+                                            "MP4 web faststart (+faststart)",
                                             true,
                                         );
+
+                                        ui.add_space(10.0);
+                                        theme::divider_h(ui);
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new("Metadata & chapters")
+                                                .small()
+                                                .strong()
+                                                .color(theme::TEXT_PRIMARY),
+                                        );
+                                        ui.add_space(4.0);
                                         theme::checkbox(
                                             ui,
                                             &mut state.preserve_metadata,
-                                            "Preserve source metadata",
+                                            "Preserve file metadata tags",
                                             true,
                                         );
                                         theme::checkbox(
@@ -684,33 +1173,222 @@ pub fn show_export_dialog(
                                         theme::checkbox(
                                             ui,
                                             &mut state.segments_to_chapters,
-                                            "Create chapters from merged segments",
+                                            "Write segments as chapters (merged only)",
                                             state.merge,
                                         );
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new("If file exists")
+                                    }
+                                });
+            });
+
+            // ------------------------------------------------------------
+            // 3. RIGHT COLUMN: Files to write + Export summary + FFmpeg command
+            // ------------------------------------------------------------
+            paint_locked_column(ui, right_rect, |ui| {
+                let files_out = if state.merge {
+                    usize::from(!ranges.is_empty())
+                } else {
+                    range_count
+                };
+                let file_word = if files_out == 1 { "file" } else { "files" };
+                let est_part = estimated_bytes
+                    .filter(|&b| b > 0 && range_count > 0)
+                    .map(|b| format!(" · {}", format_estimated_size(b)))
+                    .unwrap_or_default();
+                let summary_pill = format!(
+                    "{files_out} {file_word} · {}{est_part}",
+                    format_timecode(total_duration_sec, false)
+                );
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Files to write")
+                            .small()
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        meta_pill(ui, &summary_pill, true);
+                    });
+                });
+                ui.add_space(6.0);
+
+                let files_scroll_h = (ui.available_height() - 238.0).clamp(92.0, 168.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("exp_manifest_scroll")
+                    .max_height(files_scroll_h)
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    )
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if preview_files.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No segments selected to export.")
+                                    .small()
+                                    .color(theme::TEXT_DISABLED),
+                            );
+                        } else {
+                            let mode_tag = match state.video_mode {
+                                ExportMode::Copy => "Stream copy",
+                                ExportMode::SmartCut => "Smart Cut",
+                                ExportMode::ReEncode => state.video_encoder.label(),
+                                ExportMode::Ffv1 => "FFV1 + FLAC",
+                            };
+                            for (fname, dur_s, est_b) in &preview_files {
+                                egui::Frame::new()
+                                    .fill(theme::BG_PANEL)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width((ui.available_width() - 18.0).max(120.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(fname)
+                                                    .monospace()
                                                     .small()
-                                                    .color(theme::TEXT_SECONDARY),
-                                            );
-                                            let mut overwrite =
-                                                state.conflict_policy == ConflictPolicy::Overwrite;
-                                            if theme::checkbox(
-                                                ui,
-                                                &mut overwrite,
-                                                "Overwrite existing files",
-                                                true,
+                                                    .color(theme::FOCUS_RING),
                                             )
-                                            .changed()
-                                            {
-                                                state.conflict_policy = if overwrite {
-                                                    ConflictPolicy::Overwrite
-                                                } else {
-                                                    ConflictPolicy::AutoRename
-                                                };
-                                            }
-                                        });
+                                            .wrap(),
+                                        );
+                                        let b_txt = est_b
+                                            .filter(|&b| b > 0)
+                                            .map(|b| format!(" · {}", format_estimated_size(b)))
+                                            .unwrap_or_default();
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}{b_txt} · {mode_tag}",
+                                                format_timecode(*dur_s, false)
+                                            ))
+                                            .small()
+                                            .color(theme::TEXT_SECONDARY),
+                                        );
                                     });
+                                ui.add_space(5.0);
+                            }
+                            if !state.merge && range_count > preview_files.len() {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "+ {} more files",
+                                        range_count - preview_files.len()
+                                    ))
+                                    .small()
+                                    .color(theme::TEXT_DISABLED),
+                                );
+                            }
+                        }
+                    });
+
+                ui.add_space(6.0);
+                theme::divider_h(ui);
+                ui.add_space(6.0);
+
+                ui.label(
+                    egui::RichText::new("Export summary")
+                        .small()
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(4.0);
+                let v_spec = if state.audio_only {
+                    "Disabled (audio-only)".to_string()
+                } else {
+                    let res = if media.width > 0 && media.height > 0 {
+                        let codec = media.video_codec.to_uppercase();
+                        if codec.is_empty() {
+                            format!("{}×{}", media.width, media.height)
+                        } else {
+                            format!("{codec} {}×{}", media.width, media.height)
+                        }
+                    } else {
+                        "Video".to_string()
+                    };
+                    let op = match state.video_mode {
+                        ExportMode::Copy => "Copy",
+                        ExportMode::SmartCut => "Smart Cut",
+                        ExportMode::ReEncode => state.video_encoder.label(),
+                        ExportMode::Ffv1 => "FFV1",
+                    };
+                    format!("{res} · {op}")
+                };
+                let tot_audio = media
+                    .tracks
+                    .iter()
+                    .filter(|t| t.codec_type == "audio")
+                    .count();
+                let sel_audio = media
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        t.codec_type == "audio"
+                            && state.selected_track_ids.contains(&t.stream_index)
+                    })
+                    .count();
+                let a_spec = format!("{sel_audio} of {tot_audio}");
+                let c_spec = if state.mov_faststart && preview_ext.eq_ignore_ascii_case(".mp4") {
+                    "MP4 · Faststart".to_string()
+                } else {
+                    preview_ext.trim_start_matches('.').to_ascii_uppercase()
+                };
+                let m_spec = match (state.preserve_metadata, state.preserve_chapters) {
+                    (true, true) => "Keep tags & chapters",
+                    (true, false) => "Keep tags only",
+                    (false, true) => "Keep chapters only",
+                    (false, false) => "Strip tags & chapters",
+                };
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    spec_kv_row(ui, "Video", &v_spec);
+                    spec_kv_row(ui, "Audio tracks", &a_spec);
+                    spec_kv_row(ui, "Container", &c_spec);
+                    spec_kv_row(ui, "Metadata", m_spec);
+                });
+
+                ui.add_space(6.0);
+                theme::divider_h(ui);
+                ui.add_space(6.0);
+
+                let cmd_preview = build_ffmpeg_preview_cmd(state, media, ranges, sample_out_name);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("FFmpeg command")
+                            .small()
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::tonal_button(ui, "Copy", theme::BTN_H_SM).clicked() {
+                            ctx.copy_text(cmd_preview.clone());
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(theme::BG_CANVAS)
+                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.set_min_width((ui.available_width() - 18.0).max(120.0));
+                        let cmd_h = (ui.available_height() - 10.0).clamp(54.0, 76.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("exp_ffmpeg_cmd_scroll")
+                            .max_height(cmd_h)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                            )
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&cmd_preview)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(theme::TEXT_SECONDARY),
+                                    )
+                                    .wrap(),
+                                );
                             });
                     });
             });
@@ -720,19 +1398,30 @@ pub fn show_export_dialog(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(
-                        "Outputs to selected folder without modifying the source file.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DISABLED),
+                    egui::RichText::new("Original file is never modified.")
+                        .small()
+                        .color(theme::TEXT_DISABLED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let can_start = range_count > 0;
+                    let files_out = if state.merge {
+                        usize::from(!ranges.is_empty())
+                    } else {
+                        range_count
+                    };
+                    let start_lbl = if files_out > 0 {
+                        format!(
+                            "Start export ({files_out} {})",
+                            if files_out == 1 { "file" } else { "files" }
+                        )
+                    } else {
+                        "Start export".to_string()
+                    };
                     ui.add_enabled_ui(can_start, |ui| {
                         if theme::icon_label_button_h(
                             ui,
                             Icon::Export,
-                            "Start export",
+                            &start_lbl,
                             theme::BTN_H_LG,
                             false,
                             true,

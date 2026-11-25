@@ -1562,7 +1562,6 @@ impl eframe::App for VmaxCutApp {
             let ranges = self
                 .session
                 .export_ranges_with_scope(media.duration, self.export_modal.export_checked_only);
-            let range_count = ranges.len();
             let total_duration_sec: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.0)).sum();
             let estimated_bytes = self.source_bytes.and_then(|src_bytes| {
                 if media.duration <= 0.0 || total_duration_sec <= 0.0 {
@@ -1572,27 +1571,40 @@ impl eframe::App for VmaxCutApp {
                     Some((src_bytes as f64 * ratio).round() as u64)
                 }
             });
-            if matches!(
-                show_export_dialog(
-                    ctx,
-                    &mut self.export_modal,
-                    media,
-                    self.session.cut_mode(),
-                    checked_count,
-                    total_clips,
-                    range_count,
-                    total_duration_sec,
-                    estimated_bytes,
-                    self.session
-                        .segments()
-                        .iter()
-                        .find(|s| s.enabled)
-                        .or_else(|| self.session.segments().first())
-                        .map(|s| (s.name.as_str(), s.start_sec, s.end_sec)),
-                ),
-                ExportDialogOutcome::StartExport
+            match show_export_dialog(
+                ctx,
+                &mut self.export_modal,
+                media,
+                self.session.cut_mode(),
+                self.settings.output_dir_mode,
+                checked_count,
+                total_clips,
+                &ranges,
+                self.session.segments(),
+                total_duration_sec,
+                estimated_bytes,
             ) {
-                self.start_export(ctx);
+                ExportDialogOutcome::None => {}
+                ExportDialogOutcome::StartExport => self.start_export(ctx),
+                ExportDialogOutcome::SetOutputDir(dir) => {
+                    let s = dir.to_string_lossy().into_owned();
+                    self.settings.output_dir_mode = OutputDirMode::Custom;
+                    self.settings.default_output_dir = s.clone();
+                    self.export_modal.output_dir = s;
+                    let _ = save_settings(&self.settings);
+                }
+                ExportDialogOutcome::UseSourceDir => {
+                    self.settings.output_dir_mode = OutputDirMode::SameAsSource;
+                    self.export_modal.output_dir.clear();
+                    let _ = save_settings(&self.settings);
+                }
+                ExportDialogOutcome::ResetDefaults => {
+                    let mut reset = ExportModalState::from_defaults(&self.settings, Some(media));
+                    reset.open = true;
+                    reset.active_tab = self.export_modal.active_tab;
+                    self.export_modal = reset;
+                    self.set_status_toast("Export options reset to defaults.");
+                }
             }
         }
 
