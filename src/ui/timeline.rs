@@ -13,7 +13,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense,
 use crate::config::TimelineScrollMode;
 use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::core::segment_store::MIN_SEGMENT_DURATION;
-use crate::core::timecode::{clamp_time, format_timecode};
+use crate::core::timecode::{SnapDirection, clamp_time, format_timecode, snap_to_nearest_keyframe};
 use crate::theme;
 
 const SETTLE_HOLD_MS: u64 = 220;
@@ -59,6 +59,7 @@ pub struct TimelineState {
     last_scrub_dispatched: Option<f64>,
     trim_preview: Option<(String, f64, f64)>,
     trim_origin_edge_sec: f64,
+    trim_snapped_kf: Option<f64>,
 }
 
 impl Default for TimelineState {
@@ -77,6 +78,7 @@ impl Default for TimelineState {
             last_scrub_dispatched: None,
             trim_preview: None,
             trim_origin_edge_sec: 0.0,
+            trim_snapped_kf: None,
         }
     }
 }
@@ -210,6 +212,21 @@ impl TimelineState {
         playhead_sec
     }
 
+    /// Returns the currently visible `[start_sec, end_sec]` window on the lower detail timeline.
+    pub fn visible_time_range(&self, duration: f64) -> Option<(f64, f64)> {
+        if duration <= 0.0 || self.last_view_w <= 1.0 {
+            return None;
+        }
+        let content_w = self.last_view_w * self.zoom;
+        if content_w <= 0.0 {
+            return None;
+        }
+        let start = f64::from((self.scroll_x / content_w).clamp(0.0, 1.0)) * duration;
+        let end =
+            f64::from(((self.scroll_x + self.last_view_w) / content_w).clamp(0.0, 1.0)) * duration;
+        Some((start, end))
+    }
+
     pub fn is_scrubbing(&self) -> bool {
         matches!(
             self.drag_mode,
@@ -250,6 +267,8 @@ impl TimelineState {
         selected_uids: &HashSet<String>,
         pending_in: Option<f64>,
         chapters: &[ChapterInfo],
+        keyframes: &[f64],
+        snap_keyframes_active: bool,
     ) -> Vec<TimelineAction> {
         let mut actions = Vec::new();
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -502,6 +521,7 @@ impl TimelineState {
                 self.drag_start_x = pos.x;
                 self.drag_start_scroll_x = self.scroll_x;
                 self.scrub_dragged = false;
+                self.trim_snapped_kf = None;
                 let mut hit_edge = DragMode::None;
                 if lane_rect.contains(pos) {
                     for seg in segments {
@@ -591,7 +611,7 @@ impl TimelineState {
                                 self.manual_pan_hold = true;
                             }
                         }
-                        let trim_t = if pre_content_w > 0.0 {
+                        let raw_trim_t = if pre_content_w > 0.0 {
                             let frac =
                                 f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
                                     .clamp(0.0, 1.0);
@@ -599,6 +619,25 @@ impl TimelineState {
                         } else {
                             t
                         };
+                        let mut trim_t = raw_trim_t;
+                        self.trim_snapped_kf = None;
+                        if snap_keyframes_active && !keyframes.is_empty() && pre_content_w > 0.0 {
+                            let snap_tol_sec = (8.0 / f64::from(pre_content_w)) * duration;
+                            let snapped = snap_to_nearest_keyframe(
+                                raw_trim_t,
+                                keyframes,
+                                Some(snap_tol_sec),
+                                SnapDirection::Nearest,
+                            );
+                            if keyframes
+                                .binary_search_by(|kf| kf.total_cmp(&snapped))
+                                .is_ok()
+                                && (snapped - raw_trim_t).abs() <= snap_tol_sec + 1e-6
+                            {
+                                trim_t = snapped;
+                                self.trim_snapped_kf = Some(snapped);
+                            }
+                        }
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
                             let s_clamped = trim_t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
                             self.trim_preview = Some((uid, s_clamped, seg.end_sec));
@@ -674,6 +713,7 @@ impl TimelineState {
                     DragMode::None | DragMode::RulerPan | DragMode::OverviewTeleport => {}
                 }
                 self.drag_mode = DragMode::None;
+                self.trim_snapped_kf = None;
             } else if resp.clicked()
                 && let Some(pos) = resp.interact_pointer_pos()
             {
@@ -798,6 +838,51 @@ impl TimelineState {
                     }
                 }
                 t += step;
+            }
+
+            // Zoomed Keyframe (I-frame) ticks along bottom edge of ruler (visible when window <= 90s)
+            if vis_dur <= 90.0 && !keyframes.is_empty() {
+                let kf_start_idx = keyframes.partition_point(|&kf| kf < vis_start);
+                let kf_tick_col = Color32::from_rgba_unmultiplied(
+                    theme::KEYFRAME.r(),
+                    theme::KEYFRAME.g(),
+                    theme::KEYFRAME.b(),
+                    if snap_keyframes_active { 215 } else { 135 },
+                );
+                for &kf in &keyframes[kf_start_idx..] {
+                    if kf > vis_end {
+                        break;
+                    }
+                    let kx = time_to_x(kf, rect);
+                    if kx < rect.left() || kx > rect.right() {
+                        continue;
+                    }
+                    let is_snapped = self
+                        .trim_snapped_kf
+                        .is_some_and(|sk| (sk - kf).abs() < 1e-4);
+                    if is_snapped {
+                        painter.line_segment(
+                            [
+                                Pos2::new(kx, ruler_rect.bottom() - 7.0),
+                                Pos2::new(kx, lane_rect.bottom()),
+                            ],
+                            Stroke::new(1.5_f32, theme::KEYFRAME),
+                        );
+                        painter.circle_filled(
+                            Pos2::new(kx, ruler_rect.bottom()),
+                            3.0_f32,
+                            theme::KEYFRAME,
+                        );
+                    } else {
+                        painter.line_segment(
+                            [
+                                Pos2::new(kx, ruler_rect.bottom() - 6.0),
+                                Pos2::new(kx, ruler_rect.bottom()),
+                            ],
+                            Stroke::new(1.2_f32, kf_tick_col),
+                        );
+                    }
+                }
             }
 
             // Segments (strictly clipped text inside seg_rect + crisp edge trim handles)
@@ -983,8 +1068,13 @@ impl TimelineState {
                 ) {
                     let delta = eff_time - self.trim_origin_edge_sec;
                     let sign = if delta >= 0.0 { "+" } else { "-" };
+                    let kf_suffix = if self.trim_snapped_kf.is_some() {
+                        " · KF"
+                    } else {
+                        ""
+                    };
                     let hud_txt = format!(
-                        "{} ({sign}{:.2}s)",
+                        "{} ({sign}{:.2}s){kf_suffix}",
                         format_timecode(eff_time, true),
                         delta.abs()
                     );

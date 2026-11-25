@@ -19,6 +19,7 @@ pub enum CoordinatorEvent {
     ProbeLoaded(Arc<MediaInfo>),
     ProbeFailed(String),
     KeyframeStepped(f64),
+    KeyframeWindowLoaded,
     ExportProgress { fraction: f32, status: String },
     ExportFinished(Result<Vec<PathBuf>, String>),
 }
@@ -74,6 +75,7 @@ pub struct MediaCoordinator {
     generation: MediaGenerationId,
     media_cancel: Arc<AtomicBool>,
     keyframe_cancel: Mutex<Arc<AtomicBool>>,
+    window_cancel: Mutex<Arc<AtomicBool>>,
     keyframe_cache: Arc<Mutex<KeyframeWindowCache>>,
     export_cancel: Arc<AtomicBool>,
     worker_tx: Sender<WorkerMessage>,
@@ -93,6 +95,7 @@ impl MediaCoordinator {
             generation: MediaGenerationId(0),
             media_cancel: Arc::new(AtomicBool::new(false)),
             keyframe_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            window_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             keyframe_cache: Arc::new(Mutex::new(KeyframeWindowCache::default())),
             export_cancel: Arc::new(AtomicBool::new(false)),
             worker_tx,
@@ -110,6 +113,10 @@ impl MediaCoordinator {
         if let Ok(mut kf_cancel) = self.keyframe_cancel.lock() {
             kf_cancel.store(true, Ordering::Release);
             *kf_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut win_cancel) = self.window_cancel.lock() {
+            win_cancel.store(true, Ordering::Release);
+            *win_cancel = Arc::new(AtomicBool::new(false));
         }
         if let Ok(mut cache) = self.keyframe_cache.lock() {
             cache.clear();
@@ -201,6 +208,61 @@ impl MediaCoordinator {
         });
     }
 
+    /// Returns `true` if `[start_sec .. end_sec]` is already covered by the local keyframe cache.
+    pub fn covers_keyframe_window(&self, start_sec: f64, end_sec: f64) -> bool {
+        self.keyframe_cache
+            .lock()
+            .is_ok_and(|c| c.covers(start_sec.max(0.0), end_sec.max(start_sec)))
+    }
+
+    /// Returns a sorted snapshot of all cached local keyframes for the current media generation.
+    pub fn cached_keyframes_snapshot(&self) -> Vec<f64> {
+        self.keyframe_cache
+            .lock()
+            .map(|c| c.keyframes.clone())
+            .unwrap_or_default()
+    }
+
+    /// Spawn a debounced, cancellable local keyframe window query for the visible zoomed timeline.
+    pub fn request_keyframe_window(
+        &self,
+        path: PathBuf,
+        start_sec: f64,
+        end_sec: f64,
+        ctx: egui::Context,
+    ) {
+        let win_start = start_sec.max(0.0);
+        let win_end = end_sec.max(win_start + 1.0);
+        if self.covers_keyframe_window(win_start, win_end) {
+            return;
+        }
+        let generation = self.generation;
+        let win_cancel = if let Ok(mut guard) = self.window_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            let next = Arc::new(AtomicBool::new(false));
+            *guard = Arc::clone(&next);
+            next
+        } else {
+            Arc::clone(&self.media_cancel)
+        };
+        let media_cancel = Arc::clone(&self.media_cancel);
+        let cache_arc = Arc::clone(&self.keyframe_cache);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            if let Ok(kfs) =
+                query_keyframes_near_cancellable(&path, win_start, win_end, &win_cancel)
+                && !win_cancel.load(Ordering::Acquire)
+                && !media_cancel.load(Ordering::Acquire)
+            {
+                if let Ok(mut cache) = cache_arc.lock() {
+                    cache.insert(win_start, win_end, kfs);
+                }
+                let _ = tx.send(WorkerMessage::KeyframeWindowLoaded { generation });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     /// Start a new background export job with a fresh cancellation token.
     pub fn start_export(&mut self, cfg: ExportJobConfig, ctx: egui::Context) {
         self.export_cancel = Arc::new(AtomicBool::new(false));
@@ -222,6 +284,9 @@ impl MediaCoordinator {
         self.media_cancel.store(true, Ordering::Release);
         if let Ok(kf_cancel) = self.keyframe_cancel.lock() {
             kf_cancel.store(true, Ordering::Release);
+        }
+        if let Ok(win_cancel) = self.window_cancel.lock() {
+            win_cancel.store(true, Ordering::Release);
         }
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -248,6 +313,12 @@ impl MediaCoordinator {
                         continue;
                     }
                     events.push(CoordinatorEvent::KeyframeStepped(target_sec));
+                }
+                WorkerMessage::KeyframeWindowLoaded { generation } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::KeyframeWindowLoaded);
                 }
                 WorkerMessage::ExportProgress { fraction, status } => {
                     events.push(CoordinatorEvent::ExportProgress { fraction, status });

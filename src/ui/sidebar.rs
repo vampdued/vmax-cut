@@ -749,13 +749,12 @@ pub fn show_sidebar(
                 }
             });
     } else {
-        // Virtualized responsive segment grid: only visible rows are laid out and painted
-        let grid_avail_w = (ui.available_width() - 10.0).floor().max(200.0);
-        let max_cols: usize = if grid_avail_w >= 500.0 { 2 } else { 1 };
+        // Virtualized responsive segment grid: compute column count outside show_rows,
+        // and compute pill width INSIDE show_rows so cards stay flush when no scrollbar is shown.
+        let outer_w = (ui.available_width() - 2.0).floor().max(200.0);
+        let max_cols: usize = if outer_w >= 500.0 { 2 } else { 1 };
         let cols = max_cols.min(visible_indices.len().max(1));
         let col_gap = 6.0_f32;
-        let pill_w =
-            ((grid_avail_w - col_gap * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
         let total_rows = visible_indices.len().div_ceil(cols);
         let row_h = 37.0_f32;
 
@@ -765,6 +764,10 @@ pub fn show_sidebar(
             .auto_shrink([false, false])
             .show_rows(ui, row_h, total_rows, |ui, row_range| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let inner_grid_w = (ui.available_width() - 2.0).floor().max(200.0);
+                let pill_w = ((inner_grid_w - col_gap * (cols.saturating_sub(1) as f32))
+                    / cols as f32)
+                    .floor();
                 for row in row_range {
                     let start = row * cols;
                     let end = (start + cols).min(visible_indices.len());

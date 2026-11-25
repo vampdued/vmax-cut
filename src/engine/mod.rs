@@ -24,6 +24,9 @@ pub enum WorkerMessage {
         generation: MediaGenerationId,
         target_sec: f64,
     },
+    KeyframeWindowLoaded {
+        generation: MediaGenerationId,
+    },
     ExportProgress {
         fraction: f32,
         status: String,

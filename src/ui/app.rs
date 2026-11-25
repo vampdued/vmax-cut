@@ -43,6 +43,8 @@ pub struct VmaxCutApp {
     selected_sub_track: Option<i64>,
 
     coordinator: MediaCoordinator,
+    cached_keyframes: Vec<f64>,
+    last_kf_window_req: Option<(f64, f64, Instant)>,
 
     media: Option<Arc<MediaInfo>>,
     current_video_path: Option<PathBuf>,
@@ -119,6 +121,8 @@ impl VmaxCutApp {
             selected_audio_track: None,
             selected_sub_track: None,
             coordinator: MediaCoordinator::new(),
+            cached_keyframes: Vec::new(),
+            last_kf_window_req: None,
             media: None,
             current_video_path: None,
             source_bytes: None,
@@ -171,6 +175,45 @@ impl VmaxCutApp {
         }
     }
 
+    fn effective_keyframes(&self) -> &[f64] {
+        if !self.cached_keyframes.is_empty() {
+            &self.cached_keyframes
+        } else {
+            self.media
+                .as_ref()
+                .map(|m| m.keyframes.as_slice())
+                .unwrap_or(&[])
+        }
+    }
+
+    fn maybe_request_viewport_keyframes(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.current_video_path.clone() else {
+            return;
+        };
+        let dur = self.duration();
+        let Some((vis_start, vis_end)) = self.timeline.visible_time_range(dur) else {
+            return;
+        };
+        if (vis_end - vis_start) > 90.0 {
+            return;
+        }
+        if self.coordinator.covers_keyframe_window(vis_start, vis_end) {
+            return;
+        }
+        let now = Instant::now();
+        if let Some((_, _, last_at)) = self.last_kf_window_req
+            && now.duration_since(last_at) < Duration::from_millis(120)
+        {
+            ctx.request_repaint_after(Duration::from_millis(130));
+            return;
+        }
+        let req_start = (vis_start - 10.0).max(0.0);
+        let req_end = (vis_end + 10.0).min(dur.max(vis_end));
+        self.last_kf_window_req = Some((req_start, req_end, now));
+        self.coordinator
+            .request_keyframe_window(path, req_start, req_end, ctx.clone());
+    }
+
     fn build_transport_view(
         &self,
         has_media: bool,
@@ -178,6 +221,13 @@ impl VmaxCutApp {
         duration: f64,
         fps: f64,
     ) -> TransportView<'_> {
+        let is_lossless_copy =
+            self.export_modal.video_mode == crate::core::models::ExportMode::Copy;
+        let on_keyframe = has_media
+            && self
+                .effective_keyframes()
+                .iter()
+                .any(|&kf| (kf - effective_t).abs() <= 0.025);
         TransportView {
             has_media,
             effective_t,
@@ -191,6 +241,8 @@ impl VmaxCutApp {
             cut_mode: self.session.cut_mode(),
             zoom: self.timeline.zoom,
             snap_enabled: self.settings.snap_keyframes,
+            is_lossless_copy,
+            on_keyframe,
             preview_active: self.session.is_preview_active(),
             has_selection: self.session.selected_count() > 0,
             can_merge: self.session.selected_count() >= 2,
@@ -230,6 +282,8 @@ impl VmaxCutApp {
         self.source_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
         self.current_video_path = Some(path.clone());
         self.media = None;
+        self.cached_keyframes.clear();
+        self.last_kf_window_req = None;
         self.playback = PlaybackSnapshot::default();
         self.selected_audio_track = None;
         self.selected_sub_track = None;
@@ -316,11 +370,15 @@ impl VmaxCutApp {
                     self.set_status_toast(format!("Could not read video header: {e}"));
                 }
                 CoordinatorEvent::KeyframeStepped(t) => {
+                    self.cached_keyframes = self.coordinator.cached_keyframes_snapshot();
                     if let Some(mpv) = self.mpv.as_mut() {
                         mpv.seek_exact(t);
                     }
                     self.timeline
                         .ensure_time_visible(t, self.duration(), TimelineScrollMode::Page);
+                }
+                CoordinatorEvent::KeyframeWindowLoaded => {
+                    self.cached_keyframes = self.coordinator.cached_keyframes_snapshot();
                 }
                 CoordinatorEvent::ExportProgress { fraction, status } => {
                     self.progress_modal.fraction = fraction;
@@ -378,11 +436,15 @@ impl VmaxCutApp {
     }
 
     fn toggle_snap(&mut self) {
+        if self.export_modal.video_mode != crate::core::models::ExportMode::Copy {
+            self.set_status_toast("Keyframe snap applies to Lossless Copy only");
+            return;
+        }
         self.settings.snap_keyframes = !self.settings.snap_keyframes;
         self.export_modal.snap_to_keyframes = self.settings.snap_keyframes;
         let _ = save_settings(&self.settings);
         self.set_status_toast(if self.settings.snap_keyframes {
-            "Keyframe snap: on"
+            "Keyframe snap: on (Lossless Copy)"
         } else {
             "Keyframe snap: off"
         });
@@ -503,17 +565,18 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::MarkIn => {
-                let kfs = self
-                    .media
-                    .as_ref()
-                    .map(|m| m.keyframes.as_slice())
-                    .unwrap_or(&[]);
-                self.session.mark_in(
-                    self.playback.time_pos,
-                    dur,
-                    self.settings.snap_keyframes,
-                    kfs,
-                );
+                let snap_active = self.settings.snap_keyframes
+                    && self.export_modal.video_mode == crate::core::models::ExportMode::Copy;
+                let kfs: &[f64] = if !self.cached_keyframes.is_empty() {
+                    &self.cached_keyframes
+                } else {
+                    self.media
+                        .as_ref()
+                        .map(|m| m.keyframes.as_slice())
+                        .unwrap_or(&[])
+                };
+                self.session
+                    .mark_in(self.playback.time_pos, dur, snap_active, kfs);
             }
             ShortcutAction::MarkOut => {
                 if let Err(err) = self.session.mark_out(self.playback.time_pos, dur) {
@@ -1064,6 +1127,16 @@ impl eframe::App for VmaxCutApp {
                     .map(|m| m.chapters.as_slice())
                     .unwrap_or(&[]);
 
+                let snap_active = self.settings.snap_keyframes
+                    && self.export_modal.video_mode == crate::core::models::ExportMode::Copy;
+                let kfs: &[f64] = if !self.cached_keyframes.is_empty() {
+                    &self.cached_keyframes
+                } else {
+                    self.media
+                        .as_ref()
+                        .map(|m| m.keyframes.as_slice())
+                        .unwrap_or(&[])
+                };
                 let tl_actions = self.timeline.show(
                     ui,
                     dur,
@@ -1074,7 +1147,10 @@ impl eframe::App for VmaxCutApp {
                     self.session.selected_uids(),
                     self.session.pending_in(),
                     chapters,
+                    kfs,
+                    snap_active,
                 );
+                self.maybe_request_viewport_keyframes(ctx);
                 for act in tl_actions {
                     match act {
                         TimelineAction::PausePlayback => {
@@ -1221,9 +1297,29 @@ impl eframe::App for VmaxCutApp {
                                 }
                             }
                             SidebarAction::PinStartToPlayhead(uid) => {
-                                let _ = self
-                                    .session
-                                    .pin_start_to_playhead(&uid, self.playback.time_pos);
+                                let mut t = self.playback.time_pos;
+                                if self.settings.snap_keyframes
+                                    && self.export_modal.video_mode
+                                        == crate::core::models::ExportMode::Copy
+                                {
+                                    let kfs: &[f64] = if !self.cached_keyframes.is_empty() {
+                                        &self.cached_keyframes
+                                    } else {
+                                        self.media
+                                            .as_ref()
+                                            .map(|m| m.keyframes.as_slice())
+                                            .unwrap_or(&[])
+                                    };
+                                    if !kfs.is_empty() {
+                                        t = crate::core::timecode::snap_to_nearest_keyframe(
+                                            t,
+                                            kfs,
+                                            None,
+                                            crate::core::timecode::SnapDirection::Before,
+                                        );
+                                    }
+                                }
+                                let _ = self.session.pin_start_to_playhead(&uid, t);
                             }
                             SidebarAction::PinEndToPlayhead(uid) => {
                                 let _ = self.session.pin_end_to_playhead(

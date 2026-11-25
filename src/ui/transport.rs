@@ -30,6 +30,8 @@ pub struct TransportView<'a> {
     pub cut_mode: CutMode,
     pub zoom: f32,
     pub snap_enabled: bool,
+    pub is_lossless_copy: bool,
+    pub on_keyframe: bool,
     pub preview_active: bool,
     pub has_selection: bool,
     pub can_merge: bool,
@@ -112,6 +114,38 @@ pub fn show_viewport_player_strip(
                     frame_w,
                     row_h,
                 );
+                if view.has_media && view.on_keyframe {
+                    let (kf_rect, kf_resp) =
+                        ui.allocate_exact_size(Vec2::new(26.0, row_h), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        kf_rect,
+                        egui::CornerRadius::same(theme::RADIUS_SM),
+                        egui::Color32::from_rgba_unmultiplied(
+                            theme::KEYFRAME.r(),
+                            theme::KEYFRAME.g(),
+                            theme::KEYFRAME.b(),
+                            36,
+                        ),
+                    );
+                    ui.painter().rect_stroke(
+                        kf_rect,
+                        egui::CornerRadius::same(theme::RADIUS_SM),
+                        egui::Stroke::new(1.0_f32, theme::KEYFRAME),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        kf_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "KF",
+                        egui::FontId::monospace(10.0),
+                        theme::KEYFRAME,
+                    );
+                    theme::tooltip(
+                        kf_resp,
+                        "Playhead is on a keyframe (ideal start for Lossless Copy)",
+                        None,
+                    );
+                }
             }
         },
     );
@@ -226,18 +260,23 @@ pub fn show_viewport_player_strip(
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().interact_size.y = row_h;
 
-            // Keyframe Snap toggle
+            // Keyframe Snap toggle (applies to Lossless Copy only; dimmed in frame-exact modes)
+            let snap_applicable = has_media && view.is_lossless_copy;
+            let snap_active = snap_applicable && view.snap_enabled;
+            let snap_tip = if has_media && !view.is_lossless_copy {
+                "Keyframe snap applies to Lossless Copy only — current export mode is frame-exact"
+            } else if view.snap_enabled {
+                "Keyframe snap: on (K) — snaps In points to keyframes for Lossless Copy"
+            } else {
+                "Keyframe snap: off (K)"
+            };
             if theme::toggle_icon_button(
                 ui,
                 Icon::Snap,
                 Vec2::splat(row_h),
-                view.snap_enabled,
-                has_media,
-                if view.snap_enabled {
-                    "Keyframe snap: on (K)"
-                } else {
-                    "Keyframe snap: off (K)"
-                },
+                snap_active,
+                snap_applicable,
+                snap_tip,
             )
             .clicked()
             {
