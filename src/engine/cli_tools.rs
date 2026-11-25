@@ -97,7 +97,10 @@ pub fn spawn_hidden(program: &PathBuf, args: &[String]) -> Result<Child, String>
         .stderr(Stdio::piped());
     configure_hidden(&mut cmd);
     cmd.spawn()
-        .map_err(|e| format!("Failed to launch '{}': {e}", program.display()))
+        .map_err(|e| {
+            eprintln!("[VMAX Cut] Failed to launch '{}': {e}", program.display());
+            "Could not start the export tool. Make sure FFmpeg is installed in bin/ or your system PATH.".to_string()
+        })
 }
 
 /// Run a command to completion while polling `cancel` every 25 ms; kills the child immediately on cancel.
@@ -235,9 +238,10 @@ pub fn run_ffmpeg_with_progress(
         }
     }
 
-    let status = child
-        .wait()
-        .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
+    let status = child.wait().map_err(|e| {
+        eprintln!("[VMAX Cut] Failed waiting for ffmpeg: {e}");
+        "Export stopped unexpectedly while waiting for FFmpeg.".to_string()
+    })?;
     let stderr_text = err_handle.join().unwrap_or_default();
 
     if cancel.load(Ordering::Acquire) {
@@ -260,7 +264,7 @@ pub fn tail_error(stderr: &str) -> String {
     let start = lines.len().saturating_sub(4);
     let summary = lines[start..].join(" | ");
     if summary.is_empty() {
-        "Process exited with non-zero status.".to_string()
+        "Export process exited unexpectedly.".to_string()
     } else {
         summary
     }

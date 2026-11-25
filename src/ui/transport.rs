@@ -266,59 +266,74 @@ pub fn show_viewport_player_strip(
                 view.media.is_some(),
                 210.0,
                 |ui| {
-                    ui.label(
-                        egui::RichText::new("Audio preview track")
-                            .small()
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(2.0);
-                    let aud_sel = view.selected_audio_track;
-                    if theme::dropdown_option(ui, "Off (mute audio track)", aud_sel.is_none()) {
-                        actions.push(TransportAction::SetAudioTrack(None));
-                    }
-                    if let Some(media) = view.media {
-                        for (idx, t) in media
-                            .tracks
-                            .iter()
-                            .filter(|t| t.codec_type == "audio")
-                            .enumerate()
-                        {
-                            let id = Some(t.track_id as i64);
-                            let lbl = format!("#{} {} ({})", idx + 1, t.language, t.codec_name);
-                            if theme::dropdown_option(ui, &lbl, aud_sel == id) {
-                                actions.push(TransportAction::SetAudioTrack(id));
+                    egui::ScrollArea::vertical()
+                        .id_salt("vmax_playback_popover_scroll")
+                        .max_height(320.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new("Audio preview track")
+                                    .small()
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(3.0);
+                            let aud_sel = view.selected_audio_track;
+                            if let Some(media) = view.media {
+                                let mut audio_count = 0usize;
+                                for (idx, t) in media
+                                    .tracks
+                                    .iter()
+                                    .filter(|t| t.codec_type == "audio")
+                                    .enumerate()
+                                {
+                                    audio_count += 1;
+                                    let id = Some(t.track_id as i64);
+                                    let lbl =
+                                        format!("#{} {} ({})", idx + 1, t.language, t.codec_name);
+                                    if theme::dropdown_option(ui, &lbl, aud_sel == id) {
+                                        actions.push(TransportAction::SetAudioTrack(id));
+                                    }
+                                }
+                                if audio_count == 0 {
+                                    ui.label(
+                                        egui::RichText::new("No audio tracks")
+                                            .small()
+                                            .color(theme::TEXT_DISABLED),
+                                    );
+                                }
                             }
-                        }
-                    }
 
-                    theme::divider_h(ui);
+                            theme::divider_h(ui);
 
-                    ui.label(
-                        egui::RichText::new("Subtitle preview track")
-                            .small()
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.add_space(2.0);
-                    let sub_sel = view.selected_sub_track;
-                    if theme::dropdown_option(ui, "Off", sub_sel.is_none()) {
-                        actions.push(TransportAction::SetSubTrack(None));
-                    }
-                    if let Some(media) = view.media {
-                        for (idx, t) in media
-                            .tracks
-                            .iter()
-                            .filter(|t| t.codec_type == "subtitle")
-                            .enumerate()
-                        {
-                            let id = Some(t.track_id as i64);
-                            let lbl = format!("#{} {} ({})", idx + 1, t.language, t.codec_name);
-                            if theme::dropdown_option(ui, &lbl, sub_sel == id) {
-                                actions.push(TransportAction::SetSubTrack(id));
+                            ui.label(
+                                egui::RichText::new("Subtitle preview track")
+                                    .small()
+                                    .strong()
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.add_space(3.0);
+                            let sub_sel = view.selected_sub_track;
+                            if theme::dropdown_option(ui, "Off", sub_sel.is_none()) {
+                                actions.push(TransportAction::SetSubTrack(None));
                             }
-                        }
-                    }
+                            if let Some(media) = view.media {
+                                for (idx, t) in media
+                                    .tracks
+                                    .iter()
+                                    .filter(|t| t.codec_type == "subtitle")
+                                    .enumerate()
+                                {
+                                    let id = Some(t.track_id as i64);
+                                    let lbl =
+                                        format!("#{} {} ({})", idx + 1, t.language, t.codec_name);
+                                    if theme::dropdown_option(ui, &lbl, sub_sel == id) {
+                                        actions.push(TransportAction::SetSubTrack(id));
+                                    }
+                                }
+                            }
+                        });
                 },
             );
             theme::tooltip(
@@ -503,7 +518,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 Vec2::splat(row_h),
                 false,
                 has_media && view.has_selection,
-                "Delete selected segment(s) (Del)",
+                "Delete selected segments (Del)",
             )
             .clicked()
             {

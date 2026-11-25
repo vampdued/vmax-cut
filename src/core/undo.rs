@@ -50,11 +50,11 @@ pub enum UndoCommand {
 impl UndoCommand {
     pub fn label(&self) -> &str {
         match self {
-            Self::Add { .. } => "Add Segment",
-            Self::Delete { .. } => "Delete Segment(s)",
-            Self::Update { .. } => "Update Segment",
-            Self::Split { .. } => "Split Segment",
-            Self::Merge { .. } => "Merge Segments",
+            Self::Add { .. } => "Add segment",
+            Self::Delete { .. } => "Delete segments",
+            Self::Update { .. } => "Update segment",
+            Self::Split { .. } => "Split segment",
+            Self::Merge { .. } => "Merge segments",
             Self::Replace { label, .. } => label,
             Self::SetEnabled { label, .. } => label,
             Self::Batch { label, .. } => label,

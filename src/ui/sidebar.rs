@@ -676,7 +676,7 @@ pub fn show_sidebar(
     // -----------------------------------------------------------------------
     // 3. RESPONSIVE SEGMENT GRID (flush right alignment; 0 double-subtracted scrollbar gap)
     // -----------------------------------------------------------------------
-    let two_row_trim = ui.available_width() < 292.0;
+    let two_row_trim = ui.available_width() < 332.0;
     let footer_h = if two_row_trim { 138.0_f32 } else { 106.0_f32 };
     let list_h = (ui.available_height() - footer_h).max(80.0);
 
@@ -898,14 +898,15 @@ pub fn show_sidebar(
                 }
             });
         } else {
-            let in_label_w = 14.0_f32;
-            let out_label_w = 22.0_f32;
+            let in_label_w = 16.0_f32;
+            let out_label_w = 24.0_f32;
             let mid_gap = 6.0_f32;
-            let avail_w = (ui.available_width() - 1.0).floor().max(292.0);
-            let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 4.0 + mid_gap;
+            let avail_w = (ui.available_width() - 1.0).floor().max(332.0);
+            // 7 items in row (In, input, Pin, mid_gap, Out, input, Pin) = 6 spacing gaps
+            let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 6.0 + mid_gap;
             let input_w = ((avail_w - fixed_overhead) * 0.5)
                 .floor()
-                .clamp(92.0, 128.0);
+                .clamp(106.0, 136.0);
             fixed_row(ui, row_h, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.spacing_mut().interact_size.y = row_h;

@@ -111,11 +111,14 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
     let out = run_cancellable_command(&ffprobe, &meta_args, cancel, "Probe canceled.")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ffprobe failed: {}", tail_error(&err)));
+        eprintln!("[VMAX Cut] ffprobe failed: {}", tail_error(&err));
+        return Err("Could not read video metadata.".to_string());
     }
 
-    let parsed: FfprobeOutput = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Failed to parse ffprobe JSON: {e}"))?;
+    let parsed: FfprobeOutput = serde_json::from_slice(&out.stdout).map_err(|e| {
+        eprintln!("[VMAX Cut] Failed to parse ffprobe JSON: {e}");
+        "Unrecognized video header format.".to_string()
+    })?;
 
     let mut duration = parsed
         .format
@@ -275,10 +278,11 @@ pub fn query_keyframes_near_cancellable(
     let out = run_cancellable_command(&ffprobe, &args, cancel, "Keyframe query canceled.")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "ffprobe keyframe query failed: {}",
+        eprintln!(
+            "[VMAX Cut] ffprobe keyframe query failed: {}",
             tail_error(&err)
-        ));
+        );
+        return Err("Could not read nearby keyframes.".to_string());
     }
 
     let mut keyframes = Vec::new();

@@ -587,12 +587,14 @@ impl MpvEngine {
         self.set_flag_async(c"mute", muted);
     }
 
+    /// Select an `mpv` track (`aid` / `sid`). `TrackInfo::track_id` is 0-based (matching FFmpeg
+    /// stream-type indices), whereas `mpv` track IDs are 1-based (`0` means `"no"` / disabled).
     pub fn set_track(&self, prop: &str, track_id: Option<i64>) {
         let Ok(c_prop) = CString::new(prop) else {
             return;
         };
         match track_id {
-            Some(id) => self.set_i64_async(&c_prop, id),
+            Some(id) => self.set_i64_async(&c_prop, id.saturating_add(1)),
             None => self.set_str_async(&c_prop, c"no"),
         }
     }

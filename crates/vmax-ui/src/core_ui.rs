@@ -1225,42 +1225,35 @@ pub fn text_input(ui: &mut Ui, buf: &mut String, opts: TextInputOpts<'_>) -> Res
     ui.painter()
         .rect_filled(outer_rect, CornerRadius::same(radius), fill);
 
-    let mut inner_resp: Option<Response> = None;
     let content_rect = outer_rect.shrink2(Vec2::new(pad_x, 1.0));
-    ui.allocate_new_ui(
+    let mut child_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(content_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.spacing_mut().interact_size.y = (opts.height - 2.0).max(16.0);
-            if let Some(ic) = opts.leading_icon {
-                ui.label(
-                    egui::RichText::new(ic.glyph())
-                        .font(phosphor_font(12.5))
-                        .color(TEXT_DISABLED),
-                );
-            }
-            let mut te = egui::TextEdit::singleline(buf)
-                .frame(false)
-                .desired_width(inner_w)
-                .interactive(opts.enabled);
-            if opts.monospace {
-                te = te.font(TextStyle::Monospace);
-            }
-            if !opts.hint.is_empty() {
-                te = te.hint_text(egui::RichText::new(opts.hint).color(TEXT_DISABLED));
-            }
-            if !opts.enabled {
-                te = te.text_color(TEXT_DISABLED);
-            }
-            inner_resp = Some(ui.add(te));
-        },
     );
-
-    let Some(te_resp) = inner_resp else {
-        return box_resp;
-    };
+    child_ui.spacing_mut().item_spacing.x = 5.0;
+    child_ui.spacing_mut().interact_size.y = (opts.height - 2.0).max(16.0);
+    if let Some(ic) = opts.leading_icon {
+        child_ui.label(
+            egui::RichText::new(ic.glyph())
+                .font(phosphor_font(12.5))
+                .color(TEXT_DISABLED),
+        );
+    }
+    let mut te = egui::TextEdit::singleline(buf)
+        .frame(false)
+        .desired_width(inner_w)
+        .interactive(opts.enabled);
+    if opts.monospace {
+        te = te.font(TextStyle::Monospace);
+    }
+    if !opts.hint.is_empty() {
+        te = te.hint_text(egui::RichText::new(opts.hint).color(TEXT_DISABLED));
+    }
+    if !opts.enabled {
+        te = te.text_color(TEXT_DISABLED);
+    }
+    let te_resp = child_ui.add(te);
     let border = if opts.invalid {
         Stroke::new(1.5_f32, CUT_DANGER)
     } else if te_resp.has_focus() {
@@ -2252,7 +2245,7 @@ pub fn segmented_mode_toggle(
 
     tooltip(
         keep_resp,
-        "Keep Mode: marked segments are included in the export",
+        "Keep: marked segments are included in the export",
         None,
     );
     tooltip(

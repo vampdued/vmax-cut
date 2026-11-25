@@ -355,7 +355,7 @@ pub fn show_export_dialog(
                             ui,
                             &mut state.video_mode,
                             ExportMode::Ffv1,
-                            "Archival Master",
+                            "Archival intermediate",
                             "Lossless FFV1 video and FLAC audio in Matroska (.mkv).",
                             true,
                         );
@@ -476,7 +476,7 @@ pub fn show_export_dialog(
                                     state.output_template = DEFAULT_SEPARATE_TEMPLATE.to_string();
                                 }
                             }
-                            if theme::radio_button(ui, state.merge, "Merge into 1 file").clicked() {
+                            if theme::radio_button(ui, state.merge, "Merged file (single output)").clicked() {
                                 state.merge = true;
                                 if state.output_template == DEFAULT_SEPARATE_TEMPLATE {
                                     state.output_template = DEFAULT_MERGED_TEMPLATE.to_string();

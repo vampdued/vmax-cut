@@ -321,9 +321,9 @@ impl EditingSession {
             return Ok(0);
         }
         let label = if added == 1 {
-            "Import 1 Chapter".to_string()
+            "Import 1 chapter".to_string()
         } else {
-            format!("Import {added} Chapters")
+            format!("Import {added} chapters")
         };
         self.undo.push(
             UndoCommand::Batch {
@@ -444,7 +444,7 @@ impl EditingSession {
         }
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: format!("Check {n} Filtered Segments"),
+                label: format!("Check {n} filtered segments"),
                 states,
                 previous: Vec::new(),
             },
@@ -533,9 +533,9 @@ impl EditingSession {
         };
         let next = !seg.enabled;
         let label = if next {
-            "Include Segment in Export".to_string()
+            "Include segment in export".to_string()
         } else {
-            "Exclude Segment from Export".to_string()
+            "Exclude segment from export".to_string()
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -564,7 +564,7 @@ impl EditingSession {
         let states: Vec<(String, bool)> = selected.into_iter().map(|(u, _)| (u, target)).collect();
         let count = states.len();
         let verb = if target { "Include" } else { "Exclude" };
-        let noun = if count == 1 { "Segment" } else { "Segments" };
+        let noun = if count == 1 { "segment" } else { "segments" };
         self.undo.push(
             UndoCommand::SetEnabled {
                 label: format!("{verb} {count} {noun}"),
@@ -590,9 +590,9 @@ impl EditingSession {
         }
         let count = states.len();
         let label = if enabled {
-            "Include All Segments".to_string()
+            "Include all segments".to_string()
         } else {
-            "Exclude All Segments".to_string()
+            "Exclude all segments".to_string()
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -619,7 +619,7 @@ impl EditingSession {
         let count = states.len();
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: "Invert Export Selection".to_string(),
+                label: "Invert export selection".to_string(),
                 states,
                 previous: Vec::new(),
             },
@@ -644,7 +644,7 @@ impl EditingSession {
         }
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: "Export Only This Segment".to_string(),
+                label: "Export only this segment".to_string(),
                 states,
                 previous: Vec::new(),
             },
@@ -672,7 +672,7 @@ impl EditingSession {
         let count = cmds.len();
         let label = format!(
             "Recolor {count} {}",
-            if count == 1 { "Segment" } else { "Segments" }
+            if count == 1 { "segment" } else { "segments" }
         );
         self.undo.push(
             UndoCommand::Batch {

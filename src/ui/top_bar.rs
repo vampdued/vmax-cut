@@ -60,7 +60,7 @@ fn export_tier_short_label(mode: ExportMode) -> &'static str {
         ExportMode::Copy => "Lossless Copy",
         ExportMode::SmartCut => "Smart Cut",
         ExportMode::ReEncode => "Re-encode",
-        ExportMode::Ffv1 => "Archival Master",
+        ExportMode::Ffv1 => "Archival intermediate",
     }
 }
 
@@ -446,7 +446,7 @@ pub fn show_top_bar(
                                     "top_export_shape",
                                     114.0,
                                     if merge_val {
-                                        "Merge 1 file"
+                                        "Merged file"
                                     } else {
                                         "Separate files"
                                     },
@@ -461,7 +461,7 @@ pub fn show_top_bar(
                                     ) {
                                         actions.push(TopBarAction::SetMerge(false));
                                     }
-                                    if theme::dropdown_option(ui, "Merge into 1 file", merge_val) {
+                                    if theme::dropdown_option(ui, "Merged file (single output)", merge_val) {
                                         actions.push(TopBarAction::SetMerge(true));
                                     }
                                 },
@@ -491,7 +491,7 @@ pub fn show_top_bar(
                                         (ExportMode::Copy, "Lossless Copy"),
                                         (ExportMode::SmartCut, "Smart Cut"),
                                         (ExportMode::ReEncode, "Re-encode"),
-                                        (ExportMode::Ffv1, "Archival Master"),
+                                        (ExportMode::Ffv1, "Archival intermediate"),
                                     ] {
                                         if theme::dropdown_option(ui, lbl, mode_val == m) {
                                             actions.push(TopBarAction::SetExportMode(m));
@@ -546,7 +546,7 @@ pub fn show_top_bar(
                                         "Output: custom".to_string()
                                     } else {
                                         format!(
-                                            "Out: {}",
+                                            "Output: {}",
                                             theme::truncate_middle(view.custom_output_dir, 14)
                                         )
                                     }
