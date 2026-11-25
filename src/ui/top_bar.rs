@@ -198,14 +198,23 @@ pub fn show_top_bar(
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            let strip_w = ui.available_width();
-            ui.allocate_ui_with_layout(
-                Vec2::new(strip_w, theme::BTN_H_MD),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.spacing_mut().interact_size.y = theme::BTN_H_MD;
-                    ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+            let strip_w = ui.available_width().max(320.0);
+            let (strip_rect, _) =
+                ui.allocate_exact_size(Vec2::new(strip_w, theme::BTN_H_MD), egui::Sense::hover());
+            let right_w = 720.0_f32.min(strip_w * 0.68);
+            let [left_rect, right_rect] = theme::split_h(strip_rect, [-1.0, right_w], 8.0);
+
+            let mut left_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            left_ui.set_clip_rect(left_rect);
+            left_ui.spacing_mut().item_spacing.x = 6.0;
+            left_ui.spacing_mut().interact_size.y = theme::BTN_H_MD;
+            left_ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+            {
+                let ui = &mut left_ui;
 
                     // History & Project Actions (uniform 26x26 tonal icon buttons)
                     if theme::toggle_icon_button(
@@ -373,9 +382,20 @@ pub fn show_top_bar(
                         );
                     }
 
-                    // Right-aligned grouped Export Context + Utility Icons (all 26 px uniform height)
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+            }
+
+            // Right-aligned grouped Export Context + Utility Icons (exact clipped right_rect)
+            let mut right_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            );
+            right_ui.set_clip_rect(right_rect);
+            right_ui.spacing_mut().item_spacing.x = 6.0;
+            right_ui.spacing_mut().interact_size.y = theme::BTN_H_MD;
+            right_ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+            {
+                let ui = &mut right_ui;
 
                         if theme::toggle_icon_button(
                             ui,
@@ -573,9 +593,7 @@ pub fn show_top_bar(
                                 actions.push(TopBarAction::ToggleOutputDirMode);
                             }
                         }
-                    });
-                },
-            );
+            }
         });
 
     actions

@@ -1776,6 +1776,75 @@ pub fn select_dropdown(
 /// Custom VMAX modal window shell replacing raw `egui::Window` title bar chrome.
 /// Renders a frameless `BG_PANEL` container (`RADIUS_LG`, `BORDER_STRONG`) with
 /// a custom `32 px` header, left-aligned title, and Phosphor `Icon::Close` button.
+/// Paint a mathematically locked elevated panel directly on `rect` and spawn a clipped child `Ui`
+/// inside `rect.shrink(pad)` so inner widgets can never widen or heighten the parent container.
+pub fn locked_panel(ui: &mut Ui, rect: Rect, pad: f32, add_contents: impl FnOnce(&mut Ui)) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), BG_ELEVATED);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+    let inner = rect.shrink(pad);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    child.set_clip_rect(inner);
+    add_contents(&mut child);
+}
+
+/// Split `rect` horizontally into `N` exact sub-rects with `gap` between columns.
+/// Pass a negative width (e.g. `-1.0`) for flex columns that share remaining width.
+pub fn split_h<const N: usize>(rect: Rect, widths: [f32; N], gap: f32) -> [Rect; N] {
+    let total_gap = gap * (N.saturating_sub(1) as f32);
+    let fixed_sum: f32 = widths.iter().copied().filter(|&w| w >= 0.0).sum();
+    let flex_count = widths.iter().filter(|&&w| w < 0.0).count();
+    let flex_w = if flex_count > 0 {
+        ((rect.width() - total_gap - fixed_sum) / (flex_count as f32)).max(0.0)
+    } else {
+        0.0
+    };
+    let mut x = rect.left();
+    core::array::from_fn(|i| {
+        let w = if widths[i] < 0.0 {
+            flex_w
+        } else {
+            widths[i].max(0.0)
+        };
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, rect.height()));
+        x += w + gap;
+        r
+    })
+}
+
+/// Split `rect` vertically into `N` exact sub-rects with `gap` between rows.
+/// Pass a negative height (e.g. `-1.0`) for flex rows that share remaining height.
+pub fn split_v<const N: usize>(rect: Rect, heights: [f32; N], gap: f32) -> [Rect; N] {
+    let total_gap = gap * (N.saturating_sub(1) as f32);
+    let fixed_sum: f32 = heights.iter().copied().filter(|&h| h >= 0.0).sum();
+    let flex_count = heights.iter().filter(|&&h| h < 0.0).count();
+    let flex_h = if flex_count > 0 {
+        ((rect.height() - total_gap - fixed_sum) / (flex_count as f32)).max(0.0)
+    } else {
+        0.0
+    };
+    let mut y = rect.top();
+    core::array::from_fn(|i| {
+        let h = if heights[i] < 0.0 {
+            flex_h
+        } else {
+            heights[i].max(0.0)
+        };
+        let r = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), h));
+        y += h + gap;
+        r
+    })
+}
+
 pub fn modal_window(
     ctx: &egui::Context,
     id_salt: &str,
