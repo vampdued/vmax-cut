@@ -602,6 +602,170 @@ impl VmaxCutApp {
                 self.timeline.zoom_by_anchored(0.75, dur, anchor);
             }
             ShortcutAction::ZoomReset => self.timeline.reset_zoom(),
+            ShortcutAction::ZoomToggleFit => {
+                let anchor = self.timeline.effective_time(self.playback.time_pos);
+                self.timeline.toggle_fit_zoom(dur, anchor);
+            }
+            ShortcutAction::ShuttleSlower => {
+                if let Some(mpv) = self.mpv.as_mut() {
+                    if self.playback.paused {
+                        let prev = self.playback.time_pos;
+                        let target = mpv.seek_relative(-2.0);
+                        self.timeline
+                            .follow_time(target, prev, dur, TimelineScrollMode::Page);
+                    } else {
+                        let next_speed = match self.playback.speed {
+                            s if s > 2.5 => 2.0,
+                            s if s > 1.75 => 1.5,
+                            s if s > 1.25 => 1.0,
+                            s if s > 0.75 => 0.5,
+                            _ => 0.25,
+                        };
+                        mpv.set_speed(next_speed);
+                        self.set_status_toast(format!("Speed: {next_speed:.2}x"));
+                    }
+                }
+            }
+            ShortcutAction::ShuttlePause => {
+                self.session.clear_playback_queue();
+                if let Some(mpv) = self.mpv.as_mut() {
+                    mpv.set_paused(true);
+                }
+            }
+            ShortcutAction::ShuttleFaster => {
+                self.session.clear_playback_queue();
+                if let Some(mpv) = self.mpv.as_mut() {
+                    if self.playback.paused {
+                        mpv.set_speed(1.0);
+                        mpv.set_paused(false);
+                        self.timeline.ensure_time_visible(
+                            self.playback.time_pos,
+                            dur,
+                            TimelineScrollMode::Page,
+                        );
+                    } else {
+                        let next_speed = match self.playback.speed {
+                            s if s < 0.4 => 0.5,
+                            s if s < 0.8 => 1.0,
+                            s if s < 1.3 => 1.5,
+                            s if s < 1.8 => 2.0,
+                            _ => 4.0,
+                        };
+                        mpv.set_speed(next_speed);
+                        self.set_status_toast(format!("Speed: {next_speed:.2}x"));
+                    }
+                }
+            }
+            ShortcutAction::SpeedDown => {
+                if let Some(mpv) = self.mpv.as_mut() {
+                    let steps = [0.25_f64, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0];
+                    let next = steps
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&s| s < self.playback.speed - 0.02)
+                        .unwrap_or(0.25);
+                    mpv.set_speed(next);
+                    self.set_status_toast(format!("Speed: {next:.2}x"));
+                }
+            }
+            ShortcutAction::SpeedUp => {
+                if let Some(mpv) = self.mpv.as_mut() {
+                    let steps = [0.25_f64, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0];
+                    let next = steps
+                        .iter()
+                        .copied()
+                        .find(|&s| s > self.playback.speed + 0.02)
+                        .unwrap_or(4.0);
+                    mpv.set_speed(next);
+                    self.set_status_toast(format!("Speed: {next:.2}x"));
+                }
+            }
+            ShortcutAction::SpeedReset => {
+                if let Some(mpv) = self.mpv.as_mut() {
+                    mpv.set_speed(1.0);
+                    self.set_status_toast("Speed: 1.0x");
+                }
+            }
+            ShortcutAction::ToggleMute => {
+                if let Some(mpv) = self.mpv.as_mut() {
+                    mpv.toggle_mute();
+                }
+            }
+            ShortcutAction::PinInToPlayhead => {
+                if let Some(uid) = self.session.first_selected_uid().map(str::to_string) {
+                    let mut t = self.playback.time_pos;
+                    if self.settings.snap_keyframes
+                        && self.export_modal.video_mode == crate::core::models::ExportMode::Copy
+                    {
+                        let kfs = self.effective_keyframes();
+                        if !kfs.is_empty() {
+                            t = crate::core::timecode::snap_to_nearest_keyframe(
+                                t,
+                                kfs,
+                                None,
+                                crate::core::timecode::SnapDirection::Before,
+                            );
+                        }
+                    }
+                    let _ = self.session.pin_start_to_playhead(&uid, t);
+                }
+            }
+            ShortcutAction::PinOutToPlayhead => {
+                if let Some(uid) = self.session.first_selected_uid().map(str::to_string) {
+                    let _ = self
+                        .session
+                        .pin_end_to_playhead(&uid, self.playback.time_pos, dur);
+                }
+            }
+            ShortcutAction::RenameSelected => {
+                if let Some(uid) = self.session.first_selected_uid().map(str::to_string)
+                    && let Some(seg) = self.session.segments().iter().find(|s| s.uid == uid)
+                {
+                    self.sidebar_open = true;
+                    self.segment_editor.begin_rename(&seg.uid, &seg.name);
+                }
+            }
+            ShortcutAction::SelectPrevSegment | ShortcutAction::SelectNextSegment => {
+                let segs = self.session.segments();
+                if !segs.is_empty() {
+                    let cur_idx = self
+                        .session
+                        .first_selected_uid()
+                        .and_then(|uid| segs.iter().position(|s| s.uid == uid));
+                    let next_idx = match (action, cur_idx) {
+                        (ShortcutAction::SelectPrevSegment, Some(i)) => i.saturating_sub(1),
+                        (ShortcutAction::SelectPrevSegment, None) => segs.len() - 1,
+                        (ShortcutAction::SelectNextSegment, Some(i)) => (i + 1).min(segs.len() - 1),
+                        _ => 0,
+                    };
+                    let uid = segs[next_idx].uid.clone();
+                    let start = segs[next_idx].start_sec;
+                    self.session.select_segment(&uid, false, false);
+                    self.seek_manual_exact(start, true);
+                }
+            }
+            ShortcutAction::ToggleCutMode => {
+                let next = match self.session.cut_mode() {
+                    CutMode::Keep => CutMode::Cut,
+                    CutMode::Cut => CutMode::Keep,
+                };
+                self.session.set_cut_mode(next);
+                self.set_status_toast(match next {
+                    CutMode::Keep => "Mode: Keep checked segments",
+                    CutMode::Cut => "Mode: Cut checked segments",
+                });
+            }
+            ShortcutAction::OpenPreferences => {
+                self.prefs_modal = PreferencesModalState::new(&self.settings);
+                self.prefs_modal.open = true;
+            }
+            ShortcutAction::OpenShortcuts => {
+                self.about_open = true;
+            }
+            ShortcutAction::QuitApp => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             ShortcutAction::Undo => {
                 if let Ok(Some(lbl)) = self.session.undo() {
                     self.set_status_toast(format!("Undid: {lbl}"));
@@ -1034,15 +1198,22 @@ impl eframe::App for VmaxCutApp {
             self.open_path(ctx, path);
         }
 
-        // Gate editor shortcuts behind modal state; Esc dismisses any non-running modal
+        // Gate editor shortcuts behind modal state; first Esc blurs any focused input,
+        // second Esc dismisses any non-running modal.
         if self.any_modal_open() {
-            if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.export_modal.open = false;
-                self.prefs_modal.open = false;
-                self.about_open = false;
-                self.confirm_close_open = false;
-                if !self.progress_modal.running {
-                    self.progress_modal.open = false;
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if ctx.wants_keyboard_input() {
+                    if let Some(focused_id) = ctx.memory(|m| m.focused()) {
+                        ctx.memory_mut(|m| m.surrender_focus(focused_id));
+                    }
+                } else {
+                    self.export_modal.open = false;
+                    self.prefs_modal.open = false;
+                    self.about_open = false;
+                    self.confirm_close_open = false;
+                    if !self.progress_modal.running {
+                        self.progress_modal.open = false;
+                    }
                 }
             }
         } else if let Some(action) = poll_shortcuts(ctx) {

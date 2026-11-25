@@ -140,6 +140,13 @@ pub fn show_viewport_player_strip(
                         egui::FontId::monospace(10.0),
                         theme::KEYFRAME,
                     );
+                    kf_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            "Playhead is on a keyframe",
+                        )
+                    });
                     theme::tooltip(
                         kf_resp,
                         "Playhead is on a keyframe (ideal start for Lossless Copy)",
@@ -266,9 +273,9 @@ pub fn show_viewport_player_strip(
             let snap_tip = if has_media && !view.is_lossless_copy {
                 "Keyframe snap applies to Lossless Copy only — current export mode is frame-exact"
             } else if view.snap_enabled {
-                "Keyframe snap: on (K) — snaps In points to keyframes for Lossless Copy"
+                "Keyframe snap: on (N) — snaps In points to keyframes for Lossless Copy"
             } else {
-                "Keyframe snap: off (K)"
+                "Keyframe snap: off (N)"
             };
             if theme::toggle_icon_button(
                 ui,
@@ -435,7 +442,7 @@ pub fn show_viewport_player_strip(
                 Vec2::splat(row_h),
                 view.playback.muted,
                 has_media,
-                "Mute / unmute",
+                "Mute / unmute (Shift+M)",
             )
             .clicked()
             {
@@ -610,7 +617,13 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             ui.spacing_mut().interact_size.y = row_h;
 
             let fit_r = theme::tonal_button_enabled(ui, "Fit", row_h, has_media);
-            if theme::tooltip(fit_r, "Reset zoom / fit", Some("Ctrl+0")).clicked() {
+            if theme::tooltip(
+                fit_r,
+                "Reset zoom / fit (Shift+Z to toggle)",
+                Some("Ctrl+0"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::ZoomReset);
             }
 
@@ -620,7 +633,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Zoom in on playhead (Ctrl++)",
+                "Zoom in (= / Ctrl+=)",
             )
             .clicked()
             {
@@ -644,7 +657,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Zoom out (Ctrl+-)",
+                "Zoom out (- / Ctrl+-)",
             )
             .clicked()
             {

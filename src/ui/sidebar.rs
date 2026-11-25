@@ -59,6 +59,12 @@ pub struct SegmentInlineEditor {
 }
 
 impl SegmentInlineEditor {
+    pub fn begin_rename(&mut self, uid: &str, current_name: &str) {
+        self.renaming_uid = Some(uid.to_string());
+        self.rename_buf = current_name.to_string();
+        self.rename_just_started = true;
+    }
+
     pub fn sync_from(&mut self, seg: Option<&Segment>) {
         let next_uid = seg.map(|s| s.uid.as_str());
         if self.active_uid.as_deref() != next_uid {

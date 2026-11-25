@@ -1299,17 +1299,52 @@ pub fn show_about_dialog(
                         .spacing([20.0, 5.0])
                         .show(ui, |ui| {
                             for (k, d) in [
-                                ("Space", "Play / pause"),
+                                (
+                                    "Space / J / K / L",
+                                    "Play/pause · shuttle slower / pause / faster",
+                                ),
+                                ("[ / ] / \\", "Playback speed slower / faster / 1.0x"),
+                                ("Shift+M", "Mute / unmute audio"),
                                 (", / .", "Step back / forward 1 frame"),
-                                ("Left / Right", "Seek -5s / +5s"),
+                                ("Shift+Left / Right", "Fine seek -1s / +1s"),
+                                ("Left / Right / Up / Down", "Seek ±5s / ±60s"),
                                 ("Alt+Left / Alt+Right", "Previous / next keyframe"),
-                                ("I / O / Esc", "Mark In / Mark Out / cancel"),
-                                ("S / M / Del", "Split / merge / delete segment"),
-                                ("X / Ctrl+A", "Toggle check / select all"),
-                                ("Ctrl+B", "Show / hide Segments Panel"),
-                                ("Ctrl+Wheel / Ctrl+0", "Playhead zoom / reset fit"),
-                                ("F5 / K", "Preview all segments / toggle keyframe snap"),
-                                ("Ctrl+S / Ctrl+E / F12", "Save project / export / snapshot"),
+                                (
+                                    "Ctrl+Left / Right / Home / End",
+                                    "Prev/next boundary · start / end",
+                                ),
+                                (
+                                    "= / - / Shift+Z / Ctrl+0",
+                                    "Zoom in / out / toggle fit / reset fit",
+                                ),
+                                (
+                                    "Alt or Ctrl+Wheel / Shift+Wheel",
+                                    "Cursor zoom / fast horizontal pan",
+                                ),
+                                (
+                                    "I / O / Shift+I / Shift+O",
+                                    "Mark In/Out · pin In/Out to playhead",
+                                ),
+                                (
+                                    "S / M / F2 / Del",
+                                    "Split / merge / rename / delete segment",
+                                ),
+                                (
+                                    "C / N / X / Ctrl+A",
+                                    "Keep-Cut / keyframe snap / check / select all",
+                                ),
+                                (
+                                    "Alt+Up / Down / Enter / F5",
+                                    "Select prev/next · play segment / preview all",
+                                ),
+                                (
+                                    "Ctrl+O / S / E / Z / Y",
+                                    "Open / save / export / undo / redo",
+                                ),
+                                (
+                                    "Ctrl+B / Ctrl+, / F1 / F12",
+                                    "Sidebar / preferences / shortcuts / snapshot",
+                                ),
                             ] {
                                 ui.label(
                                     egui::RichText::new(k)

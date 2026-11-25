@@ -60,6 +60,7 @@ pub struct TimelineState {
     trim_preview: Option<(String, f64, f64)>,
     trim_origin_edge_sec: f64,
     trim_snapped_kf: Option<f64>,
+    saved_toggle_zoom: Option<f32>,
 }
 
 impl Default for TimelineState {
@@ -79,6 +80,7 @@ impl Default for TimelineState {
             trim_preview: None,
             trim_origin_edge_sec: 0.0,
             trim_snapped_kf: None,
+            saved_toggle_zoom: None,
         }
     }
 }
@@ -145,6 +147,26 @@ impl TimelineState {
         self.manual_pan_hold = false;
         self.settle_target = None;
         self.last_scrub_dispatched = None;
+    }
+
+    /// DaVinci Resolve `Shift+Z` zoom toggle: switches between 100% Fit and the prior detail zoom.
+    pub fn toggle_fit_zoom(&mut self, duration: f64, anchor_time: f64) {
+        if self.zoom > 1.01 {
+            self.saved_toggle_zoom = Some(self.zoom);
+            self.reset_zoom();
+        } else {
+            let max_z = Self::max_zoom_for(duration);
+            let default_detail = if duration <= 25.0 {
+                2.0
+            } else {
+                ((duration / 30.0) as f32).clamp(2.0, max_z)
+            };
+            let target_z = self
+                .saved_toggle_zoom
+                .unwrap_or(default_detail)
+                .clamp(1.5, max_z);
+            self.set_zoom_anchored(target_z, duration, anchor_time);
+        }
     }
 
     pub fn resume_auto_scroll(&mut self) {
@@ -453,6 +475,21 @@ impl TimelineState {
             [ov_rect.left_bottom(), ov_rect.right_bottom()],
             Stroke::new(1.0_f32, theme::BORDER_STRONG),
         );
+        if ov_resp.has_focus() {
+            ov_painter.rect_stroke(
+                ov_rect,
+                0.0,
+                Stroke::new(1.5_f32, theme::FOCUS_RING),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ov_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Slider,
+                duration > 0.0,
+                format!("Overview timeline, {}", format_timecode(ov_eff_time, false)),
+            )
+        });
         theme::tooltip(
             ov_resp,
             "Overview Ribbon (100% fit): click or drag anywhere to jump across the full video",
@@ -468,24 +505,40 @@ impl TimelineState {
         let ruler_rect = Rect::from_min_size(rect.min, Vec2::new(avail_w, 24.0));
         let lane_rect = Rect::from_min_max(Pos2::new(rect.left(), ruler_rect.bottom()), rect.max);
 
-        // Wheel zoom (Ctrl+Wheel) & Wheel pan
+        // Wheel zoom (Ctrl+Wheel, Alt+Wheel, or trackpad pinch — cursor-anchored) & horizontal pan
         if resp.hovered() && duration > 0.0 {
-            let (scroll_delta, ctrl_held) = ui.input(|i| {
+            let (scroll_delta, zoom_delta, ctrl_held, alt_held, shift_held) = ui.input(|i| {
                 (
                     i.smooth_scroll_delta,
+                    i.zoom_delta(),
                     i.modifiers.ctrl || i.modifiers.command,
+                    i.modifiers.alt,
+                    i.modifiers.shift,
                 )
             });
-            if ctrl_held && scroll_delta.y.abs() > 0.1 {
+            let cur_content_w = avail_w * self.zoom;
+            let cursor_anchor = resp
+                .hover_pos()
+                .filter(|_| cur_content_w > 0.0)
+                .map(|p| {
+                    let frac = f64::from((p.x - rect.left() + self.scroll_x) / cur_content_w)
+                        .clamp(0.0, 1.0);
+                    frac * duration
+                })
+                .unwrap_or_else(|| self.effective_time(playhead_sec));
+
+            if (zoom_delta - 1.0).abs() > 0.01 {
+                self.zoom_by_anchored(zoom_delta, duration, cursor_anchor);
+            } else if (ctrl_held || alt_held) && scroll_delta.y.abs() > 0.1 {
                 let factor = if scroll_delta.y > 0.0 { 1.25 } else { 0.8 };
-                let anchor = self.effective_time(playhead_sec);
-                self.zoom_by_anchored(factor, duration, anchor);
-            } else if !ctrl_held && self.zoom > 1.01 {
-                let pan = if scroll_delta.x.abs() > 0.1 {
+                self.zoom_by_anchored(factor, duration, cursor_anchor);
+            } else if self.zoom > 1.01 {
+                let base_pan = if scroll_delta.x.abs() > 0.1 {
                     -scroll_delta.x
                 } else {
                     -scroll_delta.y
                 };
+                let pan = if shift_held { base_pan * 2.5 } else { base_pan };
                 if pan.abs() > 0.1 {
                     let cur_max_scroll = (avail_w * self.zoom - avail_w).max(0.0);
                     self.scroll_x = (self.scroll_x + pan).clamp(0.0, cur_max_scroll).round();
@@ -1147,6 +1200,22 @@ impl TimelineState {
                 theme::TEXT_DISABLED,
             );
         }
+
+        if resp.has_focus() {
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.5_f32, theme::FOCUS_RING),
+                egui::StrokeKind::Inside,
+            );
+        }
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Slider,
+                duration > 0.0,
+                format!("Detail timeline, {}", format_timecode(eff_time, true)),
+            )
+        });
 
         actions
     }

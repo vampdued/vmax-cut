@@ -158,11 +158,14 @@ pub fn show_top_bar(
                         actions.push(TopBarAction::ToggleSidebar);
                     }
                     theme::divider_h(ui);
-                    if theme::menu_item(ui, "Zoom in", "Ctrl++", view.has_media) {
+                    if theme::menu_item(ui, "Zoom in", "=", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomIn));
                     }
-                    if theme::menu_item(ui, "Zoom out", "Ctrl+-", view.has_media) {
+                    if theme::menu_item(ui, "Zoom out", "-", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomOut));
+                    }
+                    if theme::menu_item(ui, "Toggle fit / detail zoom", "Shift+Z", view.has_media) {
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomToggleFit));
                     }
                     if theme::menu_item(ui, "Reset zoom / fit", "Ctrl+0", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomReset));
@@ -179,7 +182,7 @@ pub fn show_top_bar(
                 });
 
                 theme::menu_bar_trigger(ui, "vmax_menu_help", "Help", |ui| {
-                    if theme::menu_item(ui, "About VMAX Cut & shortcuts...", "", true) {
+                    if theme::menu_item(ui, "About VMAX Cut & shortcuts...", "F1", true) {
                         actions.push(TopBarAction::OpenAbout);
                     }
                 });

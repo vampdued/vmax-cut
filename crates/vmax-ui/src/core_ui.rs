@@ -145,6 +145,7 @@ pub fn build_font_definitions() -> FontDefinitions {
 
 /// Apply VMAX Brand Kit v1.2 dark theme, bundled Inter + Roboto Mono fonts, and isolated Phosphor Icons.
 pub fn apply_theme(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.set_fonts(build_font_definitions());
 
     let mut visuals = Visuals::dark();
