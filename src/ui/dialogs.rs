@@ -361,7 +361,7 @@ pub fn show_export_dialog(
 
     let screen = ctx.screen_rect();
     let modal_w = (screen.width() - 48.0).clamp(880.0, 1120.0);
-    let modal_h = (screen.height() - 56.0).clamp(540.0, 624.0);
+    let modal_h = (screen.height() - 48.0).clamp(560.0, 672.0);
 
     theme::modal_window(
         ctx,
@@ -712,14 +712,22 @@ pub fn show_export_dialog(
                                             );
                                         });
                                         ui.add_space(4.0);
-                                        let shown_dir = if is_source_dir {
-                                            media
+                                        let (shown_dir, dir_is_placeholder) = if is_source_dir {
+                                            match media
                                                 .path
                                                 .parent()
-                                                .map(|p| p.to_string_lossy().into_owned())
-                                                .unwrap_or_else(|| "Source folder".to_string())
+                                                .filter(|p| !p.as_os_str().is_empty())
+                                            {
+                                                Some(p) => (p.to_string_lossy().into_owned(), false),
+                                                None => (
+                                                    "Same folder as source video".to_string(),
+                                                    true,
+                                                ),
+                                            }
+                                        } else if state.output_dir.trim().is_empty() {
+                                            ("Select output folder...".to_string(), true)
                                         } else {
-                                            state.output_dir.clone()
+                                            (state.output_dir.clone(), false)
                                         };
                                         ui.horizontal(|ui| {
                                             let box_w = (ui.available_width() - 80.0).max(120.0);
@@ -735,7 +743,11 @@ pub fn show_export_dialog(
                                                             egui::RichText::new(&shown_dir)
                                                                 .monospace()
                                                                 .small()
-                                                                .color(theme::TEXT_PRIMARY),
+                                                                .color(if dir_is_placeholder {
+                                                                    theme::TEXT_DISABLED
+                                                                } else {
+                                                                    theme::TEXT_PRIMARY
+                                                                }),
                                                         )
                                                         .truncate(),
                                                     );
@@ -857,41 +869,28 @@ pub fn show_export_dialog(
                                                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
                                         );
                                         right_col.label(
-                                            egui::RichText::new("Existing files")
+                                            egui::RichText::new("When output file exists")
                                                 .small()
                                                 .color(theme::TEXT_SECONDARY),
                                         );
                                         right_col.add_space(3.0);
-                                        let conflict_lbl = match state.conflict_policy {
-                                            ConflictPolicy::AutoRename => "Auto-number (_01)",
-                                            ConflictPolicy::Overwrite => "Overwrite",
-                                        };
                                         theme::select_dropdown(
                                             &mut right_col,
                                             theme::DropdownOpts::new(
                                                 "exp_conflict_combo",
                                                 c_right.width().max(110.0),
-                                                conflict_lbl,
+                                                state.conflict_policy.label(),
                                             )
-                                            .popup_min_w(160.0),
+                                            .popup_min_w(190.0),
                                             |ui| {
-                                                if theme::dropdown_option(
-                                                    ui,
-                                                    "Auto-number (_01)",
-                                                    state.conflict_policy
-                                                        == ConflictPolicy::AutoRename,
-                                                ) {
-                                                    state.conflict_policy =
-                                                        ConflictPolicy::AutoRename;
-                                                }
-                                                if theme::dropdown_option(
-                                                    ui,
-                                                    "Overwrite",
-                                                    state.conflict_policy
-                                                        == ConflictPolicy::Overwrite,
-                                                ) {
-                                                    state.conflict_policy =
-                                                        ConflictPolicy::Overwrite;
+                                                for cp in ConflictPolicy::ALL {
+                                                    if theme::dropdown_option(
+                                                        ui,
+                                                        cp.label(),
+                                                        state.conflict_policy == cp,
+                                                    ) {
+                                                        state.conflict_policy = cp;
+                                                    }
                                                 }
                                             },
                                         );
@@ -901,7 +900,7 @@ pub fn show_export_dialog(
                                         ui.add_space(6.0);
 
                                         ui.allocate_ui_with_layout(
-                                            Vec2::new(ui.available_width(), 74.0),
+                                            Vec2::new(ui.available_width(), 92.0),
                                             egui::Layout::top_down(egui::Align::LEFT),
                                             |ui| match state.video_mode {
                                             ExportMode::Copy => {
@@ -916,12 +915,14 @@ pub fn show_export_dialog(
                                                     ui,
                                                     &mut state.snap_to_keyframes,
                                                     "Snap starts to nearest preceding keyframe",
-                                                    true,
+                                                    !state.audio_only,
                                                 );
                                                 ui.label(
-                                                    egui::RichText::new(
-                                                        "Avoids frozen leading frames during stream copy.",
-                                                    )
+                                                    egui::RichText::new(if state.audio_only {
+                                                        "Video keyframe snapping is not needed for audio-only extraction."
+                                                    } else {
+                                                        "Avoids frozen leading frames during stream copy."
+                                                    })
                                                     .small()
                                                     .color(theme::TEXT_DISABLED),
                                                 );
@@ -956,14 +957,15 @@ pub fn show_export_dialog(
                                                             .small()
                                                             .color(theme::TEXT_SECONDARY),
                                                     );
+                                                    let enc_w = ui.available_width().max(220.0);
                                                     theme::select_dropdown(
                                                         ui,
                                                         theme::DropdownOpts::new(
                                                             "exp_enc_combo",
-                                                            210.0,
+                                                            enc_w,
                                                             state.video_encoder.label(),
                                                         )
-                                                        .popup_min_w(220.0),
+                                                        .popup_min_w(enc_w.max(296.0)),
                                                         |ui| {
                                                             for enc in VideoEncoder::ALL {
                                                                 if theme::dropdown_option(
@@ -1176,7 +1178,7 @@ pub fn show_export_dialog(
             // ------------------------------------------------------------
             theme::locked_panel(ui, right_rect, 12.0, |ui| {
                 let [files_zone, summary_zone, cmd_zone] =
-                    theme::split_v(ui.max_rect(), [-1.0, 108.0, 108.0], 8.0);
+                    theme::split_v(ui.max_rect(), [-1.0, 128.0, 122.0], 8.0);
                 let mut files_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(files_zone)
@@ -1191,10 +1193,14 @@ pub fn show_export_dialog(
                         range_count
                     };
                     let file_word = if files_out == 1 { "file" } else { "files" };
-                    let est_part = estimated_bytes
-                        .filter(|&b| b > 0 && range_count > 0)
-                        .map(|b| format!(" · {}", format_estimated_size(b)))
-                        .unwrap_or_default();
+                    let est_part = if state.audio_only {
+                        " · Audio only".to_string()
+                    } else {
+                        estimated_bytes
+                            .filter(|&b| b > 0 && range_count > 0)
+                            .map(|b| format!(" · {}", format_estimated_size(b)))
+                            .unwrap_or_default()
+                    };
                     let summary_pill = format!(
                         "{files_out} {file_word} · {}{est_part}",
                         format_timecode(total_duration_sec, false)
@@ -1218,7 +1224,7 @@ pub fn show_export_dialog(
                         .id_salt("exp_manifest_scroll")
                         .max_height(files_scroll_h)
                         .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
                         )
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -1229,11 +1235,15 @@ pub fn show_export_dialog(
                                         .color(theme::TEXT_DISABLED),
                                 );
                             } else {
-                                let mode_tag = match state.video_mode {
-                                    ExportMode::Copy => "Stream copy",
-                                    ExportMode::SmartCut => "Smart Cut",
-                                    ExportMode::ReEncode => state.video_encoder.label(),
-                                    ExportMode::Ffv1 => "FFV1 + FLAC",
+                                let mode_tag = if state.audio_only {
+                                    "Audio stream copy"
+                                } else {
+                                    match state.video_mode {
+                                        ExportMode::Copy => "Stream copy",
+                                        ExportMode::SmartCut => "Smart Cut",
+                                        ExportMode::ReEncode => state.video_encoder.ffmpeg_name(),
+                                        ExportMode::Ffv1 => "FFV1 + FLAC",
+                                    }
                                 };
                                 for (fname, dur_s, est_b) in &preview_files {
                                     egui::Frame::new()
@@ -1254,10 +1264,16 @@ pub fn show_export_dialog(
                                                 )
                                                 .wrap(),
                                             );
-                                            let b_txt = est_b
-                                                .filter(|&b| b > 0)
-                                                .map(|b| format!(" · {}", format_estimated_size(b)))
-                                                .unwrap_or_default();
+                                            let b_txt = if state.audio_only {
+                                                String::new()
+                                            } else {
+                                                est_b
+                                                    .filter(|&b| b > 0)
+                                                    .map(|b| {
+                                                        format!(" · {}", format_estimated_size(b))
+                                                    })
+                                                    .unwrap_or_default()
+                                            };
                                             ui.label(
                                                 egui::RichText::new(format!(
                                                     "{}{b_txt} · {mode_tag}",
@@ -1315,10 +1331,10 @@ pub fn show_export_dialog(
                         let op = match state.video_mode {
                             ExportMode::Copy => "Copy",
                             ExportMode::SmartCut => "Smart Cut",
-                            ExportMode::ReEncode => state.video_encoder.label(),
+                            ExportMode::ReEncode => state.video_encoder.ffmpeg_name(),
                             ExportMode::Ffv1 => "FFV1",
                         };
-                        format!("{res} · {op}")
+                        format!("{res} → {op}")
                     };
                     let tot_audio = media
                         .tracks
@@ -1388,12 +1404,12 @@ pub fn show_export_dialog(
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_min_width((ui.available_width() - 18.0).max(120.0));
-                            let cmd_h = (cmd_zone.height() - 44.0).max(48.0);
+                            let cmd_h = (cmd_zone.height() - 42.0).max(56.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("exp_ffmpeg_cmd_scroll")
                                 .max_height(cmd_h)
                                 .scroll_bar_visibility(
-                                    egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
                                 )
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
@@ -1509,13 +1525,13 @@ pub fn show_preferences_dialog(
     let mut cancel_clicked = false;
 
     const BODY_W: f32 = 612.0;
-    const BODY_H: f32 = 290.0;
+    const BODY_H: f32 = 326.0;
 
     theme::modal_window(
         ctx,
         "vmax_settings_modal",
         "Settings",
-        Vec2::new(640.0, 460.0),
+        Vec2::new(640.0, 496.0),
         true,
         &mut keep_open,
         |ui| {
@@ -1566,19 +1582,29 @@ pub fn show_preferences_dialog(
                                         egui::RichText::new("Default export tier")
                                             .color(theme::TEXT_SECONDARY),
                                     );
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        for (mode, lbl) in [
-                                            (ExportMode::Copy, "Lossless Copy"),
-                                            (ExportMode::SmartCut, "Smart Cut"),
-                                            (ExportMode::ReEncode, "Re-encode"),
-                                        ] {
-                                            let active = state.draft.default_export_mode == mode;
-                                            if theme::tab_button(ui, lbl, active, 122.0).clicked() {
-                                                state.draft.default_export_mode = mode;
-                                            }
-                                        }
-                                    });
+                                    egui::Frame::new()
+                                        .fill(theme::BG_RECESSED)
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                                        .inner_margin(egui::Margin::same(3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                for (mode, lbl) in [
+                                                    (ExportMode::Copy, "Lossless Copy"),
+                                                    (ExportMode::SmartCut, "Smart Cut"),
+                                                    (ExportMode::ReEncode, "Re-encode"),
+                                                ] {
+                                                    let active =
+                                                        state.draft.default_export_mode == mode;
+                                                    if theme::tab_button(ui, lbl, active, 120.0)
+                                                        .clicked()
+                                                    {
+                                                        state.draft.default_export_mode = mode;
+                                                    }
+                                                }
+                                            });
+                                        });
                                     ui.end_row();
 
                                     ui.label(
@@ -1907,8 +1933,9 @@ pub fn show_preferences_dialog(
                                             .color(theme::TEXT_SECONDARY),
                                     );
                                     ui.horizontal(|ui| {
-                                        let mut path_str = cfg_path.to_string_lossy().into_owned();
-                                        theme::text_input(
+                                        let full_cfg = cfg_path.to_string_lossy().into_owned();
+                                        let mut path_str = theme::truncate_middle(&full_cfg, 34);
+                                        let r = theme::text_input(
                                             ui,
                                             &mut path_str,
                                             theme::TextInputOpts::new(306.0)
@@ -1916,6 +1943,7 @@ pub fn show_preferences_dialog(
                                                 .monospace()
                                                 .enabled(false),
                                         );
+                                        theme::tooltip(r, &full_cfg, None);
                                         if theme::tonal_button(ui, "Open folder", theme::BTN_H_MD)
                                             .clicked()
                                         {
@@ -1928,8 +1956,9 @@ pub fn show_preferences_dialog(
                                         egui::RichText::new("UI session state")
                                             .color(theme::TEXT_SECONDARY),
                                     );
-                                    let mut ui_path_str = ui_path.to_string_lossy().into_owned();
-                                    theme::text_input(
+                                    let full_ui = ui_path.to_string_lossy().into_owned();
+                                    let mut ui_path_str = theme::truncate_middle(&full_ui, 34);
+                                    let ui_r = theme::text_input(
                                         ui,
                                         &mut ui_path_str,
                                         theme::TextInputOpts::new(306.0)
@@ -1937,6 +1966,7 @@ pub fn show_preferences_dialog(
                                             .monospace()
                                             .enabled(false),
                                     );
+                                    theme::tooltip(ui_r, &full_ui, None);
                                     ui.end_row();
                                 });
 
@@ -2010,8 +2040,10 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
         !state.running,
         &mut keep_open,
         |ui| {
-            let (prog_rect, _) =
-                ui.allocate_exact_size(Vec2::new(452.0, 118.0), egui::Sense::hover());
+            let (prog_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width().max(320.0), 118.0),
+                egui::Sense::hover(),
+            );
             theme::locked_panel(ui, prog_rect, 12.0, |ui| {
                 let pct = (state.fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
                 ui.horizontal(|ui| {
@@ -2033,7 +2065,29 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
                     });
                 });
                 ui.add_space(8.0);
-                theme::progress_bar(ui, state.fraction, state.running);
+                if state.running {
+                    theme::progress_bar(ui, state.fraction, true);
+                } else {
+                    let bar_col = if state.error.is_some() {
+                        theme::CUT_DANGER
+                    } else {
+                        theme::STATUS_TEAL_TEXT
+                    };
+                    let (bar_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width().max(80.0), 7.0),
+                        egui::Sense::hover(),
+                    );
+                    let p = ui.painter();
+                    p.rect_filled(bar_rect, CornerRadius::same(4), theme::BG_RECESSED);
+                    let frac = state.fraction.clamp(0.0, 1.0);
+                    if frac > 0.0 {
+                        let fill_rect = egui::Rect::from_min_size(
+                            bar_rect.min,
+                            Vec2::new((bar_rect.width() * frac).max(6.0), bar_rect.height()),
+                        );
+                        p.rect_filled(fill_rect, CornerRadius::same(4), bar_col);
+                    }
+                }
                 if state.running {
                     ui.add_space(6.0);
                     ui.label(
@@ -2147,8 +2201,10 @@ pub fn show_about_dialog(
             });
             ui.add_space(8.0);
 
-            let (sc_rect, _) =
-                ui.allocate_exact_size(Vec2::new(532.0, 344.0), egui::Sense::hover());
+            let (sc_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width().max(360.0), 344.0),
+                egui::Sense::hover(),
+            );
             theme::locked_panel(ui, sc_rect, 12.0, |ui| {
                 ui.label(
                     egui::RichText::new("Keyboard shortcuts")
@@ -2160,9 +2216,7 @@ pub fn show_about_dialog(
                 egui::ScrollArea::vertical()
                     .id_salt("vmax_shortcuts_scroll")
                     .max_height(294.0)
-                    .scroll_bar_visibility(
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                    )
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("vmax_shortcuts_grid")
@@ -2214,7 +2268,7 @@ pub fn show_about_dialog(
                                     ),
                                     (
                                         "Ctrl+B / Ctrl+, / F1 / F12",
-                                        "Sidebar / preferences / shortcuts / snapshot",
+                                        "Segments Panel / settings / shortcuts / snapshot",
                                     ),
                                 ] {
                                     ui.label(
@@ -2264,18 +2318,19 @@ pub fn show_unsaved_changes_dialog(ctx: &egui::Context, open: &mut bool) -> Unsa
     theme::modal_window(
         ctx,
         "vmax_unsaved_modal",
-        "Unsaved Changes",
+        "Unsaved changes",
         Vec2::new(420.0, 178.0),
         true,
         &mut keep_open,
         |ui| {
+            let panel_w = (ui.available_width() - 26.0).max(260.0);
             egui::Frame::new()
                 .fill(theme::BG_ELEVATED)
                 .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
-                    ui.set_width(366.0);
+                    ui.set_width(panel_w);
                     ui.label(
                         egui::RichText::new("You have unsaved segment edits.")
                             .strong()

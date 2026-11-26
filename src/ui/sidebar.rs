@@ -620,20 +620,14 @@ pub fn show_sidebar(
         fixed_row(ui, 26.0, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_query = !view.filter_query.is_empty();
-            let search_box_w = if q_lower.is_empty() {
-                ui.available_width()
+            let row_w = ui.available_width();
+            let check_btn_w = if q_lower.is_empty() { 0.0 } else { 92.0 };
+            let clear_btn_w = if has_query {
+                theme::BTN_H_SM + 6.0
             } else {
-                (ui.available_width() - 88.0).max(100.0)
+                0.0
             };
-
-            let input_w = (search_box_w
-                - if has_query {
-                    theme::BTN_H_SM + 4.0
-                } else {
-                    0.0
-                })
-            .floor()
-            .max(88.0);
+            let input_w = (row_w - check_btn_w - clear_btn_w - 4.0).floor().max(96.0);
             theme::text_input(
                 ui,
                 view.filter_query,
@@ -656,7 +650,8 @@ pub fn show_sidebar(
             }
 
             if !q_lower.is_empty()
-                && theme::tonal_button(ui, "Check shown", theme::BTN_H_SM).clicked()
+                && theme::tonal_button_fixed(ui, "Check shown", 86.0, theme::BTN_H_SM, true)
+                    .clicked()
             {
                 let uids = visible_indices
                     .iter()

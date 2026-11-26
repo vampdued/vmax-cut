@@ -359,12 +359,24 @@ pub fn show_top_bar(
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("Source video");
-                    let name_text = theme::truncate_middle(raw_name, 34);
-                    let specs_text = format!(
-                        "{w}×{h} · {} · {:.2} fps{size_str}",
-                        info.video_codec.to_ascii_uppercase(),
-                        info.avg_fps
-                    );
+                    let narrow_center = center_rect.width() < 470.0;
+                    let max_name_chars = if center_rect.width() < 380.0 {
+                        16
+                    } else if narrow_center {
+                        22
+                    } else {
+                        34
+                    };
+                    let name_text = theme::truncate_middle(raw_name, max_name_chars);
+                    let specs_text = if narrow_center {
+                        format!("{w}×{h} · {}", info.video_codec.to_ascii_uppercase())
+                    } else {
+                        format!(
+                            "{w}×{h} · {} · {:.2} fps{size_str}",
+                            info.video_codec.to_ascii_uppercase(),
+                            info.avg_fps
+                        )
+                    };
 
                     let name_font = egui::FontId::proportional(12.5);
                     let specs_font = egui::FontId::monospace(11.5);

@@ -34,6 +34,7 @@ pub struct TransportView<'a> {
     pub on_keyframe: bool,
     pub preview_active: bool,
     pub has_selection: bool,
+    pub can_split: bool,
     pub can_merge: bool,
 }
 
@@ -68,14 +69,22 @@ pub fn show_viewport_player_strip(
     // Reserve full strip rect and divide into exact 3-zone bilateral symmetry (1fr / auto / 1fr)
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
     let center_cluster_w = 214.0_f32; // 6 * 26 + 34 + 6 * 4 = 214 px
-    let wing_w = ((total_w - center_cluster_w) * 0.5).max(120.0);
-
-    let left_rect = Rect::from_min_size(bar_rect.min, Vec2::new(wing_w, row_h));
-    let center_rect = Rect::from_center_size(bar_rect.center(), Vec2::new(center_cluster_w, row_h));
-    let right_rect = Rect::from_min_size(
-        Pos2::new(bar_rect.right() - wing_w, bar_rect.top()),
-        Vec2::new(wing_w, row_h),
-    );
+    let (left_rect, center_rect, right_rect) = if ultra_compact {
+        // Guarantee full 214 px center transport and full 238 px right controls at 1024 px windows
+        let right_min_w = 238.0_f32.min((total_w - center_cluster_w - 110.0).max(160.0));
+        let [l, c, r] = theme::split_h(bar_rect, [-1.0, center_cluster_w, right_min_w], 6.0);
+        (l, c, r)
+    } else {
+        let wing_w = ((total_w - center_cluster_w) * 0.5).max(120.0);
+        (
+            Rect::from_min_size(bar_rect.min, Vec2::new(wing_w, row_h)),
+            Rect::from_center_size(bar_rect.center(), Vec2::new(center_cluster_w, row_h)),
+            Rect::from_min_size(
+                Pos2::new(bar_rect.right() - wing_w, bar_rect.top()),
+                Vec2::new(wing_w, row_h),
+            ),
+        )
+    };
 
     // LEFT ZONE: Timecode + (optional Duration) + Frame badge
     ui.allocate_new_ui(
@@ -539,7 +548,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 row_h,
                 false,
                 false,
-                has_media && view.has_selection,
+                has_media && view.can_split,
             );
             if theme::tooltip(split_r, "Split selected segment at playhead", Some("S")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SplitAtPlayhead));

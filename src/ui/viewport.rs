@@ -101,7 +101,7 @@ pub fn show_viewport(
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(
-                            "Instant lossless trimming  ·  Lossless Copy, Smart Cut & Archival intermediate",
+                            "Instant lossless trimming  ·  Lossless Copy, Smart Cut & FFV1",
                         )
                         .small()
                         .color(theme::TEXT_SECONDARY),

@@ -254,6 +254,7 @@ impl VmaxCutApp {
             on_keyframe,
             preview_active: self.session.is_preview_active(),
             has_selection: self.session.selected_count() > 0,
+            can_split: self.session.selected_count() == 1,
             can_merge: self.session.selected_count() >= 2,
         }
     }
@@ -1451,8 +1452,8 @@ impl eframe::App for VmaxCutApp {
             let max_sidebar_w = (ctx.screen_rect().width() * 0.45).clamp(380.0, 600.0);
             egui::SidePanel::right("vmax_segments_panel")
                 .resizable(true)
-                .default_width(368.0)
-                .min_width(328.0)
+                .default_width(392.0)
+                .min_width(356.0)
                 .max_width(max_sidebar_w)
                 .frame(
                     egui::Frame::new()
