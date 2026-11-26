@@ -376,6 +376,12 @@ pub fn detect_black_bars_cancellable(
 
     let out = run_cancellable_command(&ffmpeg, &args, cancel, "Black-bar detection canceled.")?;
     let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "Black-bar detection failed: {}",
+            crate::engine::cli_tools::tail_error(&stderr)
+        ));
+    }
     let mut counts: HashMap<CropRect, usize> = HashMap::new();
     for line in stderr.lines() {
         if let Some(pos) = line.find("crop=") {
