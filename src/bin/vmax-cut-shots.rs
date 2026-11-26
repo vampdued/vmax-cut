@@ -230,9 +230,20 @@ fn make_synthetic_frame(width: usize, height: usize, hue_shift: f32) -> ColorIma
         for x in 0..width {
             let fx = x as f32 / width.max(1) as f32;
             let t = (fx * 0.65 + fy * 0.35).clamp(0.0, 1.0);
-            let mut r = (14.0 + 34.0 * t + 28.0 * hue_shift).clamp(0.0, 255.0);
-            let mut g = (18.0 + 52.0 * t + 20.0 * (1.0 - hue_shift)).clamp(0.0, 255.0);
-            let mut b = (36.0 + 135.0 * t).clamp(0.0, 255.0);
+            let (mut r, mut g, mut b) = if hue_shift > 0.6 {
+                // Distinct warm amber/copper grade for opposite 2-Up Trim Focus frames
+                (
+                    (52.0 + 118.0 * t).clamp(0.0, 255.0),
+                    (32.0 + 62.0 * t).clamp(0.0, 255.0),
+                    (22.0 + 34.0 * (1.0 - t)).clamp(0.0, 255.0),
+                )
+            } else {
+                (
+                    (14.0 + 34.0 * t + 28.0 * hue_shift).clamp(0.0, 255.0),
+                    (18.0 + 52.0 * t + 20.0 * (1.0 - hue_shift)).clamp(0.0, 255.0),
+                    (36.0 + 135.0 * t).clamp(0.0, 255.0),
+                )
+            };
 
             if ((x + y) % 56) < 2 {
                 r = (r + 22.0).min(255.0);

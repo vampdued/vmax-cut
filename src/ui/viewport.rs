@@ -173,11 +173,25 @@ fn show_trim_focus_2up(
     let mut action = ViewportAction::None;
     let painter = ui.painter_at(available);
 
-    // Top mode pill (26 px)
+    // Aspect-aware vertically centered 2-Up layout (eliminates ~40% dead letterbox height)
+    let pad = 12.0_f32;
+    let pill_h = 24.0_f32;
+    let strip_h = 48.0_f32;
+    let gap_v = 10.0_f32;
+
+    let seam_gap = 42.0_f32;
+    let pane_w = ((available.width() - pad * 2.0 - seam_gap) * 0.5).max(160.0);
+    let max_panes_h = (available.height() - pad * 2.0 - pill_h - strip_h - gap_v * 2.0).max(140.0);
+    let ideal_panes_h = (pane_w - 16.0) * (9.0 / 16.0) + header_h + footer_h + 12.0;
+    let panes_h = ideal_panes_h.min(max_panes_h).max(140.0);
+    let block_h = pill_h + gap_v + panes_h + gap_v + strip_h;
+    let block_top = (available.center().y - block_h * 0.5).max(available.top() + pad);
+
+    // Top mode pill (24 px)
     let pill_w = (available.width() - 32.0).clamp(260.0, 440.0);
     let pill_rect = Rect::from_center_size(
-        Pos2::new(available.center().x, available.top() + 20.0),
-        Vec2::new(pill_w, 24.0),
+        Pos2::new(available.center().x, block_top + pill_h * 0.5),
+        Vec2::new(pill_w, pill_h),
     );
     painter.rect_filled(
         pill_rect,
@@ -198,12 +212,22 @@ fn show_trim_focus_2up(
         theme::INFO_BANNER_TEXT,
     );
 
-    // Bottom 52 px Cut Control Strip anchored inside viewport
-    let strip_h = 48.0_f32;
-    let pad = 12.0_f32;
+    // Dual-pane geometry between pill and Cut Control Strip (42 px gutter clears 34 px CUT badge)
+    let panes_top = pill_rect.bottom() + gap_v;
+    let panes_bottom = panes_top + panes_h;
+    let left_pane = Rect::from_min_max(
+        Pos2::new(available.left() + pad, panes_top),
+        Pos2::new(available.left() + pad + pane_w, panes_bottom),
+    );
+    let right_pane = Rect::from_min_max(
+        Pos2::new(left_pane.right() + seam_gap, panes_top),
+        Pos2::new(available.right() - pad, panes_bottom),
+    );
+
+    // Bottom 48 px Cut Control Strip anchored cleanly below the panes
     let strip_rect = Rect::from_min_max(
-        Pos2::new(available.left() + pad, available.bottom() - strip_h - pad),
-        Pos2::new(available.right() - pad, available.bottom() - pad),
+        Pos2::new(available.left() + pad, panes_bottom + gap_v),
+        Pos2::new(available.right() - pad, panes_bottom + gap_v + strip_h),
     );
     painter.rect_filled(
         strip_rect,
@@ -215,20 +239,6 @@ fn show_trim_focus_2up(
         CornerRadius::same(theme::RADIUS_MD),
         Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
         egui::StrokeKind::Inside,
-    );
-
-    // Dual-pane geometry between pill and Cut Control Strip
-    let panes_top = pill_rect.bottom() + 10.0;
-    let panes_bottom = (strip_rect.top() - 10.0).max(panes_top + 140.0);
-    let seam_gap = 18.0_f32;
-    let pane_w = ((available.width() - pad * 2.0 - seam_gap) * 0.5).max(160.0);
-    let left_pane = Rect::from_min_max(
-        Pos2::new(available.left() + pad, panes_top),
-        Pos2::new(available.left() + pad + pane_w, panes_bottom),
-    );
-    let right_pane = Rect::from_min_max(
-        Pos2::new(left_pane.right() + seam_gap, panes_top),
-        Pos2::new(available.right() - pad, panes_bottom),
     );
 
     // Paint Left Pane (LAST KEPT FRAME [In..Out))
@@ -262,9 +272,9 @@ fn show_trim_focus_2up(
         Pos2::new(left_pane.left() + 10.0, left_pane.top() + 15.0),
         egui::Align2::LEFT_CENTER,
         if left_active {
-            "LAST KEPT FRAME [In..Out) · LIVE"
+            "LAST KEPT FRAME · LIVE"
         } else {
-            "LAST KEPT FRAME [In..Out)"
+            "LAST CUT FRAME (-1f)"
         },
         egui::FontId::proportional(12.0),
         theme::TEXT_PRIMARY,
@@ -398,9 +408,9 @@ fn show_trim_focus_2up(
         Pos2::new(right_pane.left() + 10.0, right_pane.top() + 15.0),
         egui::Align2::LEFT_CENTER,
         if right_active {
-            "FIRST EXCLUDED / NEXT FRAME (+1f) · LIVE"
+            "FIRST KEPT FRAME · LIVE"
         } else {
-            "FIRST EXCLUDED / NEXT FRAME (+1f)"
+            "FIRST CUT FRAME (+1f)"
         },
         egui::FontId::proportional(12.0),
         Color32::from_rgb(255, 138, 128),
@@ -456,11 +466,16 @@ fn show_trim_focus_2up(
         egui::FontId::monospace(11.5),
         theme::TEXT_SECONDARY,
     );
+    let right_base = if right_active {
+        "First included frame of segment"
+    } else {
+        "First excluded frame after cut"
+    };
     let right_status = if let Some(next_kf) = tf.next_keyframe_sec {
         let delta_kf = (next_kf - tf.outgoing_sec).max(0.0);
-        format!("Excluded bound [In, Out) · Next I-FRM in +{delta_kf:.2}s")
+        format!("{right_base} · Next I-FRM in +{delta_kf:.2}s")
     } else {
-        "Excluded bound [In, Out) · First frame after cut".to_string()
+        right_base.to_string()
     };
     painter.text(
         Pos2::new(right_pane.left() + 10.0, right_vid.bottom() + 38.0),
@@ -514,7 +529,7 @@ fn show_trim_focus_2up(
                     play_lbl,
                     btn_h,
                     tf.play_around_active,
-                    true,
+                    tf.play_around_active,
                     true,
                 ),
                 "Loop 2s before and 2s after the cut with 0.4s intermission",
@@ -547,7 +562,7 @@ fn show_trim_focus_2up(
             theme::divider_v(ui, btn_h);
 
             if theme::tooltip(
-                theme::segmented_pill_button(ui, "Snap to I-FRM", tf.snap_enabled, btn_h),
+                theme::tonal_button(ui, "Snap to I-FRM", btn_h),
                 "Jump to nearest keyframe (I-FRM)",
                 Some("Alt+Left/Right"),
             )
@@ -568,7 +583,7 @@ fn show_trim_focus_2up(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::tooltip(
-                    theme::tonal_button(ui, "Done", btn_h),
+                    theme::tonal_button(ui, "Done (T)", btn_h),
                     "Exit 2-Up Trim Focus",
                     Some("T / Esc"),
                 )

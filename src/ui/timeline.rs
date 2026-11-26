@@ -986,6 +986,22 @@ impl TimelineState {
                 ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
 
+            // Reserve horizontal clearance around active trim HUD pill so ruler labels never clip
+            let trim_hud_avoid_x = if matches!(
+                self.drag_mode,
+                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+            ) {
+                let px = time_to_x(eff_time, rect);
+                let est_w = 240.0_f32;
+                let lx = (px - est_w * 0.5).clamp(
+                    rect.left() + 4.0,
+                    (rect.right() - est_w - 4.0).max(rect.left() + 4.0),
+                );
+                Some((lx - 6.0, lx + est_w + 6.0))
+            } else {
+                None
+            };
+
             // Timecode ruler ticks (upper half of 24 px ruler so playhead triangle never overlaps)
             let vis_start = x_to_time(rect.left(), rect);
             let vis_end = x_to_time(rect.right(), rect);
@@ -1005,13 +1021,17 @@ impl TimelineState {
                     );
                     if x <= rect.right() - 56.0 {
                         let lbl_x = (x + 4.0).max(rect.left() + 6.0);
-                        painter.text(
-                            Pos2::new(lbl_x, ruler_rect.top() + 7.5),
-                            Align2::LEFT_CENTER,
-                            format_timecode(t.max(0.0), false),
-                            FontId::monospace(10.0),
-                            theme::TEXT_SECONDARY,
-                        );
+                        let occluded = trim_hud_avoid_x
+                            .is_some_and(|(ax1, ax2)| lbl_x + 54.0 >= ax1 && lbl_x <= ax2);
+                        if !occluded {
+                            painter.text(
+                                Pos2::new(lbl_x, ruler_rect.top() + 7.5),
+                                Align2::LEFT_CENTER,
+                                format_timecode(t.max(0.0), false),
+                                FontId::monospace(10.0),
+                                theme::TEXT_SECONDARY,
+                            );
+                        }
                     }
                 }
                 t += step;

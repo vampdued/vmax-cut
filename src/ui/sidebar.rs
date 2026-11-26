@@ -910,12 +910,12 @@ pub fn show_sidebar(
                 let in_label_w = 16.0_f32;
                 let out_label_w = 24.0_f32;
                 let mid_gap = 6.0_f32;
-                let avail_w = (ui.available_width() - 1.0).floor().max(332.0);
+                let avail_w = (ui.available_width() - 8.0).floor().max(316.0);
                 // 7 items in row (In, input, Pin, mid_gap, Out, input, Pin) = 6 spacing gaps
                 let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 6.0 + mid_gap;
                 let input_w = ((avail_w - fixed_overhead) * 0.5)
                     .floor()
-                    .clamp(106.0, 136.0);
+                    .clamp(96.0, 132.0);
                 fixed_row(ui, row_h, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.spacing_mut().interact_size.y = row_h;
@@ -1016,9 +1016,14 @@ pub fn show_sidebar(
                     .color(theme::TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggle_icon = if all_selected_enabled {
+                    Icon::Close
+                } else {
+                    Icon::Check
+                };
                 let inc_r = theme::icon_label_button_h(
                     ui,
-                    Icon::Check,
+                    toggle_icon,
                     toggle_lbl,
                     theme::BTN_H_MD,
                     false,

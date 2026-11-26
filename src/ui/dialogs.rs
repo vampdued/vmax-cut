@@ -423,35 +423,36 @@ pub fn show_export_dialog(
                     state.export_checked_only = false;
                 }
 
-                ui.add_space(6.0);
                 let mode_pill_txt = if cut_mode == CutMode::Cut {
-                    "Cut mode"
+                    "Mode: Cut"
                 } else {
-                    "Keep mode"
+                    "Mode: Keep"
                 };
-                egui::Frame::new()
-                    .fill(if cut_mode == CutMode::Cut {
-                        theme::cut_danger_soft()
-                    } else {
-                        theme::accent_soft()
-                    })
-                    .corner_radius(CornerRadius::same(theme::RADIUS_SM))
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if cut_mode == CutMode::Cut {
-                            theme::CUT_DANGER
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(if cut_mode == CutMode::Cut {
+                            theme::cut_danger_soft()
                         } else {
-                            theme::ACCENT
-                        },
-                    ))
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(mode_pill_txt)
-                                .small()
-                                .color(theme::TEXT_PRIMARY),
-                        );
-                    });
+                            theme::BG_ELEVATED
+                        })
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if cut_mode == CutMode::Cut {
+                                theme::CUT_DANGER
+                            } else {
+                                theme::BORDER_STRONG
+                            },
+                        ))
+                        .inner_margin(egui::Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(mode_pill_txt)
+                                    .small()
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                        });
+                });
             });
 
             ui.add_space(10.0);
@@ -1391,7 +1392,7 @@ pub fn show_export_dialog(
                         .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_min_width((ui.available_width() - 18.0).max(120.0));
-                            let cmd_h = (cmd_zone.height() - 42.0).max(56.0);
+                            let cmd_h = (cmd_zone.height() - 34.0).max(74.0);
                             egui::ScrollArea::vertical()
                                 .id_salt("exp_ffmpeg_cmd_scroll")
                                 .max_height(cmd_h)
@@ -1404,11 +1405,12 @@ pub fn show_export_dialog(
                                         egui::Label::new(
                                             egui::RichText::new(&cmd_preview)
                                                 .monospace()
-                                                .size(11.0)
+                                                .size(10.5)
                                                 .color(theme::TEXT_SECONDARY),
                                         )
                                         .wrap(),
                                     );
+                                    ui.add_space(4.0);
                                 });
                         });
                 }
@@ -2195,7 +2197,7 @@ pub fn show_about_dialog(
             ui.add_space(8.0);
 
             let (sc_rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width().max(360.0), 344.0),
+                Vec2::new(ui.available_width().max(360.0), 354.0),
                 egui::Sense::hover(),
             );
             theme::locked_panel(ui, sc_rect, 12.0, |ui| {
@@ -2208,13 +2210,13 @@ pub fn show_about_dialog(
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .id_salt("vmax_shortcuts_scroll")
-                    .max_height(294.0)
+                    .max_height(302.0)
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("vmax_shortcuts_grid")
                             .num_columns(2)
-                            .spacing([20.0, 5.0])
+                            .spacing([20.0, 6.0])
                             .show(ui, |ui| {
                                 for (k, d) in [
                                     (
@@ -2223,7 +2225,14 @@ pub fn show_about_dialog(
                                     ),
                                     ("[ / ] / \\", "Playback speed slower / faster / 1.0x"),
                                     ("Shift+M", "Mute / unmute audio"),
-                                    (", / .", "Step back / forward 1 frame"),
+                                    (
+                                        ", / . / Shift+, / .",
+                                        "Step ±1 frame · nudge trim edge ±5 frames",
+                                    ),
+                                    (
+                                        "T / U / Shift+K",
+                                        "2-Up Trim Focus · flip trim side · play around",
+                                    ),
                                     ("Shift+Left / Right", "Fine seek -1s / +1s"),
                                     ("Left / Right / Up / Down", "Seek ±5s / ±60s"),
                                     ("Alt+Left / Alt+Right", "Previous / next keyframe"),
@@ -2265,7 +2274,7 @@ pub fn show_about_dialog(
                                         egui::RichText::new(k)
                                             .monospace()
                                             .small()
-                                            .color(theme::FOCUS_RING),
+                                            .color(Color32::from_rgb(0x7A, 0xA2, 0xFF)),
                                     );
                                     ui.label(
                                         egui::RichText::new(d).small().color(theme::TEXT_PRIMARY),
@@ -2348,7 +2357,12 @@ pub fn show_unsaved_changes_dialog(
                     outcome = UnsavedChangesOutcome::DiscardAndClose;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary_button(ui, "Save & continue").clicked() {
+                    let save_lbl = if pending_action_label.contains("closing") {
+                        "Save & close"
+                    } else {
+                        "Save & open"
+                    };
+                    if theme::primary_button(ui, save_lbl).clicked() {
                         outcome = UnsavedChangesOutcome::SaveAndClose;
                     }
                     if theme::tonal_button(ui, "Cancel", theme::BTN_H_LG).clicked() {

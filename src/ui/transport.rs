@@ -71,9 +71,9 @@ pub fn show_viewport_player_strip(
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
     let center_cluster_w = 306.0_f32; // 6 * 26 + 34 + 6 * 4 + divider + 74 px KF pill
     let (left_rect, center_rect, right_rect) = if ultra_compact {
-        // Guarantee full 214 px center transport and full 238 px right controls at 1024 px windows
-        let right_min_w = 238.0_f32.min((total_w - center_cluster_w - 110.0).max(160.0));
-        let [l, c, r] = theme::split_h(bar_rect, [-1.0, center_cluster_w, right_min_w], 6.0);
+        // Compact right cluster ("AV" popover, no volume slider) fits cleanly in ~196 px
+        let right_min_w = 198.0_f32.min((total_w - center_cluster_w - 104.0).max(160.0));
+        let [l, c, r] = theme::split_h(bar_rect, [-1.0, center_cluster_w, right_min_w], 8.0);
         (l, c, r)
     } else {
         let wing_w = ((total_w - center_cluster_w) * 0.5).max(120.0);
@@ -345,10 +345,11 @@ pub fn show_viewport_player_strip(
             }
 
             // Unified Playback Audio & Subtitle Popover (Option 2A — distinct from Top Bar Export tracks)
+            let pb_label = if ultra_compact { "AV" } else { "Playback" };
             let pb_resp = theme::popover_button_above(
                 ui,
                 "vmax_playback_tracks_popover",
-                "Playback",
+                pb_label,
                 view.media.is_some(),
                 210.0,
                 |ui| {
