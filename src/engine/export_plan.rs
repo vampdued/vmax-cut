@@ -33,7 +33,7 @@ pub struct PlannedOutputJob {
 
 /// Format seconds as Windows-safe `HH.MM.SS` for filenames.
 pub fn format_filename_timecode(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
+    let total = (seconds.max(0.0) + 1e-6).floor() as u64;
     let h = total / 3600;
     let m = (total % 3600) / 60;
     let s = total % 60;
