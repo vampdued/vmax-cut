@@ -14,7 +14,7 @@ use crate::core::models::{ChapterInfo, CutMode, Segment};
 
 use crate::core::timecode::{
     SnapDirection, clamp_time, format_timecode, min_frame_duration, quantize_to_frame,
-    snap_to_nearest_keyframe,
+    seconds_to_frame, snap_to_nearest_keyframe,
 };
 use crate::theme;
 
@@ -71,6 +71,7 @@ pub struct TimelineState {
     trim_preview: Option<(String, f64, f64)>,
     trim_origin_edge_sec: f64,
     trim_snapped_kf: Option<f64>,
+    trim_hit_limit: bool,
     saved_toggle_zoom: Option<f32>,
 }
 
@@ -91,6 +92,7 @@ impl Default for TimelineState {
             trim_preview: None,
             trim_origin_edge_sec: 0.0,
             trim_snapped_kf: None,
+            trim_hit_limit: false,
             saved_toggle_zoom: None,
         }
     }
@@ -603,21 +605,17 @@ impl TimelineState {
                 self.drag_start_scroll_x = self.scroll_x;
                 self.scrub_dragged = false;
                 self.trim_snapped_kf = None;
-                let mut hit_edge = DragMode::None;
-                if lane_rect.contains(pos) {
-                    for seg in segments {
-                        let x1 = pre_time_to_x(seg.start_sec);
-                        let x2 = pre_time_to_x(seg.end_sec);
-                        if (pos.x - x1).abs() <= 6.0 {
-                            hit_edge = DragMode::TrimStart(seg.uid.clone());
-                            break;
-                        }
-                        if (pos.x - x2).abs() <= 6.0 {
-                            hit_edge = DragMode::TrimEnd(seg.uid.clone());
-                            break;
-                        }
-                    }
-                }
+                self.trim_hit_limit = false;
+                let hit_edge = match find_nearest_segment_edge(
+                    pos,
+                    lane_rect,
+                    segments,
+                    &pre_time_to_x,
+                ) {
+                    Some((uid, true)) => DragMode::TrimStart(uid),
+                    Some((uid, false)) => DragMode::TrimEnd(uid),
+                    None => DragMode::None,
+                };
                 if hit_edge != DragMode::None {
                     if is_playing {
                         actions.push(TimelineAction::PausePlayback);
@@ -735,7 +733,9 @@ impl TimelineState {
                             }
                         }
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let s_clamped = trim_t.min(seg.end_sec - min_seg_dur).max(0.0);
+                            let max_s = (seg.end_sec - min_seg_dur).max(0.0);
+                            let s_clamped = trim_t.clamp(0.0, max_s);
+                            self.trim_hit_limit = (s_clamped - trim_t).abs() > 1e-4;
                             self.trim_preview = Some((uid, s_clamped, seg.end_sec));
                             self.scrub_preview_sec = Some(s_clamped);
                             self.settle_target = None;
@@ -765,9 +765,9 @@ impl TimelineState {
                         };
                         let trim_t = quantize_to_frame(raw_trim_t, duration, fps);
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let e_clamped = trim_t
-                                .max(seg.start_sec + min_seg_dur)
-                                .min(duration);
+                            let min_e = (seg.start_sec + min_seg_dur).min(duration);
+                            let e_clamped = trim_t.clamp(min_e, duration);
+                            self.trim_hit_limit = (e_clamped - trim_t).abs() > 1e-4;
                             self.trim_preview = Some((uid, seg.start_sec, e_clamped));
                             self.scrub_preview_sec = Some(e_clamped);
                             self.settle_target = None;
@@ -813,6 +813,7 @@ impl TimelineState {
                 }
                 self.drag_mode = DragMode::None;
                 self.trim_snapped_kf = None;
+                self.trim_hit_limit = false;
             } else if resp.clicked()
                 && let Some(pos) = resp.interact_pointer_pos()
             {
@@ -881,31 +882,41 @@ impl TimelineState {
         };
 
         if duration > 0.0 {
-            // Cursor feedback for edge trimming and zoomed ruler panning
-            if matches!(
-                self.drag_mode,
-                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
-            ) {
+            // Hover, mouse-down lock, and cursor feedback for edge trimming and ruler panning
+            let hovered_edge = if self.drag_mode == DragMode::None {
+                resp.hover_pos().and_then(|pos| {
+                    find_nearest_segment_edge(pos, lane_rect, segments, |t| time_to_x(t, rect))
+                })
+            } else {
+                None
+            };
+            let pressed_edge = if self.drag_mode == DragMode::None && resp.is_pointer_button_down_on()
+            {
+                ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
+                    find_nearest_segment_edge(pos, lane_rect, segments, |t| time_to_x(t, rect))
+                })
+            } else {
+                None
+            };
+            let active_trim_edge: Option<(&str, bool)> = match &self.drag_mode {
+                DragMode::TrimStart(uid) => Some((uid.as_str(), true)),
+                DragMode::TrimEnd(uid) => Some((uid.as_str(), false)),
+                _ => pressed_edge
+                    .as_ref()
+                    .map(|(uid, is_start)| (uid.as_str(), *is_start)),
+            };
+
+            if active_trim_edge.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             } else if self.drag_mode == DragMode::RulerPan {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-            } else if let Some(hover_pos) = resp.hover_pos() {
-                let mut near_edge = false;
-                if lane_rect.contains(hover_pos) {
-                    for seg in segments {
-                        let x1 = time_to_x(seg.start_sec, rect);
-                        let x2 = time_to_x(seg.end_sec, rect);
-                        if (hover_pos.x - x1).abs() <= 6.0 || (hover_pos.x - x2).abs() <= 6.0 {
-                            near_edge = true;
-                            break;
-                        }
-                    }
-                }
-                if near_edge {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                } else if ruler_rect.contains(hover_pos) && self.zoom > 1.01 {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                }
+            } else if hovered_edge.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if let Some(hover_pos) = resp.hover_pos()
+                && ruler_rect.contains(hover_pos)
+                && self.zoom > 1.01
+            {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
 
             // Timecode ruler ticks (upper half of 24 px ruler so playhead triangle never overlaps)
@@ -1011,7 +1022,78 @@ impl TimelineState {
                 } else {
                     112
                 };
-                let border_col = if is_sel {
+                let active_edge_side = active_trim_edge
+                    .filter(|(uid, _)| *uid == seg.uid.as_str())
+                    .map(|(_, is_start)| is_start);
+                let hover_edge_side = hovered_edge
+                    .as_ref()
+                    .filter(|(uid, _)| uid == &seg.uid)
+                    .map(|(_, is_start)| *is_start);
+                let trim_accent = if self.trim_hit_limit {
+                    theme::CUT_DANGER
+                } else {
+                    Color32::from_rgb(0xFB, 0xBF, 0x24)
+                };
+
+                // Origin ghost band & dashed anchor while actively dragging an endpoint
+                if let Some(is_start) = active_edge_side
+                    && matches!(
+                        self.drag_mode,
+                        DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+                    )
+                {
+                    let origin_x = time_to_x(self.trim_origin_edge_sec, rect);
+                    let live_x = if is_start { x1 } else { x2 };
+                    if (live_x - origin_x).abs() >= 1.0 {
+                        let gx1 = origin_x.min(live_x).max(rect.left());
+                        let gx2 = origin_x.max(live_x).min(rect.right());
+                        if gx2 > gx1 {
+                            let shortening = if is_start {
+                                live_x > origin_x
+                            } else {
+                                live_x < origin_x
+                            };
+                            let (ghost_fill, ghost_stroke) = if shortening {
+                                (
+                                    Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 46),
+                                    Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 165),
+                                )
+                            } else {
+                                (
+                                    Color32::from_rgba_unmultiplied(0x14, 0xB8, 0xA6, 46),
+                                    Color32::from_rgba_unmultiplied(0x14, 0xB8, 0xA6, 165),
+                                )
+                            };
+                            let ghost_rect = Rect::from_min_max(
+                                Pos2::new(gx1, seg_rect.top()),
+                                Pos2::new(gx2, seg_rect.bottom()),
+                            );
+                            painter.rect_filled(ghost_rect, 0.0, ghost_fill);
+                            painter.rect_stroke(
+                                ghost_rect,
+                                0.0,
+                                Stroke::new(1.0_f32, ghost_stroke),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
+                    if origin_x >= rect.left() && origin_x <= rect.right() {
+                        let dash_col = Color32::from_rgba_unmultiplied(0xCB, 0xD5, 0xE1, 185);
+                        let mut dy = lane_rect.top() + 2.0;
+                        while dy < lane_rect.bottom() - 2.0 {
+                            let seg_end = (dy + 4.0).min(lane_rect.bottom() - 2.0);
+                            painter.line_segment(
+                                [Pos2::new(origin_x, dy), Pos2::new(origin_x, seg_end)],
+                                Stroke::new(1.2_f32, dash_col),
+                            );
+                            dy += 7.0;
+                        }
+                    }
+                }
+
+                let border_col = if active_edge_side.is_some() {
+                    trim_accent
+                } else if is_sel {
                     theme::TEXT_PRIMARY
                 } else if is_cut && seg.enabled {
                     theme::CUT_DANGER
@@ -1030,7 +1112,11 @@ impl TimelineState {
                         base_col.r(),
                         base_col.g(),
                         base_col.b(),
-                        fill_alpha,
+                        if active_edge_side.is_some() {
+                            fill_alpha.saturating_add(36)
+                        } else {
+                            fill_alpha
+                        },
                     ),
                 );
                 // Cut Mode non-color cue: diagonal danger hatch pattern clipped inside segment
@@ -1053,29 +1139,92 @@ impl TimelineState {
                 painter.rect_stroke(
                     seg_rect,
                     CornerRadius::same(theme::RADIUS_SM),
-                    Stroke::new(if is_sel { 2.0_f32 } else { 1.0_f32 }, border_col),
+                    Stroke::new(
+                        if is_sel || active_edge_side.is_some() {
+                            2.0_f32
+                        } else {
+                            1.0_f32
+                        },
+                        border_col,
+                    ),
                     egui::StrokeKind::Inside,
                 );
 
-                // Subtle edge trim handles when wide enough
-                if seg_rect.width() > 14.0 {
-                    let handle_col = Color32::from_rgba_unmultiplied(255, 255, 255, 130);
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(seg_rect.left() + 2.0, seg_rect.top() + 7.0),
-                            Pos2::new(seg_rect.left() + 4.0, seg_rect.bottom() - 7.0),
-                        ),
-                        1.0,
-                        handle_col,
-                    );
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(seg_rect.right() - 4.0, seg_rect.top() + 7.0),
-                            Pos2::new(seg_rect.right() - 2.0, seg_rect.bottom() - 7.0),
-                        ),
-                        1.0,
-                        handle_col,
-                    );
+                // Edge trim handles: idle (2 px), hover (4 px bright), active press/drag (6 px bracket)
+                for is_left in [true, false] {
+                    let is_active = active_edge_side == Some(is_left);
+                    let is_hovered = hover_edge_side == Some(is_left);
+                    let edge_x = if is_left {
+                        seg_rect.left()
+                    } else {
+                        seg_rect.right()
+                    };
+                    if is_active {
+                        let bar_rect = if is_left {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x, seg_rect.top()),
+                                Pos2::new(edge_x + 6.0, seg_rect.bottom()),
+                            )
+                        } else {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x - 6.0, seg_rect.top()),
+                                Pos2::new(edge_x, seg_rect.bottom()),
+                            )
+                        };
+                        painter.rect_filled(bar_rect, 1.5, trim_accent);
+                        // Inward top & bottom NLE trim bracket hooks
+                        let hook_dx = if is_left { 10.0 } else { -10.0 };
+                        painter.line_segment(
+                            [
+                                Pos2::new(edge_x, seg_rect.top() + 1.0),
+                                Pos2::new(edge_x + hook_dx, seg_rect.top() + 1.0),
+                            ],
+                            Stroke::new(2.5_f32, trim_accent),
+                        );
+                        painter.line_segment(
+                            [
+                                Pos2::new(edge_x, seg_rect.bottom() - 1.0),
+                                Pos2::new(edge_x + hook_dx, seg_rect.bottom() - 1.0),
+                            ],
+                            Stroke::new(2.5_f32, trim_accent),
+                        );
+                        // Tactile dark grip line inside the solid bracket
+                        let gx = bar_rect.center().x;
+                        painter.line_segment(
+                            [
+                                Pos2::new(gx, seg_rect.center().y - 6.0),
+                                Pos2::new(gx, seg_rect.center().y + 6.0),
+                            ],
+                            Stroke::new(1.5_f32, Color32::from_rgb(0x0F, 0x17, 0x2A)),
+                        );
+                    } else if is_hovered {
+                        let bar_rect = if is_left {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x, seg_rect.top() + 2.0),
+                                Pos2::new(edge_x + 4.0, seg_rect.bottom() - 2.0),
+                            )
+                        } else {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x - 4.0, seg_rect.top() + 2.0),
+                                Pos2::new(edge_x, seg_rect.bottom() - 2.0),
+                            )
+                        };
+                        painter.rect_filled(bar_rect, 1.5, Color32::from_rgb(0xFB, 0xBF, 0x24));
+                    } else if seg_rect.width() > 14.0 {
+                        let handle_col = Color32::from_rgba_unmultiplied(255, 255, 255, 130);
+                        let bar_rect = if is_left {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x + 2.0, seg_rect.top() + 7.0),
+                                Pos2::new(edge_x + 4.0, seg_rect.bottom() - 7.0),
+                            )
+                        } else {
+                            Rect::from_min_max(
+                                Pos2::new(edge_x - 4.0, seg_rect.top() + 7.0),
+                                Pos2::new(edge_x - 2.0, seg_rect.bottom() - 7.0),
+                            )
+                        };
+                        painter.rect_filled(bar_rect, 1.0, handle_col);
+                    }
                 }
 
                 // Hard-clip mode prefix (+ / × / -) + segment label inside seg_rect
@@ -1139,50 +1288,71 @@ impl TimelineState {
                 }
             }
 
-            // Playhead: sleek downward triangle anchored at bottom 5 px of 24 px ruler (zero-lag synced)
+            // Playhead (or distinct full-height amber/red trim guide during endpoint drag)
+            let is_trim_drag = matches!(
+                self.drag_mode,
+                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+            );
             let px = time_to_x(eff_time, rect);
             if px >= rect.left() && px <= rect.right() {
-                painter.line_segment(
-                    [
-                        Pos2::new(px, ruler_rect.bottom() - 2.0),
-                        Pos2::new(px, rect.bottom()),
-                    ],
-                    Stroke::new(2.0_f32, theme::PLAYHEAD),
-                );
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        Pos2::new(px - 5.0, ruler_rect.bottom() - 5.0),
-                        Pos2::new(px + 5.0, ruler_rect.bottom() - 5.0),
-                        Pos2::new(px, ruler_rect.bottom() + 1.0),
-                    ],
-                    theme::PLAYHEAD,
-                    Stroke::NONE,
-                ));
+                if is_trim_drag {
+                    let guide_col = if self.trim_hit_limit {
+                        theme::CUT_DANGER
+                    } else {
+                        Color32::from_rgb(0xFB, 0xBF, 0x24)
+                    };
+                    painter.line_segment(
+                        [
+                            Pos2::new(px, ruler_rect.bottom() - 1.0),
+                            Pos2::new(px, rect.bottom()),
+                        ],
+                        Stroke::new(2.0_f32, guide_col),
+                    );
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(px, ruler_rect.bottom() - 6.0),
+                            Pos2::new(px + 4.5, ruler_rect.bottom() - 1.5),
+                            Pos2::new(px, ruler_rect.bottom() + 3.0),
+                            Pos2::new(px - 4.5, ruler_rect.bottom() - 1.5),
+                        ],
+                        guide_col,
+                        Stroke::NONE,
+                    ));
 
-                // Live trim HUD badge (timecode + signed delta) while stretching a segment edge
-                if matches!(
-                    self.drag_mode,
-                    DragMode::TrimStart(_) | DragMode::TrimEnd(_)
-                ) {
-                    let delta = eff_time - self.trim_origin_edge_sec;
-                    let sign = if delta >= 0.0 { "+" } else { "-" };
+                    // Live trim HUD badge (IN/OUT tag + timecode + signed frame delta + clip duration)
+                    let edge_tag = if matches!(self.drag_mode, DragMode::TrimStart(_)) {
+                        "IN"
+                    } else {
+                        "OUT"
+                    };
+                    let origin_f = seconds_to_frame(self.trim_origin_edge_sec, fps) as i64;
+                    let cur_f = seconds_to_frame(eff_time, fps) as i64;
+                    let delta_f = cur_f - origin_f;
+                    let sign = if delta_f >= 0 { "+" } else { "-" };
+                    let seg_dur = self
+                        .trim_preview
+                        .as_ref()
+                        .map(|(_, s, e)| (e - s).max(0.0))
+                        .unwrap_or(0.0);
                     let kf_suffix = if self.trim_snapped_kf.is_some() {
                         " · KF"
                     } else {
                         ""
                     };
+                    let limit_suffix = if self.trim_hit_limit { " · LIMIT" } else { "" };
                     let hud_txt = format!(
-                        "{} ({sign}{:.2}s){kf_suffix}",
+                        "{edge_tag} {} ({sign}{}f · {:.2}s){kf_suffix}{limit_suffix}",
                         format_timecode(eff_time, true),
-                        delta.abs()
+                        delta_f.unsigned_abs(),
+                        seg_dur,
                     );
                     let galley = painter.layout_no_wrap(
                         hud_txt,
                         FontId::monospace(10.5),
                         theme::TEXT_PRIMARY,
                     );
-                    let pill_w = galley.size().x + 12.0;
-                    let pill_h = 18.0_f32;
+                    let pill_w = galley.size().x + 14.0;
+                    let pill_h = 19.0_f32;
                     let pill_x = (px - pill_w * 0.5).clamp(
                         rect.left() + 4.0,
                         (rect.right() - pill_w - 4.0).max(rect.left() + 4.0),
@@ -1194,22 +1364,39 @@ impl TimelineState {
                     painter.rect_filled(
                         pill_rect,
                         CornerRadius::same(theme::RADIUS_SM),
-                        theme::INFO_BANNER_BG,
+                        Color32::from_rgb(0x0F, 0x17, 0x2A),
                     );
                     painter.rect_stroke(
                         pill_rect,
                         CornerRadius::same(theme::RADIUS_SM),
-                        Stroke::new(1.0_f32, theme::ACCENT),
+                        Stroke::new(1.5_f32, guide_col),
                         egui::StrokeKind::Inside,
                     );
                     painter.galley(
                         Pos2::new(
-                            pill_rect.left() + 6.0,
+                            pill_rect.left() + 7.0,
                             pill_rect.center().y - galley.size().y * 0.5,
                         ),
                         galley,
                         theme::TEXT_PRIMARY,
                     );
+                } else {
+                    painter.line_segment(
+                        [
+                            Pos2::new(px, ruler_rect.bottom() - 2.0),
+                            Pos2::new(px, rect.bottom()),
+                        ],
+                        Stroke::new(2.0_f32, theme::PLAYHEAD),
+                    );
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            Pos2::new(px - 5.0, ruler_rect.bottom() - 5.0),
+                            Pos2::new(px + 5.0, ruler_rect.bottom() - 5.0),
+                            Pos2::new(px, ruler_rect.bottom() + 1.0),
+                        ],
+                        theme::PLAYHEAD,
+                        Stroke::NONE,
+                    ));
                 }
             }
         } else {
@@ -1277,4 +1464,31 @@ fn pick_ruler_step(vis_dur: f64, width_px: f32) -> f64 {
         }
     }
     3600.0
+}
+
+fn find_nearest_segment_edge(
+    pos: Pos2,
+    lane_rect: Rect,
+    segments: &[Segment],
+    time_to_x: impl Fn(f64) -> f32,
+) -> Option<(String, bool)> {
+    if !lane_rect.contains(pos) {
+        return None;
+    }
+    const EDGE_GRAB_RADIUS_PX: f32 = 9.0;
+    let mut best: Option<(f32, String, bool)> = None;
+    for seg in segments {
+        let x1 = time_to_x(seg.start_sec);
+        let x2 = time_to_x(seg.end_sec);
+        let half_w = ((x2 - x1).abs() * 0.5).max(1.0);
+        let radius = EDGE_GRAB_RADIUS_PX.min(half_w + 4.0);
+        let d1 = (pos.x - x1).abs();
+        let d2 = (pos.x - x2).abs();
+        if d1 <= radius && d1 <= d2 && best.as_ref().is_none_or(|(bd, _, _)| d1 < *bd) {
+            best = Some((d1, seg.uid.clone(), true));
+        } else if d2 <= radius && best.as_ref().is_none_or(|(bd, _, _)| d2 < *bd) {
+            best = Some((d2, seg.uid.clone(), false));
+        }
+    }
+    best.map(|(_, uid, is_start)| (uid, is_start))
 }
