@@ -610,7 +610,7 @@ impl TimelineState {
                     pos,
                     lane_rect,
                     segments,
-                    &pre_time_to_x,
+                    pre_time_to_x,
                 ) {
                     Some((uid, true)) => DragMode::TrimStart(uid),
                     Some((uid, false)) => DragMode::TrimEnd(uid),
@@ -1332,8 +1332,7 @@ impl TimelineState {
                     let seg_dur = self
                         .trim_preview
                         .as_ref()
-                        .map(|(_, s, e)| (e - s).max(0.0))
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |(_, s, e)| (e - s).max(0.0));
                     let kf_suffix = if self.trim_snapped_kf.is_some() {
                         " · KF"
                     } else {
