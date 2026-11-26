@@ -32,21 +32,11 @@ pub struct TopBarView<'a> {
 /// Typed actions emitted by the Menu Bar and Variant C Context Strip.
 #[derive(Debug, Clone)]
 pub enum TopBarAction {
-    OpenFileDialog,
-    SaveProject,
-    OpenExportModal,
     OpenAudioOnlyExport,
-    OpenPreferences,
-    OpenAbout,
-    QuickSnapshot,
-    SplitSelected,
-    MergeSelected,
-    DeleteSelected,
     ImportChapters,
     CheckAll,
     CheckNone,
     CheckInvert,
-    ToggleSidebar,
     Shortcut(ShortcutAction),
 }
 
@@ -73,14 +63,14 @@ pub fn show_top_bar(
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::menu_bar_trigger(ui, "vmax_menu_file", "File", |ui| {
                     if theme::menu_item(ui, "Open video / project...", "Ctrl+O", true) {
-                        actions.push(TopBarAction::OpenFileDialog);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::OpenFile));
                     }
                     if theme::menu_item(ui, "Save project", "Ctrl+S", view.has_media) {
-                        actions.push(TopBarAction::SaveProject);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::SaveProject));
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Export segments...", "Ctrl+E", view.can_export) {
-                        actions.push(TopBarAction::OpenExportModal);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::OpenExport));
                     }
                 });
 
@@ -97,7 +87,7 @@ pub fn show_top_bar(
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Settings...", "Ctrl+,", true) {
-                        actions.push(TopBarAction::OpenPreferences);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::OpenPreferences));
                     }
                 });
 
@@ -110,13 +100,13 @@ pub fn show_top_bar(
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Split at playhead", "S", view.can_split) {
-                        actions.push(TopBarAction::SplitSelected);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::SplitAtPlayhead));
                     }
                     if theme::menu_item(ui, "Join selected", "M", view.selected_count >= 2) {
-                        actions.push(TopBarAction::MergeSelected);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::MergeSelected));
                     }
                     if theme::menu_item(ui, "Delete selected", "Del", view.selected_count > 0) {
-                        actions.push(TopBarAction::DeleteSelected);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::DeleteSelected));
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Import chapters as segments", "", has_chapters) {
@@ -141,7 +131,7 @@ pub fn show_top_bar(
                         "Show Segments Panel"
                     };
                     if theme::menu_item(ui, lbl, "Ctrl+B", true) {
-                        actions.push(TopBarAction::ToggleSidebar);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::ToggleSidebar));
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Zoom in", "=", view.has_media) {
@@ -160,7 +150,7 @@ pub fn show_top_bar(
 
                 theme::menu_bar_trigger(ui, "vmax_menu_tools", "Tools", |ui| {
                     if theme::menu_item(ui, "Quick snapshot", "F12", view.has_media) {
-                        actions.push(TopBarAction::QuickSnapshot);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::QuickSnapshot));
                     }
                     if theme::menu_item(ui, "Audio-only extraction...", "", view.can_export) {
                         actions.push(TopBarAction::OpenAudioOnlyExport);
@@ -169,7 +159,7 @@ pub fn show_top_bar(
 
                 theme::menu_bar_trigger(ui, "vmax_menu_help", "Help", |ui| {
                     if theme::menu_item(ui, "About VMAX Cut & shortcuts...", "F1", true) {
-                        actions.push(TopBarAction::OpenAbout);
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::OpenShortcuts));
                     }
                 });
             });
@@ -216,7 +206,7 @@ pub fn show_top_bar(
                     true,
                 );
                 if theme::tooltip(open_r, "Open video or project", Some("Ctrl+O")).clicked() {
-                    actions.push(TopBarAction::OpenFileDialog);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::OpenFile));
                 }
 
                 let save_r = theme::icon_label_button_h(
@@ -239,7 +229,7 @@ pub fn show_top_bar(
                 )
                 .clicked()
                 {
-                    actions.push(TopBarAction::SaveProject);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::SaveProject));
                 }
 
                 theme::divider_v(ui, theme::BTN_H_MD);
@@ -462,7 +452,7 @@ pub fn show_top_bar(
                 )
                 .clicked()
                 {
-                    actions.push(TopBarAction::OpenPreferences);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::OpenPreferences));
                 }
                 if theme::toggle_icon_button(
                     ui,
@@ -474,7 +464,7 @@ pub fn show_top_bar(
                 )
                 .clicked()
                 {
-                    actions.push(TopBarAction::ToggleSidebar);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::ToggleSidebar));
                 }
                 if theme::toggle_icon_button(
                     ui,
@@ -486,7 +476,7 @@ pub fn show_top_bar(
                 )
                 .clicked()
                 {
-                    actions.push(TopBarAction::OpenAbout);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::OpenShortcuts));
                 }
 
                 theme::divider_v(ui, theme::BTN_H_MD);
@@ -516,7 +506,7 @@ pub fn show_top_bar(
                     None
                 };
                 if theme::tooltip(exp_r, exp_tip, exp_sc).clicked() {
-                    actions.push(TopBarAction::OpenExportModal);
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::OpenExport));
                 }
             }
         });

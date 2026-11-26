@@ -760,10 +760,7 @@ impl VmaxCutApp {
                     CutMode::Cut => "Mode: Cut checked segments",
                 });
             }
-            ShortcutAction::OpenPreferences => {
-                self.prefs_modal = PreferencesModalState::new(&self.settings);
-                self.prefs_modal.open = true;
-            }
+            ShortcutAction::OpenPreferences => self.prefs_modal.open_with(&self.settings),
             ShortcutAction::OpenShortcuts => {
                 self.about_open = true;
             }
@@ -825,26 +822,10 @@ impl VmaxCutApp {
 
     fn handle_top_bar_action(&mut self, ctx: &egui::Context, action: TopBarAction) {
         match action {
-            TopBarAction::OpenFileDialog => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    self.open_path(ctx, path);
-                }
-            }
-            TopBarAction::SaveProject => self.save_project(),
-            TopBarAction::OpenExportModal => {
-                self.export_modal.audio_only = false;
-                self.export_modal.open = true;
-            }
             TopBarAction::OpenAudioOnlyExport => {
                 self.export_modal.audio_only = true;
                 self.export_modal.open = true;
             }
-            TopBarAction::OpenPreferences => self.prefs_modal.open_with(&self.settings),
-            TopBarAction::OpenAbout => self.about_open = true,
-            TopBarAction::QuickSnapshot => self.take_quick_snapshot(),
-            TopBarAction::SplitSelected => self.split_selected(),
-            TopBarAction::MergeSelected => self.merge_selected(),
-            TopBarAction::DeleteSelected => self.delete_selected(),
             TopBarAction::ImportChapters => self.import_chapters(),
             TopBarAction::CheckAll => {
                 let _ = self.session.set_all_enabled(true);
@@ -854,12 +835,6 @@ impl VmaxCutApp {
             }
             TopBarAction::CheckInvert => {
                 let _ = self.session.invert_enabled();
-            }
-            TopBarAction::ToggleSidebar => {
-                self.sidebar_open = !self.sidebar_open;
-                let _ = save_ui_state(&UiState {
-                    sidebar_open: self.sidebar_open,
-                });
             }
             TopBarAction::Shortcut(sa) => self.handle_shortcut(ctx, sa),
         }
@@ -887,11 +862,6 @@ impl VmaxCutApp {
                 }
             }
             TransportAction::SetCutMode(mode) => self.session.set_cut_mode(mode),
-            TransportAction::ToggleMute => {
-                if let Some(mpv) = self.mpv.as_mut() {
-                    mpv.toggle_mute();
-                }
-            }
             TransportAction::SetVolume(vol) => {
                 let clamped = vol.clamp(0.0, 100.0);
                 self.playback.volume = clamped;
@@ -907,11 +877,9 @@ impl VmaxCutApp {
                     mpv.set_speed(speed);
                 }
             }
-            TransportAction::ZoomReset => self.timeline.reset_zoom(),
             TransportAction::ZoomBy(factor) => {
                 self.timeline.zoom_by_anchored(factor, dur, effective_t);
             }
-            TransportAction::QuickSnapshot => self.take_quick_snapshot(),
         }
     }
 

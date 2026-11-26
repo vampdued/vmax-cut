@@ -46,12 +46,9 @@ pub enum TransportAction {
     SetAudioTrack(Option<i64>),
     SetSubTrack(Option<i64>),
     SetCutMode(CutMode),
-    ToggleMute,
     SetVolume(f64),
     SetSpeed(f64),
-    ZoomReset,
     ZoomBy(f32),
-    QuickSnapshot,
 }
 
 /// Render the 36 px Viewport-Integrated Player Strip (docked inside `CentralPanel` directly
@@ -321,7 +318,7 @@ pub fn show_viewport_player_strip(
             )
             .clicked()
             {
-                actions.push(TransportAction::QuickSnapshot);
+                actions.push(TransportAction::Shortcut(ShortcutAction::QuickSnapshot));
             }
 
             // Unified Playback Audio & Subtitle Popover (Option 2A — distinct from Top Bar Export tracks)
@@ -466,7 +463,7 @@ pub fn show_viewport_player_strip(
             )
             .clicked()
             {
-                actions.push(TransportAction::ToggleMute);
+                actions.push(TransportAction::Shortcut(ShortcutAction::ToggleMute));
             }
         },
     );
@@ -641,7 +638,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             )
             .clicked()
             {
-                actions.push(TransportAction::ZoomReset);
+                actions.push(TransportAction::Shortcut(ShortcutAction::ZoomReset));
             }
 
             if theme::toggle_icon_button(
