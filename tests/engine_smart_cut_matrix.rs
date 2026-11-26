@@ -21,6 +21,20 @@ use common::{
     generate_synthetic_fixture, verify_media_output,
 };
 
+fn require_smartcut_or_skip() -> bool {
+    if resolve_smartcut().is_some() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "Smart Cut binary (`smart-media-cutter` / `smartcut`) must be installed in CI to avoid silent skips"
+    );
+    eprintln!(
+        "Skipping Smart Cut integration test locally: smart-media-cutter / smartcut binary not in PATH or bin/"
+    );
+    false
+}
+
 fn smart_cut_cfg(
     media: Arc<MediaInfo>,
     segments: Vec<(f64, f64)>,
@@ -61,10 +75,7 @@ fn smart_cut_cfg(
 
 #[test]
 fn test_smart_cut_h264_non_keyframe_edges_and_interior_remux() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_h264_edges");
@@ -95,10 +106,7 @@ fn test_smart_cut_h264_non_keyframe_edges_and_interior_remux() {
 
 #[test]
 fn test_smart_cut_h264_multi_clip_single_pass_merge() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_h264_merge");
@@ -134,10 +142,7 @@ fn test_smart_cut_h264_multi_clip_single_pass_merge() {
 
 #[test]
 fn test_smart_cut_h264_split_mode_and_single_track_selection() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_h264_split");
@@ -189,10 +194,7 @@ fn test_smart_cut_h264_split_mode_and_single_track_selection() {
 
 #[test]
 fn test_smart_cut_hevc_open_gop_cra_rasl_non_keyframe_cut() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_hevc_open_gop");
@@ -223,10 +225,7 @@ fn test_smart_cut_hevc_open_gop_cra_rasl_non_keyframe_cut() {
 
 #[test]
 fn test_smart_cut_hevc_open_gop_multi_clip_discontinuity() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_hevc_cra_disc");
@@ -262,10 +261,7 @@ fn test_smart_cut_hevc_open_gop_multi_clip_discontinuity() {
 
 #[test]
 fn test_smart_cut_same_gop_multi_cut_no_still_frames() {
-    if resolve_smartcut().is_none() {
-        eprintln!(
-            "Skipping Smart Cut integration test: smart-media-cutter / smartcut binary not in PATH or bin/"
-        );
+    if !require_smartcut_or_skip() {
         return;
     }
     let dir = TempTestDir::new("sc_same_gop_multi");

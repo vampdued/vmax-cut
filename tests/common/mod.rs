@@ -264,12 +264,13 @@ pub fn verify_media_output(path: &Path, exp: &OracleExpectation) -> OracleReport
         info.duration
     );
 
-    // Full decode integrity check via `ffmpeg -v error -i <path> -f null -`
+    // 1. Full decode integrity check via `ffmpeg -v error -xerror -i <path> -f null -`
     let ffmpeg = resolve_ffmpeg();
     let dec_out = Command::new(&ffmpeg)
         .args([
             "-v",
             "error",
+            "-xerror",
             "-i",
             &path.to_string_lossy(),
             "-f",
@@ -278,16 +279,71 @@ pub fn verify_media_output(path: &Path, exp: &OracleExpectation) -> OracleReport
         ])
         .output()
         .expect("run ffmpeg decode oracle");
+    let dec_stderr = String::from_utf8_lossy(&dec_out.stderr);
     assert!(
-        dec_out.status.success(),
-        "Oracle decode failed for {}: {}",
+        dec_out.status.success() && dec_stderr.trim().is_empty(),
+        "Oracle decode failed for {} (status={:?}): {dec_stderr}",
         path.display(),
-        String::from_utf8_lossy(&dec_out.stderr)
+        dec_out.status.code()
     );
 
-    // Check max decoded video frame PTS gap via ffprobe (catches frozen still frames!)
+    // 2. Packet DTS monotonicity & PTS >= DTS check via ffprobe (hard-fail if ffprobe fails)
     let ffprobe = resolve_ffprobe();
-    if let Ok(pts_out) = Command::new(&ffprobe)
+    let pkt_out = Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,dts_time",
+            "-of",
+            "csv=p=0",
+            &path.to_string_lossy(),
+        ])
+        .output()
+        .expect("run ffprobe packet oracle");
+    assert!(
+        pkt_out.status.success(),
+        "Oracle ffprobe packet inspection failed for {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&pkt_out.stderr)
+    );
+    let mut prev_dts: Option<f64> = None;
+    let mut pkt_count = 0usize;
+    for line in String::from_utf8_lossy(&pkt_out.stdout).lines() {
+        let mut cols = line.trim().trim_end_matches(',').split(',');
+        let pts_s = cols.next().unwrap_or("").trim();
+        let dts_s = cols.next().unwrap_or("").trim();
+        let pts = pts_s.parse::<f64>().ok().filter(|v| v.is_finite());
+        let dts = dts_s.parse::<f64>().ok().filter(|v| v.is_finite());
+        if let Some(d) = dts {
+            pkt_count += 1;
+            if let Some(pd) = prev_dts {
+                assert!(
+                    d + 1e-4 >= pd,
+                    "Oracle detected non-monotonic DTS ({d:.6} < {pd:.6}) in {}",
+                    path.display()
+                );
+            }
+            if let Some(p) = pts {
+                assert!(
+                    p + 1e-3 >= d,
+                    "Oracle detected PTS < DTS ({p:.6} < {d:.6}) in {}",
+                    path.display()
+                );
+            }
+            prev_dts = Some(d);
+        }
+    }
+    assert!(
+        pkt_count > 0,
+        "Oracle found zero video packets in {}",
+        path.display()
+    );
+
+    // 3. Decoded video frame PTS monotonicity & max gap (catches frozen still frames!)
+    let pts_out = Command::new(&ffprobe)
         .args([
             "-v",
             "error",
@@ -300,35 +356,52 @@ pub fn verify_media_output(path: &Path, exp: &OracleExpectation) -> OracleReport
             &path.to_string_lossy(),
         ])
         .output()
-        && pts_out.status.success()
-    {
-        let mut prev: Option<f64> = None;
-        let mut max_gap = 0.0_f64;
-        for line in String::from_utf8_lossy(&pts_out.stdout).lines() {
-            if let Ok(t) = line.trim().parse::<f64>()
-                && t.is_finite()
-            {
-                if let Some(p) = prev {
-                    let g = t - p;
-                    if g > max_gap {
-                        max_gap = g;
-                    }
+        .expect("run ffprobe frame oracle");
+    assert!(
+        pts_out.status.success(),
+        "Oracle ffprobe frame inspection failed for {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&pts_out.stderr)
+    );
+    let mut prev: Option<f64> = None;
+    let mut max_gap = 0.0_f64;
+    let mut frame_count = 0usize;
+    for line in String::from_utf8_lossy(&pts_out.stdout).lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if let Ok(t) = trimmed.parse::<f64>()
+            && t.is_finite()
+        {
+            frame_count += 1;
+            if let Some(p) = prev {
+                let g = t - p;
+                assert!(
+                    g >= -1e-4,
+                    "Oracle detected backward frame PTS jump ({t:.6} < {p:.6}) in {}",
+                    path.display()
+                );
+                if g > max_gap {
+                    max_gap = g;
                 }
-                prev = Some(t);
             }
+            prev = Some(t);
         }
-        let nominal = if info.avg_fps > 1.0 {
-            1.0 / info.avg_fps
-        } else {
-            1.0 / 24.0
-        };
-        let allowed = (nominal * 3.0).max(0.15);
-        assert!(
-            max_gap <= allowed,
-            "Oracle detected still-frame PTS gap of {max_gap:.3}s (max {allowed:.3}s) in {}",
-            path.display()
-        );
     }
+    assert!(
+        frame_count > 0,
+        "Oracle decoded zero video frames in {}",
+        path.display()
+    );
+    let nominal = if info.avg_fps > 1.0 {
+        1.0 / info.avg_fps
+    } else {
+        1.0 / 24.0
+    };
+    let allowed = (nominal * 3.0).max(0.15);
+    assert!(
+        max_gap <= allowed,
+        "Oracle detected still-frame PTS gap of {max_gap:.3}s (max {allowed:.3}s) in {}",
+        path.display()
+    );
 
     OracleReport { info }
 }

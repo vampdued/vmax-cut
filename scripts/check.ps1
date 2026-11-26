@@ -22,11 +22,11 @@ try {
     }
 
     Write-Host "[2/5] Running Clippy on all targets..." -ForegroundColor Cyan
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed." }
 
     Write-Host "[3/5] Running unit & binary tests (--all-targets)..." -ForegroundColor Cyan
-    cargo test --all-targets
+    cargo test --workspace --all-targets
     if ($LASTEXITCODE -ne 0) { throw "cargo test --all-targets failed." }
 
     Write-Host "[4/5] Verifying src/core/ purity (no egui, libmpv2, or rsmpeg)..." -ForegroundColor Cyan

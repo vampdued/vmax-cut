@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/vmax-ui"]
+resolver = "3"
+
 [package]
 name = "vmax-cut"
 version = "3.0.0-alpha.0.0.13"
@@ -22,6 +26,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 crossbeam-channel = "0.5"
 uuid = { version = "1", features = ["v4"] }
 open = "5"
+
+[dev-dependencies]
+proptest = "1"
 
 # Keep `cargo run` smooth at 60-144 fps while keeping incremental dev compiles fast.
 [profile.dev]
