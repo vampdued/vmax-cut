@@ -256,9 +256,7 @@ mod tests {
         idx.replace(vec![0.0, 2.5, 5.0, 7.5]);
         assert!(idx.is_on_keyframe(2.51, &[]));
         assert!(!idx.is_on_keyframe(3.0, &[]));
-        assert!(
-            (idx.snap_cut_start(4.2, 30.0, true, ExportMode::Copy, &[]) - 2.5).abs() < 1e-6
-        );
+        assert!((idx.snap_cut_start(4.2, 30.0, true, ExportMode::Copy, &[]) - 2.5).abs() < 1e-6);
         // SmartCut / ReEncode never snaps cut starts
         assert!(
             (idx.snap_cut_start(4.2, 30.0, true, ExportMode::SmartCut, &[]) - 4.2).abs() < 1e-6

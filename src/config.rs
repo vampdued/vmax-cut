@@ -261,9 +261,9 @@ fn config_root() -> PathBuf {
 pub fn cache_root() -> PathBuf {
     let dir = match storage_mode() {
         StorageMode::Portable { data_dir } => data_dir.join("cache"),
-        StorageMode::Installed | StorageMode::PortableFallback { .. } => {
-            dirs::cache_dir().unwrap_or_else(env::temp_dir).join(APP_SLUG)
-        }
+        StorageMode::Installed | StorageMode::PortableFallback { .. } => dirs::cache_dir()
+            .unwrap_or_else(env::temp_dir)
+            .join(APP_SLUG),
     };
     let _ = fs::create_dir_all(&dir);
     dir
@@ -406,8 +406,8 @@ pub fn atomic_write_string(path: &Path, content: &str) -> Result<(), String> {
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {e}"))?;
 
-    let mut tmp = NamedTempFile::new_in(parent)
-        .map_err(|e| format!("Failed to create temp file: {e}"))?;
+    let mut tmp =
+        NamedTempFile::new_in(parent).map_err(|e| format!("Failed to create temp file: {e}"))?;
     tmp.write_all(content.as_bytes())
         .map_err(|e| format!("Failed to write temp file: {e}"))?;
     tmp.as_file()
@@ -450,9 +450,11 @@ pub fn atomic_write_string(path: &Path, content: &str) -> Result<(), String> {
 
 /// Attempt resilient field-by-field recovery when a valid JSON object contains an unknown future
 /// enum variant or mismatched field type, preserving every other valid user preference.
-fn recover_partial_settings_object(obj: &serde_json::Map<String, serde_json::Value>) -> (AppSettings, Vec<String>) {
-    let mut defaults_val =
-        serde_json::to_value(AppSettings::default()).unwrap_or(serde_json::Value::Object(Default::default()));
+fn recover_partial_settings_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> (AppSettings, Vec<String>) {
+    let mut defaults_val = serde_json::to_value(AppSettings::default())
+        .unwrap_or(serde_json::Value::Object(Default::default()));
     let mut dropped = Vec::new();
     if let Some(def_map) = defaults_val.as_object_mut() {
         for (key, val) in obj {
@@ -460,7 +462,9 @@ fn recover_partial_settings_object(obj: &serde_json::Map<String, serde_json::Val
                 continue;
             }
             let prev = def_map.insert(key.clone(), val.clone());
-            if serde_json::from_value::<AppSettings>(serde_json::Value::Object(def_map.clone())).is_err() {
+            if serde_json::from_value::<AppSettings>(serde_json::Value::Object(def_map.clone()))
+                .is_err()
+            {
                 if let Some(old) = prev {
                     def_map.insert(key.clone(), old);
                 }
@@ -662,7 +666,10 @@ mod tests {
 
         let res = load_settings_from_path(&path);
         assert!(res.warning.is_some(), "should report unrecognized field");
-        assert!(path.exists(), "must not quarantine valid JSON on unknown enum");
+        assert!(
+            path.exists(),
+            "must not quarantine valid JSON on unknown enum"
+        );
         assert_eq!(res.settings.default_export_mode, ExportMode::Copy);
         assert_eq!(res.settings.default_crf, 16);
         assert!(!res.settings.snap_keyframes);

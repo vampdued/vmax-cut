@@ -303,11 +303,7 @@ impl TimelineState {
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
 
         if is_playing && !self.is_scrubbing() && self.settle_target.is_none() {
-            self.follow_time(
-                playhead_sec,
-                playhead_sec,
-                duration
-            );
+            self.follow_time(playhead_sec, playhead_sec, duration);
         }
 
         // Minimum meaningful scrub delta (1 pixel of overview width, clamped to [0.015s, 0.06s])

@@ -167,29 +167,86 @@ fn test_shortcuts_key_dispatch_and_modifier_combinations() {
         ..Default::default()
     };
 
-    assert_eq!(send_key(egui::Key::Space, none), Some(ShortcutAction::TogglePlay));
-    assert_eq!(send_key(egui::Key::S, none), Some(ShortcutAction::SplitAtPlayhead));
-    assert_eq!(send_key(egui::Key::M, none), Some(ShortcutAction::MergeSelected));
+    assert_eq!(
+        send_key(egui::Key::Space, none),
+        Some(ShortcutAction::TogglePlay)
+    );
+    assert_eq!(
+        send_key(egui::Key::S, none),
+        Some(ShortcutAction::SplitAtPlayhead)
+    );
+    assert_eq!(
+        send_key(egui::Key::M, none),
+        Some(ShortcutAction::MergeSelected)
+    );
     assert_eq!(send_key(egui::Key::I, none), Some(ShortcutAction::MarkIn));
     assert_eq!(send_key(egui::Key::O, none), Some(ShortcutAction::MarkOut));
-    assert_eq!(send_key(egui::Key::I, shift), Some(ShortcutAction::PinInToPlayhead));
-    assert_eq!(send_key(egui::Key::O, shift), Some(ShortcutAction::PinOutToPlayhead));
-    assert_eq!(send_key(egui::Key::C, none), Some(ShortcutAction::ToggleCutMode));
-    assert_eq!(send_key(egui::Key::X, none), Some(ShortcutAction::ToggleSelectedExport));
-    assert_eq!(send_key(egui::Key::N, none), Some(ShortcutAction::ToggleSnap));
-    assert_eq!(send_key(egui::Key::J, none), Some(ShortcutAction::ShuttleSlower));
-    assert_eq!(send_key(egui::Key::K, none), Some(ShortcutAction::ShuttlePause));
-    assert_eq!(send_key(egui::Key::L, none), Some(ShortcutAction::ShuttleFaster));
-    assert_eq!(send_key(egui::Key::Delete, none), Some(ShortcutAction::DeleteSelected));
+    assert_eq!(
+        send_key(egui::Key::I, shift),
+        Some(ShortcutAction::PinInToPlayhead)
+    );
+    assert_eq!(
+        send_key(egui::Key::O, shift),
+        Some(ShortcutAction::PinOutToPlayhead)
+    );
+    assert_eq!(
+        send_key(egui::Key::C, none),
+        Some(ShortcutAction::ToggleCutMode)
+    );
+    assert_eq!(
+        send_key(egui::Key::X, none),
+        Some(ShortcutAction::ToggleSelectedExport)
+    );
+    assert_eq!(
+        send_key(egui::Key::N, none),
+        Some(ShortcutAction::ToggleSnap)
+    );
+    assert_eq!(
+        send_key(egui::Key::J, none),
+        Some(ShortcutAction::ShuttleSlower)
+    );
+    assert_eq!(
+        send_key(egui::Key::K, none),
+        Some(ShortcutAction::ShuttlePause)
+    );
+    assert_eq!(
+        send_key(egui::Key::L, none),
+        Some(ShortcutAction::ShuttleFaster)
+    );
+    assert_eq!(
+        send_key(egui::Key::Delete, none),
+        Some(ShortcutAction::DeleteSelected)
+    );
     assert_eq!(send_key(egui::Key::Z, ctrl), Some(ShortcutAction::Undo));
-    assert_eq!(send_key(egui::Key::Z, ctrl_shift), Some(ShortcutAction::Redo));
+    assert_eq!(
+        send_key(egui::Key::Z, ctrl_shift),
+        Some(ShortcutAction::Redo)
+    );
     assert_eq!(send_key(egui::Key::Y, ctrl), Some(ShortcutAction::Redo));
-    assert_eq!(send_key(egui::Key::S, ctrl), Some(ShortcutAction::SaveProject));
-    assert_eq!(send_key(egui::Key::E, ctrl), Some(ShortcutAction::OpenExport));
-    assert_eq!(send_key(egui::Key::B, ctrl), Some(ShortcutAction::ToggleSidebar));
-    assert_eq!(send_key(egui::Key::A, ctrl), Some(ShortcutAction::SelectAll));
-    assert_eq!(send_key(egui::Key::ArrowLeft, alt), Some(ShortcutAction::PrevKeyframe));
-    assert_eq!(send_key(egui::Key::ArrowRight, alt), Some(ShortcutAction::NextKeyframe));
+    assert_eq!(
+        send_key(egui::Key::S, ctrl),
+        Some(ShortcutAction::SaveProject)
+    );
+    assert_eq!(
+        send_key(egui::Key::E, ctrl),
+        Some(ShortcutAction::OpenExport)
+    );
+    assert_eq!(
+        send_key(egui::Key::B, ctrl),
+        Some(ShortcutAction::ToggleSidebar)
+    );
+    assert_eq!(
+        send_key(egui::Key::A, ctrl),
+        Some(ShortcutAction::SelectAll)
+    );
+    assert_eq!(
+        send_key(egui::Key::ArrowLeft, alt),
+        Some(ShortcutAction::PrevKeyframe)
+    );
+    assert_eq!(
+        send_key(egui::Key::ArrowRight, alt),
+        Some(ShortcutAction::NextKeyframe)
+    );
 }
 
 #[test]
@@ -382,7 +439,10 @@ fn test_portable_relative_project_path_survives_folder_move() {
 
     let loaded = vmax_cut::core::segment_store::SegmentStore::load_project_json(&project_b, 30.0)
         .expect("load moved project");
-    assert!(loaded.video_exists, "relative video_rel_path must resolve after folder move");
+    assert!(
+        loaded.video_exists,
+        "relative video_rel_path must resolve after folder move"
+    );
     assert_eq!(loaded.video_path, video_b);
     assert_eq!(loaded.segments.len(), 1);
 }
@@ -394,12 +454,18 @@ fn test_set_cut_mode_marks_session_dirty_and_is_undoable() {
     assert_eq!(session.cut_mode(), CutMode::Keep);
 
     session.set_cut_mode(CutMode::Cut);
-    assert!(session.is_dirty(), "switching Keep -> Cut must mark session dirty");
+    assert!(
+        session.is_dirty(),
+        "switching Keep -> Cut must mark session dirty"
+    );
     assert_eq!(session.cut_mode(), CutMode::Cut);
 
     session.undo().unwrap();
     assert_eq!(session.cut_mode(), CutMode::Keep);
-    assert!(!session.is_dirty(), "undoing back to clean state clears dirty");
+    assert!(
+        !session.is_dirty(),
+        "undoing back to clean state clears dirty"
+    );
 
     session.redo().unwrap();
     assert_eq!(session.cut_mode(), CutMode::Cut);

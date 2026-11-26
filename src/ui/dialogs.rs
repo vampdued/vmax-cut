@@ -20,8 +20,7 @@ use crate::core::models::{
 };
 use crate::core::timecode::format_timecode;
 use crate::engine::export_plan::{
-    DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, build_export_preview,
-    format_estimated_size,
+    DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, build_export_preview, format_estimated_size,
 };
 use crate::theme::{self, Icon};
 use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
@@ -100,7 +99,10 @@ impl ExportModalState {
             },
             output_dir: match settings.output_dir_mode {
                 OutputDirMode::SameAsSource => String::new(),
-                OutputDirMode::Custom => settings.resolved_output_dir().to_string_lossy().into_owned(),
+                OutputDirMode::Custom => settings
+                    .resolved_output_dir()
+                    .to_string_lossy()
+                    .into_owned(),
             },
             lang_order_csv: settings.lang_priority.join(","),
             selected_track_ids: selected,
@@ -132,7 +134,10 @@ impl ExportModalState {
         self.crf = settings.default_crf;
         self.output_dir = match settings.output_dir_mode {
             OutputDirMode::SameAsSource => String::new(),
-            OutputDirMode::Custom => settings.resolved_output_dir().to_string_lossy().into_owned(),
+            OutputDirMode::Custom => settings
+                .resolved_output_dir()
+                .to_string_lossy()
+                .into_owned(),
         };
         self.lang_order_csv = settings.lang_priority.join(",");
         self.container_format = settings.default_container;
@@ -176,8 +181,6 @@ fn meta_pill(ui: &mut egui::Ui, text: &str, accent: bool) {
             }));
         });
 }
-
-
 
 fn mode_radio_row(
     ui: &mut egui::Ui,
@@ -2240,10 +2243,7 @@ pub fn show_about_dialog(
                                         "I / O / Shift+I / Shift+O",
                                         "Mark In/Out · pin In/Out to playhead",
                                     ),
-                                    (
-                                        "S / M / F2 / Del",
-                                        "Split / join / rename / delete segment",
-                                    ),
+                                    ("S / M / F2 / Del", "Split / join / rename / delete segment"),
                                     (
                                         "C / N / X / Ctrl+A",
                                         "Keep-Cut / keyframe snap / check / select all",
@@ -2332,9 +2332,11 @@ pub fn show_unsaved_changes_dialog(
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new(format!("Save your project before {pending_action_label}?"))
-                            .small()
-                            .color(theme::TEXT_SECONDARY),
+                        egui::RichText::new(format!(
+                            "Save your project before {pending_action_label}?"
+                        ))
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
                     );
                 });
 

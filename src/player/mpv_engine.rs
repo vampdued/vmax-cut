@@ -98,7 +98,10 @@ impl MpvEngine {
             let _ = init.set_option("video-timing-offset", "0");
             let _ = init.set_option("config", "no");
             let shader_cache = crate::config::mpv_shader_cache_dir();
-            let _ = init.set_option("gpu-shader-cache-dir", shader_cache.to_string_lossy().as_ref());
+            let _ = init.set_option(
+                "gpu-shader-cache-dir",
+                shader_cache.to_string_lossy().as_ref(),
+            );
             let _ = init.set_option("load-scripts", "no");
             let _ = init.set_option("idle", "yes");
             let _ = init.set_option("terminal", "no");

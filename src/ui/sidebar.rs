@@ -102,8 +102,6 @@ pub struct SidebarView<'a> {
     pub cut_mode: CutMode,
 }
 
-
-
 /// Compact human-scannable duration (`0:35`, `12:04`, `1:05:12`) for dense segment rows.
 fn format_compact_duration(sec: f64) -> String {
     let total = sec.max(0.0).round() as u64;
@@ -116,7 +114,6 @@ fn format_compact_duration(sec: f64) -> String {
         format!("{m}:{s:02}")
     }
 }
-
 
 /// Allocates a bounded single-row horizontal strip with vertical centering (never widens SidePanel).
 fn fixed_row<R>(
@@ -826,181 +823,181 @@ pub fn show_sidebar(
         };
     if single_selected.is_some() {
         ui.add_enabled_ui(true, |ui| {
-        let row_h = theme::BTN_H_MD;
-        if two_row_trim {
-            let label_w = 22.0_f32;
-            let input_w = (ui.available_width() - label_w - row_h - 14.0)
-                .floor()
-                .clamp(94.0, 148.0);
-            fixed_row(ui, row_h, |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.add_sized(
-                    Vec2::new(label_w, row_h),
-                    egui::Label::new(
-                        egui::RichText::new("In")
-                            .size(11.0)
-                            .color(theme::TEXT_SECONDARY),
-                    ),
-                );
-                let s_resp = theme::text_input(
-                    ui,
-                    &mut editor.start_text,
-                    theme::TextInputOpts::new(input_w)
-                        .height(row_h)
-                        .monospace()
-                        .invalid(trim_invalid)
-                        .enabled(single_selected.is_some())
-                        .hint("--:--:--.---"),
-                );
-                s_focused = s_resp.has_focus();
-                if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    s_lost_enter = true;
-                }
-                if theme::toggle_icon_button(
-                    ui,
-                    Icon::Pin,
-                    Vec2::splat(row_h),
-                    false,
-                    single_selected.is_some(),
-                    "Set In to playhead",
-                )
-                .clicked()
-                    && let Some(seg) = single_selected
-                {
-                    actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
-                }
-            });
-            ui.add_space(6.0);
-            fixed_row(ui, row_h, |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.add_sized(
-                    Vec2::new(label_w, row_h),
-                    egui::Label::new(
-                        egui::RichText::new("Out")
-                            .size(11.0)
-                            .color(theme::TEXT_SECONDARY),
-                    ),
-                );
-                let e_resp = theme::text_input(
-                    ui,
-                    &mut editor.end_text,
-                    theme::TextInputOpts::new(input_w)
-                        .height(row_h)
-                        .monospace()
-                        .invalid(trim_invalid)
-                        .enabled(single_selected.is_some())
-                        .hint("--:--:--.---"),
-                );
-                e_focused = e_resp.has_focus();
-                if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    e_lost_enter = true;
-                }
-                if theme::toggle_icon_button(
-                    ui,
-                    Icon::Pin,
-                    Vec2::splat(row_h),
-                    false,
-                    single_selected.is_some(),
-                    "Set Out to playhead",
-                )
-                .clicked()
-                    && let Some(seg) = single_selected
-                {
-                    actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
-                }
-            });
-        } else {
-            let in_label_w = 16.0_f32;
-            let out_label_w = 24.0_f32;
-            let mid_gap = 6.0_f32;
-            let avail_w = (ui.available_width() - 1.0).floor().max(332.0);
-            // 7 items in row (In, input, Pin, mid_gap, Out, input, Pin) = 6 spacing gaps
-            let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 6.0 + mid_gap;
-            let input_w = ((avail_w - fixed_overhead) * 0.5)
-                .floor()
-                .clamp(106.0, 136.0);
-            fixed_row(ui, row_h, |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.spacing_mut().interact_size.y = row_h;
+            let row_h = theme::BTN_H_MD;
+            if two_row_trim {
+                let label_w = 22.0_f32;
+                let input_w = (ui.available_width() - label_w - row_h - 14.0)
+                    .floor()
+                    .clamp(94.0, 148.0);
+                fixed_row(ui, row_h, |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.add_sized(
+                        Vec2::new(label_w, row_h),
+                        egui::Label::new(
+                            egui::RichText::new("In")
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        ),
+                    );
+                    let s_resp = theme::text_input(
+                        ui,
+                        &mut editor.start_text,
+                        theme::TextInputOpts::new(input_w)
+                            .height(row_h)
+                            .monospace()
+                            .invalid(trim_invalid)
+                            .enabled(single_selected.is_some())
+                            .hint("--:--:--.---"),
+                    );
+                    s_focused = s_resp.has_focus();
+                    if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        s_lost_enter = true;
+                    }
+                    if theme::toggle_icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(row_h),
+                        false,
+                        single_selected.is_some(),
+                        "Set In to playhead",
+                    )
+                    .clicked()
+                        && let Some(seg) = single_selected
+                    {
+                        actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
+                    }
+                });
+                ui.add_space(6.0);
+                fixed_row(ui, row_h, |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.add_sized(
+                        Vec2::new(label_w, row_h),
+                        egui::Label::new(
+                            egui::RichText::new("Out")
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        ),
+                    );
+                    let e_resp = theme::text_input(
+                        ui,
+                        &mut editor.end_text,
+                        theme::TextInputOpts::new(input_w)
+                            .height(row_h)
+                            .monospace()
+                            .invalid(trim_invalid)
+                            .enabled(single_selected.is_some())
+                            .hint("--:--:--.---"),
+                    );
+                    e_focused = e_resp.has_focus();
+                    if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        e_lost_enter = true;
+                    }
+                    if theme::toggle_icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(row_h),
+                        false,
+                        single_selected.is_some(),
+                        "Set Out to playhead",
+                    )
+                    .clicked()
+                        && let Some(seg) = single_selected
+                    {
+                        actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
+                    }
+                });
+            } else {
+                let in_label_w = 16.0_f32;
+                let out_label_w = 24.0_f32;
+                let mid_gap = 6.0_f32;
+                let avail_w = (ui.available_width() - 1.0).floor().max(332.0);
+                // 7 items in row (In, input, Pin, mid_gap, Out, input, Pin) = 6 spacing gaps
+                let fixed_overhead = in_label_w + out_label_w + row_h * 2.0 + 4.0 * 6.0 + mid_gap;
+                let input_w = ((avail_w - fixed_overhead) * 0.5)
+                    .floor()
+                    .clamp(106.0, 136.0);
+                fixed_row(ui, row_h, |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().interact_size.y = row_h;
 
-                // Atomic In group
-                ui.add_sized(
-                    Vec2::new(in_label_w, row_h),
-                    egui::Label::new(
-                        egui::RichText::new("In")
-                            .size(11.0)
-                            .color(theme::TEXT_SECONDARY),
-                    ),
-                );
-                let s_resp = theme::text_input(
-                    ui,
-                    &mut editor.start_text,
-                    theme::TextInputOpts::new(input_w)
-                        .height(row_h)
-                        .monospace()
-                        .invalid(trim_invalid)
-                        .enabled(single_selected.is_some())
-                        .hint("--:--:--.---"),
-                );
-                s_focused = s_resp.has_focus();
-                if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    s_lost_enter = true;
-                }
-                if theme::toggle_icon_button(
-                    ui,
-                    Icon::Pin,
-                    Vec2::splat(row_h),
-                    false,
-                    single_selected.is_some(),
-                    "Set In to playhead",
-                )
-                .clicked()
-                    && let Some(seg) = single_selected
-                {
-                    actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
-                }
+                    // Atomic In group
+                    ui.add_sized(
+                        Vec2::new(in_label_w, row_h),
+                        egui::Label::new(
+                            egui::RichText::new("In")
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        ),
+                    );
+                    let s_resp = theme::text_input(
+                        ui,
+                        &mut editor.start_text,
+                        theme::TextInputOpts::new(input_w)
+                            .height(row_h)
+                            .monospace()
+                            .invalid(trim_invalid)
+                            .enabled(single_selected.is_some())
+                            .hint("--:--:--.---"),
+                    );
+                    s_focused = s_resp.has_focus();
+                    if s_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        s_lost_enter = true;
+                    }
+                    if theme::toggle_icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(row_h),
+                        false,
+                        single_selected.is_some(),
+                        "Set In to playhead",
+                    )
+                    .clicked()
+                        && let Some(seg) = single_selected
+                    {
+                        actions.push(SidebarAction::PinStartToPlayhead(seg.uid.clone()));
+                    }
 
-                ui.add_space(mid_gap);
+                    ui.add_space(mid_gap);
 
-                // Atomic Out group
-                ui.add_sized(
-                    Vec2::new(out_label_w, row_h),
-                    egui::Label::new(
-                        egui::RichText::new("Out")
-                            .size(11.0)
-                            .color(theme::TEXT_SECONDARY),
-                    ),
-                );
-                let e_resp = theme::text_input(
-                    ui,
-                    &mut editor.end_text,
-                    theme::TextInputOpts::new(input_w)
-                        .height(row_h)
-                        .monospace()
-                        .invalid(trim_invalid)
-                        .enabled(single_selected.is_some())
-                        .hint("--:--:--.---"),
-                );
-                e_focused = e_resp.has_focus();
-                if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    e_lost_enter = true;
-                }
-                if theme::toggle_icon_button(
-                    ui,
-                    Icon::Pin,
-                    Vec2::splat(row_h),
-                    false,
-                    single_selected.is_some(),
-                    "Set Out to playhead",
-                )
-                .clicked()
-                    && let Some(seg) = single_selected
-                {
-                    actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
-                }
-            });
-        }
-    });
+                    // Atomic Out group
+                    ui.add_sized(
+                        Vec2::new(out_label_w, row_h),
+                        egui::Label::new(
+                            egui::RichText::new("Out")
+                                .size(11.0)
+                                .color(theme::TEXT_SECONDARY),
+                        ),
+                    );
+                    let e_resp = theme::text_input(
+                        ui,
+                        &mut editor.end_text,
+                        theme::TextInputOpts::new(input_w)
+                            .height(row_h)
+                            .monospace()
+                            .invalid(trim_invalid)
+                            .enabled(single_selected.is_some())
+                            .hint("--:--:--.---"),
+                    );
+                    e_focused = e_resp.has_focus();
+                    if e_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        e_lost_enter = true;
+                    }
+                    if theme::toggle_icon_button(
+                        ui,
+                        Icon::Pin,
+                        Vec2::splat(row_h),
+                        false,
+                        single_selected.is_some(),
+                        "Set Out to playhead",
+                    )
+                    .clicked()
+                        && let Some(seg) = single_selected
+                    {
+                        actions.push(SidebarAction::PinEndToPlayhead(seg.uid.clone()));
+                    }
+                });
+            }
+        });
     } else if sel_count >= 2 {
         let all_selected_enabled = segments
             .iter()
@@ -1065,9 +1062,10 @@ pub fn show_sidebar(
     // Row 3: Cut-Mode-aware Segment Summary Strip (GLOSSARY.md compliant)
     ui.add_space(6.0);
     let summary_dur = view.effective_export_duration;
-    let total_size = estimate_bytes_proportional(view.source_bytes, view.media_duration, summary_dur)
-        .map(|b| format!(" · {}", format_estimated_size(b)))
-        .unwrap_or_default();
+    let total_size =
+        estimate_bytes_proportional(view.source_bytes, view.media_duration, summary_dur)
+            .map(|b| format!(" · {}", format_estimated_size(b)))
+            .unwrap_or_default();
     let summary_lbl = if is_cut {
         match checked_count {
             0 => "No segments marked to cut".to_string(),

@@ -466,8 +466,7 @@ impl VmaxCutApp {
                     if let Some(mpv) = self.mpv.as_mut() {
                         mpv.seek_exact(t);
                     }
-                    self.timeline
-                        .ensure_time_visible(t, self.duration());
+                    self.timeline.ensure_time_visible(t, self.duration());
                 }
                 CoordinatorEvent::KeyframeWindowLoaded => {
                     self.keyframe_index
@@ -513,8 +512,7 @@ impl VmaxCutApp {
         {
             QueueStep::None => {}
             QueueStep::SeekAndPlay(t) => {
-                self.timeline
-                    .ensure_time_visible(t, self.duration());
+                self.timeline.ensure_time_visible(t, self.duration());
                 if let Some(mpv) = self.mpv.as_mut() {
                     mpv.seek_exact(t);
                     mpv.set_paused(false);
@@ -572,10 +570,8 @@ impl VmaxCutApp {
                     let was_paused = self.playback.paused;
                     mpv.toggle_pause();
                     if was_paused {
-                        self.timeline.ensure_time_visible(
-                            self.playback.time_pos,
-                            dur
-                        );
+                        self.timeline
+                            .ensure_time_visible(self.playback.time_pos, dur);
                     }
                 }
             }
@@ -667,10 +663,8 @@ impl VmaxCutApp {
                     if self.playback.paused {
                         mpv.set_speed(1.0);
                         mpv.set_paused(false);
-                        self.timeline.ensure_time_visible(
-                            self.playback.time_pos,
-                            dur
-                        );
+                        self.timeline
+                            .ensure_time_visible(self.playback.time_pos, dur);
                     } else {
                         let next_speed = shuttle_faster_speed(self.playback.speed);
                         mpv.set_speed(next_speed);
@@ -916,8 +910,7 @@ impl VmaxCutApp {
     fn play_segment(&mut self, uid: &str) {
         let dur = self.duration();
         if let Some(s) = self.session.queue_clip(uid) {
-            self.timeline
-                .ensure_time_visible(s, dur);
+            self.timeline.ensure_time_visible(s, dur);
             if let Some(mpv) = self.mpv.as_mut() {
                 mpv.seek_exact(s);
                 mpv.set_paused(false);
@@ -928,8 +921,7 @@ impl VmaxCutApp {
     fn preview_all(&mut self) {
         let dur = self.duration();
         if let Some(first_start) = self.session.queue_preview_all(dur) {
-            self.timeline
-                .ensure_time_visible(first_start, dur);
+            self.timeline.ensure_time_visible(first_start, dur);
             if let Some(mpv) = self.mpv.as_mut() {
                 mpv.seek_exact(first_start);
                 mpv.set_paused(false);

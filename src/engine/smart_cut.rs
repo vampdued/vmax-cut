@@ -13,9 +13,7 @@ use crate::core::models::{ExportJobConfig, TrackInfo};
 use crate::engine::cli_tools::{
     resolve_smartcut, run_cancellable_command, run_ffmpeg_with_progress, tail_error,
 };
-use crate::engine::export_plan::{
-    TempChapterFile, is_mp4_like_path, push_common_remux_flags,
-};
+use crate::engine::export_plan::{TempChapterFile, is_mp4_like_path, push_common_remux_flags};
 
 /// Validate codec compatibility and resolve the `smart-media-cutter` / `smartcut` binary once.
 pub fn validate_smart_cut(cfg: &ExportJobConfig) -> Result<PathBuf, String> {
@@ -49,11 +47,7 @@ pub fn run_smart_cut_job(
         || !cfg.preserve_metadata
         || !cfg.preserve_chapters
         || write_merged_chapters
-        || track_selection_differs_from_source(
-            &cfg.media.tracks,
-            selected_audio,
-            selected_subs,
-        );
+        || track_selection_differs_from_source(&cfg.media.tracks, selected_audio, selected_subs);
 
     on_progress(0.05, "Smart Cut: processing...".to_string());
 
