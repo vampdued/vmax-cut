@@ -588,3 +588,105 @@ pub fn extract_single_frame_rgba_cancellable(
     let (width, height) = img.dimensions();
     Ok((width, height, img.into_raw()))
 }
+
+/// A single pre-decoded RGBA frame in an intra-GOP ring buffer batch.
+#[derive(Debug, Clone)]
+pub struct DecodedGopFrame {
+    pub pts_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+fn parse_showinfo_pts(stderr: &str) -> Vec<f64> {
+    let mut pts_list = Vec::new();
+    for line in stderr.lines() {
+        if let Some(pos) = line.find("pts_time:") {
+            let rest = &line[pos + "pts_time:".len()..];
+            let token = rest.split_whitespace().next().unwrap_or("");
+            if let Ok(v) = token.parse::<f64>()
+                && v.is_finite()
+            {
+                pts_list.push(v);
+            }
+        }
+    }
+    pts_list
+}
+
+/// Decode up to `max_frames` consecutive aspect-preserving RGBA preview frames starting at
+/// `start_sec` via a single `ffmpeg` rawvideo pass for instant (<1 ms) intra-GOP trim scrubbing.
+pub fn decode_gop_frames_cancellable(
+    path: &Path,
+    start_sec: f64,
+    max_frames: usize,
+    src_w: u32,
+    src_h: u32,
+    cancel: &AtomicBool,
+) -> Result<Vec<DecodedGopFrame>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("GOP batch decode canceled.".to_string());
+    }
+    let count = max_frames.clamp(1, 64);
+    let t = start_sec.max(0.0);
+    let (tw, th) = if src_w > 0 && src_h > 0 {
+        let target_w = src_w.min(480).max(160);
+        let scaled_h = ((u64::from(src_h) * u64::from(target_w)) / u64::from(src_w)) as u32;
+        let even_w = (target_w & !1).max(2);
+        let even_h = (scaled_h.clamp(90, 480) & !1).max(2);
+        (even_w, even_h)
+    } else {
+        (480, 270)
+    };
+
+    let ffmpeg = resolve_ffmpeg();
+    let vf = format!("scale={tw}:{th},showinfo");
+    let args = vec![
+        "-v".to_string(),
+        "info".to_string(),
+        "-ss".to_string(),
+        format!("{t:.6}"),
+        "-i".to_string(),
+        path.to_string_lossy().into_owned(),
+        "-frames:v".to_string(),
+        count.to_string(),
+        "-vf".to_string(),
+        vf,
+        "-pix_fmt".to_string(),
+        "rgba".to_string(),
+        "-an".to_string(),
+        "-sn".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "pipe:1".to_string(),
+    ];
+    let out = run_cancellable_command(&ffmpeg, &args, cancel, "GOP batch decode canceled.")?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("Could not decode GOP preview batch.".to_string());
+    }
+
+    let frame_bytes = (tw as usize) * (th as usize) * 4;
+    if frame_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    let rel_pts = parse_showinfo_pts(&stderr_text);
+    let n_frames = (out.stdout.len() / frame_bytes).min(count);
+    let mut frames = Vec::with_capacity(n_frames);
+    for i in 0..n_frames {
+        let pts_sec = rel_pts
+            .get(i)
+            .copied()
+            .map(|rel| t + rel.max(0.0))
+            .unwrap_or_else(|| t + (i as f64) / 30.0);
+        let start = i * frame_bytes;
+        let end = start + frame_bytes;
+        frames.push(DecodedGopFrame {
+            pts_sec,
+            width: tw,
+            height: th,
+            rgba: out.stdout[start..end].to_vec(),
+        });
+    }
+    Ok(frames)
+}

@@ -38,6 +38,10 @@ pub enum WorkerMessage {
         height: u32,
         rgba: Vec<u8>,
     },
+    GopBatchLoaded {
+        generation: MediaGenerationId,
+        frames: Vec<probe::DecodedGopFrame>,
+    },
     ExportProgress {
         fraction: f32,
         status: String,
