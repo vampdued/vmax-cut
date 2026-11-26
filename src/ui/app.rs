@@ -1520,6 +1520,71 @@ impl VmaxCutApp {
         self.progress_modal.open = false;
         self.about_open = false;
         self.confirm_close_open = false;
+        self.trim_focus_pinned = false;
+        self.trim_focus_auto = false;
+        self.active_trim_target = None;
+        self.play_around = None;
+        self.timeline.set_demo_trim_drag(None);
+    }
+
+    pub fn set_demo_trim_focus(
+        &mut self,
+        pinned: bool,
+        side: TrimFocusSide,
+        origin_sec: f64,
+        play_around: bool,
+        local_frames: Vec<FrameMeta>,
+        anchor_tex: Option<egui::TextureHandle>,
+    ) {
+        self.trim_focus_pinned = pinned;
+        self.trim_focus_auto = false;
+        self.trim_focus_side = side;
+        self.trim_focus_origin_sec = origin_sec;
+        self.local_frames = local_frames;
+        self.anchor_texture = anchor_tex;
+        self.play_around = if play_around {
+            Some(PlayAroundLoop {
+                cut_sec: self.playback.time_pos,
+                pre_sec: 2.0,
+                post_sec: 2.0,
+                intermission_until: None,
+            })
+        } else {
+            None
+        };
+    }
+
+    pub fn set_demo_trim_drag(
+        &mut self,
+        is_start: bool,
+        origin_sec: f64,
+        live_sec: f64,
+        hit_limit: bool,
+    ) {
+        let Some(seg) = self.session.segments().first().cloned() else {
+            return;
+        };
+        let (s, e) = if is_start {
+            (live_sec, seg.end_sec)
+        } else {
+            (seg.start_sec, live_sec)
+        };
+        self.trim_focus_auto = true;
+        self.trim_focus_origin_sec = origin_sec;
+        self.trim_focus_side = if is_start {
+            TrimFocusSide::Incoming
+        } else {
+            TrimFocusSide::Outgoing
+        };
+        self.active_trim_target = Some((seg.uid.clone(), is_start));
+        self.timeline.set_demo_trim_drag(Some((
+            seg.uid,
+            is_start,
+            s,
+            e,
+            origin_sec,
+            hit_limit,
+        )));
     }
 
     pub fn open_preferences_modal(&mut self) {

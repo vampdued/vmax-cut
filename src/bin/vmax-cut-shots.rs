@@ -1,6 +1,6 @@
 //! Comprehensive Automated UI Screenshot Capture Dev Tool for VMAX Cut v3.
 //!
-//! Captures 26 fine-detailed screenshots covering every workspace state, Variant C Top Bar,
+//! Captures 30 fine-detailed screenshots covering every workspace state, Variant C Top Bar,
 //! zoomed keyframe ticks & KF badge, narrow-viewport stress test, all 3 Settings dialog tabs,
 //! all Export dialog tiers/tabs/shapes, Progress states (running/done/error), About, and
 //! Unsaved Changes — plus generates an interactive-free static `index.html` contact sheet
@@ -28,8 +28,10 @@ use vmax_cut::core::models::{
     ChapterInfo, ConflictPolicy, CutMode, ExportMode, MediaInfo, OutputDirMode, Segment, TrackInfo,
     VideoEncoder,
 };
+use vmax_cut::engine::probe::{FrameMeta, FrameType};
 use vmax_cut::ui::app::VmaxCutApp;
 use vmax_cut::ui::dialogs::{ExportTab, PrefsTab};
+use vmax_cut::ui::viewport::TrimFocusSide;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImageFormat {
@@ -283,10 +285,16 @@ enum CaptureStep {
     ProgressError,
     DialogAboutShortcuts,
     DialogUnsavedChanges,
+
+    // E. 2-Up Trim Focus & Pro Timeline Trim-Drag Feedback (27-30)
+    TrimFocus2UpOutgoing,
+    TrimFocus2UpIncoming,
+    TimelineTrimDragActive,
+    TimelineTrimDragLimit,
 }
 
 impl CaptureStep {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 30] = [
         Self::EmptyState,
         Self::EditorKeepMode,
         Self::EditorCutMode,
@@ -313,6 +321,10 @@ impl CaptureStep {
         Self::ProgressError,
         Self::DialogAboutShortcuts,
         Self::DialogUnsavedChanges,
+        Self::TrimFocus2UpOutgoing,
+        Self::TrimFocus2UpIncoming,
+        Self::TimelineTrimDragActive,
+        Self::TimelineTrimDragLimit,
     ];
 
     fn stem(self) -> &'static str {
@@ -343,6 +355,10 @@ impl CaptureStep {
             Self::ProgressError => "24_dialog_export_progress_error",
             Self::DialogAboutShortcuts => "25_dialog_about_shortcuts",
             Self::DialogUnsavedChanges => "26_dialog_unsaved_changes",
+            Self::TrimFocus2UpOutgoing => "27_trim_2up_focus_outgoing",
+            Self::TrimFocus2UpIncoming => "28_trim_2up_focus_incoming",
+            Self::TimelineTrimDragActive => "29_timeline_trim_drag_active",
+            Self::TimelineTrimDragLimit => "30_timeline_trim_drag_limit",
         }
     }
 
@@ -374,6 +390,10 @@ impl CaptureStep {
             | Self::ProgressError
             | Self::DialogAboutShortcuts
             | Self::DialogUnsavedChanges => "Progress, About & Confirmations",
+            Self::TrimFocus2UpOutgoing
+            | Self::TrimFocus2UpIncoming
+            | Self::TimelineTrimDragActive
+            | Self::TimelineTrimDragLimit => "2-Up Trim Focus & Trim-Drag UX",
         }
     }
 
@@ -456,6 +476,18 @@ impl CaptureStep {
             }
             Self::DialogUnsavedChanges => {
                 "Unsaved Changes close-confirmation modal (Save & close / Discard / Cancel)"
+            }
+            Self::TrimFocus2UpOutgoing => {
+                "Layout A 2-Up Trim & Split Viewer (Outgoing LIVE, I-FRM/P-FRM badges, CUT seam, nudge bar)"
+            }
+            Self::TrimFocus2UpIncoming => {
+                "Layout A 2-Up Trim Focus flipped to Incoming side (U) with Play-Around loop active"
+            }
+            Self::TimelineTrimDragActive => {
+                "Active endpoint trim drag: 6 px amber bracket, origin ghost delta band, IN/OUT frame HUD"
+            }
+            Self::TimelineTrimDragLimit => {
+                "Boundary clamp-limit cue: red trim bracket, red guide line, and LIMIT HUD badge"
             }
         }
     }
@@ -769,6 +801,119 @@ impl ShotHarnessApp {
             }
             CaptureStep::DialogUnsavedChanges => {
                 self.inner.open_unsaved_changes_modal();
+            }
+            CaptureStep::TrimFocus2UpOutgoing => {
+                self.inner
+                    .set_playhead_and_playback(48.000, true, false, 1.0, true);
+                self.inner.set_zoom_and_mark(4.0, None);
+                let opp_tex = ctx.load_texture(
+                    "demo_trim_opp_outgoing",
+                    make_synthetic_frame(640, 360, 0.72),
+                    TextureOptions::LINEAR,
+                );
+                let frames = vec![
+                    FrameMeta {
+                        pts_sec: 48.000,
+                        is_keyframe: true,
+                        pict_type: FrameType::I,
+                    },
+                    FrameMeta {
+                        pts_sec: 48.0167,
+                        is_keyframe: false,
+                        pict_type: FrameType::P,
+                    },
+                ];
+                self.inner.set_demo_trim_focus(
+                    true,
+                    TrimFocusSide::Outgoing,
+                    48.250,
+                    false,
+                    frames,
+                    Some(opp_tex),
+                );
+            }
+            CaptureStep::TrimFocus2UpIncoming => {
+                self.inner
+                    .set_playhead_and_playback(12.0167, true, false, 1.0, false);
+                self.inner.set_zoom_and_mark(4.5, None);
+                let opp_tex = ctx.load_texture(
+                    "demo_trim_opp_incoming",
+                    make_synthetic_frame(640, 360, 0.85),
+                    TextureOptions::LINEAR,
+                );
+                let frames = vec![
+                    FrameMeta {
+                        pts_sec: 12.000,
+                        is_keyframe: true,
+                        pict_type: FrameType::I,
+                    },
+                    FrameMeta {
+                        pts_sec: 12.0167,
+                        is_keyframe: false,
+                        pict_type: FrameType::B,
+                    },
+                ];
+                self.inner.set_demo_trim_focus(
+                    true,
+                    TrimFocusSide::Incoming,
+                    12.000,
+                    true,
+                    frames,
+                    Some(opp_tex),
+                );
+            }
+            CaptureStep::TimelineTrimDragActive => {
+                self.inner
+                    .set_playhead_and_playback(42.500, true, false, 1.0, true);
+                self.inner.set_zoom_and_mark(2.8, None);
+                let opp_tex = ctx.load_texture(
+                    "demo_trim_opp_drag",
+                    make_synthetic_frame(640, 360, 0.68),
+                    TextureOptions::LINEAR,
+                );
+                self.inner.set_demo_trim_focus(
+                    false,
+                    TrimFocusSide::Outgoing,
+                    48.250,
+                    false,
+                    vec![
+                        FrameMeta {
+                            pts_sec: 42.500,
+                            is_keyframe: false,
+                            pict_type: FrameType::P,
+                        },
+                        FrameMeta {
+                            pts_sec: 42.5167,
+                            is_keyframe: false,
+                            pict_type: FrameType::B,
+                        },
+                    ],
+                    Some(opp_tex),
+                );
+                self.inner.set_demo_trim_drag(false, 48.250, 42.500, false);
+            }
+            CaptureStep::TimelineTrimDragLimit => {
+                self.inner
+                    .set_playhead_and_playback(12.050, true, false, 1.0, false);
+                self.inner.set_zoom_and_mark(3.2, None);
+                let opp_tex = ctx.load_texture(
+                    "demo_trim_opp_limit",
+                    make_synthetic_frame(640, 360, 0.90),
+                    TextureOptions::LINEAR,
+                );
+                self.inner.set_demo_trim_focus(
+                    false,
+                    TrimFocusSide::Outgoing,
+                    48.250,
+                    false,
+                    vec![FrameMeta {
+                        pts_sec: 12.050,
+                        is_keyframe: false,
+                        pict_type: FrameType::P,
+                    }],
+                    Some(opp_tex),
+                );
+                self.inner.set_demo_trim_drag(false, 48.250, 12.050, true);
             }
         }
     }

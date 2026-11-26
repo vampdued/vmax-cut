@@ -162,6 +162,35 @@ impl TimelineState {
         !matches!(self.drag_mode, DragMode::None)
     }
 
+    /// Configure a deterministic active endpoint trim drag for `vmax-cut-shots` captures.
+    pub fn set_demo_trim_drag(
+        &mut self,
+        active: Option<(String, bool, f64, f64, f64, bool)>,
+    ) {
+        match active {
+            Some((uid, is_start, seg_start, seg_end, origin_sec, hit_limit)) => {
+                let live_sec = if is_start { seg_start } else { seg_end };
+                self.drag_mode = if is_start {
+                    DragMode::TrimStart(uid.clone())
+                } else {
+                    DragMode::TrimEnd(uid.clone())
+                };
+                self.trim_preview = Some((uid, seg_start, seg_end));
+                self.trim_origin_edge_sec = origin_sec;
+                self.scrub_preview_sec = Some(live_sec);
+                self.trim_hit_limit = hit_limit;
+                self.trim_snapped_kf = None;
+            }
+            None => {
+                self.drag_mode = DragMode::None;
+                self.trim_preview = None;
+                self.scrub_preview_sec = None;
+                self.trim_hit_limit = false;
+                self.trim_snapped_kf = None;
+            }
+        }
+    }
+
     pub fn reset_zoom(&mut self) {
         self.zoom = 1.0;
         self.scroll_x = 0.0;
