@@ -12,6 +12,7 @@ use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke,
 
 use crate::core::models::{CutMode, Segment};
 use crate::core::timecode::{format_timecode, parse_timecode};
+use crate::engine::export_plan::{estimate_bytes_proportional, format_estimated_size};
 use crate::theme::{self, Icon};
 
 #[derive(Debug, Clone)]
@@ -101,14 +102,7 @@ pub struct SidebarView<'a> {
     pub cut_mode: CutMode,
 }
 
-fn format_est_size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e9 {
-        format!("~{:.2} GB", b / 1e9)
-    } else {
-        format!("~{} MB", (b / 1e6).round() as u64)
-    }
-}
+
 
 /// Compact human-scannable duration (`0:35`, `12:04`, `1:05:12`) for dense segment rows.
 fn format_compact_duration(sec: f64) -> String {
@@ -123,13 +117,6 @@ fn format_compact_duration(sec: f64) -> String {
     }
 }
 
-fn estimate_bytes(source_bytes: Option<u64>, media_dur: f64, seg_dur: f64) -> Option<u64> {
-    let total = source_bytes?;
-    if media_dur <= 0.0 || seg_dur <= 0.0 {
-        return None;
-    }
-    Some(((total as f64) * (seg_dur / media_dur).clamp(0.0, 1.0)).round() as u64)
-}
 
 /// Allocates a bounded single-row horizontal strip with vertical centering (never widens SidePanel).
 fn fixed_row<R>(
@@ -392,8 +379,8 @@ fn show_segment_pill(
             Sense::click(),
         );
         let body_resp = if raw_body_resp.hovered() {
-            let size_tip = estimate_bytes(source_bytes, media_duration, dur)
-                .map(|b| format!(" · {}", format_est_size(b)))
+            let size_tip = estimate_bytes_proportional(source_bytes, media_duration, dur)
+                .map(|b| format!(" · {}", format_estimated_size(b)))
                 .unwrap_or_default();
             let tip = format!(
                 "{display_name}\n{} → {} ({}{size_tip})\nClick to jump · Double-click to rename",
@@ -1078,8 +1065,8 @@ pub fn show_sidebar(
     // Row 3: Cut-Mode-aware Segment Summary Strip (GLOSSARY.md compliant)
     ui.add_space(6.0);
     let summary_dur = view.effective_export_duration;
-    let total_size = estimate_bytes(view.source_bytes, view.media_duration, summary_dur)
-        .map(|b| format!(" · {}", format_est_size(b)))
+    let total_size = estimate_bytes_proportional(view.source_bytes, view.media_duration, summary_dur)
+        .map(|b| format!(" · {}", format_estimated_size(b)))
         .unwrap_or_default();
     let summary_lbl = if is_cut {
         match checked_count {

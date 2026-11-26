@@ -142,6 +142,15 @@ impl EditingSession {
             .export_ranges_with_scope(media_duration, checked_only)
     }
 
+    pub fn export_ranges_with_names(
+        &self,
+        media_duration: f64,
+        checked_only: bool,
+    ) -> Vec<(f64, f64, String)> {
+        self.store
+            .export_ranges_with_names(media_duration, checked_only)
+    }
+
     /// Return the nearest segment boundary strictly before `time_pos`.
     pub fn prev_boundary(&self, time_pos: f64) -> Option<f64> {
         self.store

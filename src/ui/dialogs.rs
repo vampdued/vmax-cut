@@ -20,8 +20,8 @@ use crate::core::models::{
 };
 use crate::core::timecode::format_timecode;
 use crate::engine::export_plan::{
-    DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, format_segment_output_filename,
-    output_extension_for_parts,
+    DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, build_export_preview,
+    format_estimated_size,
 };
 use crate::theme::{self, Icon};
 use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
@@ -114,6 +114,34 @@ impl ExportModalState {
             audio_only: false,
         }
     }
+
+    /// Synchronize persistent `AppSettings` changes into the active workspace export profile.
+    pub fn apply_settings(&mut self, settings: &AppSettings) {
+        let prev_merge = self.merge;
+        self.video_mode = settings.default_export_mode;
+        self.merge = !settings.default_separate_export;
+        if self.merge != prev_merge {
+            if self.merge && self.output_template == DEFAULT_SEPARATE_TEMPLATE {
+                self.output_template = DEFAULT_MERGED_TEMPLATE.to_string();
+            } else if !self.merge && self.output_template == DEFAULT_MERGED_TEMPLATE {
+                self.output_template = DEFAULT_SEPARATE_TEMPLATE.to_string();
+            }
+        }
+        self.snap_to_keyframes = settings.snap_keyframes;
+        self.video_encoder = settings.default_encoder;
+        self.crf = settings.default_crf;
+        self.output_dir = match settings.output_dir_mode {
+            OutputDirMode::SameAsSource => String::new(),
+            OutputDirMode::Custom => settings.default_output_dir.clone(),
+        };
+        self.lang_order_csv = settings.lang_priority.join(",");
+        self.container_format = settings.default_container;
+        self.avoid_negative_ts = settings.avoid_negative_ts;
+        self.mov_faststart = settings.mov_faststart;
+        self.preserve_metadata = settings.preserve_metadata;
+        self.preserve_chapters = settings.preserve_chapters;
+        self.conflict_policy = settings.conflict_policy;
+    }
 }
 
 pub enum ExportDialogOutcome {
@@ -149,14 +177,7 @@ fn meta_pill(ui: &mut egui::Ui, text: &str, accent: bool) {
         });
 }
 
-fn format_estimated_size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e9 {
-        format!("~{:.2} GB", b / 1e9)
-    } else {
-        format!("~{} MB", (b / 1e6).round() as u64)
-    }
-}
+
 
 fn mode_radio_row(
     ui: &mut egui::Ui,
@@ -441,81 +462,43 @@ pub fn show_export_dialog(
             let right_w = 324.0_f32;
 
             // Precompute preview filenames for both Right Column and FFmpeg command preview
-            let stem = media
-                .path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("video");
-            let in_ext = media
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| format!(".{e}"))
-                .unwrap_or_else(|| ".mkv".to_string());
-            let first_audio_codec = media
-                .tracks
+            let mut sorted_active: Vec<&Segment> = segments
                 .iter()
-                .find(|t| {
-                    t.codec_type == "audio" && state.selected_track_ids.contains(&t.stream_index)
+                .filter(|s| !state.export_checked_only || s.enabled)
+                .collect();
+            sorted_active.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+            let paired_ranges: Vec<(f64, f64, String)> = ranges
+                .iter()
+                .enumerate()
+                .map(|(i, &(s, e))| {
+                    let name = if cut_mode == CutMode::Keep {
+                        sorted_active
+                            .get(i)
+                            .map(|seg| seg.name.clone())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    (s, e, name)
                 })
-                .map(|t| t.codec_name.as_str());
-            let preview_ext = output_extension_for_parts(
+                .collect();
+            let selected_ids: Vec<usize> = state.selected_track_ids.iter().copied().collect();
+            let preview = build_export_preview(
+                media,
+                &paired_ranges,
                 state.video_mode,
                 state.container_format,
                 state.video_encoder,
                 state.audio_only,
-                first_audio_codec,
-                &in_ext,
+                state.merge,
+                &state.output_template,
+                &selected_ids,
+                &state.lang_order_csv,
+                total_duration_sec,
+                estimated_bytes,
+                24,
             );
-            let active_names: Vec<&str> = segments
-                .iter()
-                .filter(|s| !state.export_checked_only || s.enabled)
-                .map(|s| s.name.as_str())
-                .collect();
-
-            let mut preview_files: Vec<(String, f64, Option<u64>)> = Vec::new();
-            if state.merge && !ranges.is_empty() {
-                let (s0, _) = ranges[0];
-                let (_, e_last) = ranges[ranges.len() - 1];
-                let name = format_segment_output_filename(
-                    &state.output_template,
-                    stem,
-                    1,
-                    "Merged",
-                    s0,
-                    e_last,
-                )
-                .map(|n| format!("{n}{preview_ext}"))
-                .unwrap_or_else(|err| err);
-                preview_files.push((name, total_duration_sec, estimated_bytes));
-            } else {
-                for (i, &(s, e)) in ranges.iter().take(24).enumerate() {
-                    let seg_dur = (e - s).max(0.0);
-                    let seg_name = active_names
-                        .get(i)
-                        .copied()
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or("Segment");
-                    let name = format_segment_output_filename(
-                        &state.output_template,
-                        stem,
-                        i + 1,
-                        seg_name,
-                        s,
-                        e,
-                    )
-                    .map(|n| format!("{n}{preview_ext}"))
-                    .unwrap_or_else(|err| err);
-                    let est = estimated_bytes.and_then(|tot| {
-                        if total_duration_sec > 0.0 {
-                            Some(((tot as f64) * (seg_dur / total_duration_sec)).round() as u64)
-                        } else {
-                            None
-                        }
-                    });
-                    preview_files.push((name, seg_dur, est));
-                }
-            }
+            let preview_files = preview.files;
             let sample_out_name = preview_files
                 .first()
                 .map(|(n, _, _)| n.as_str())

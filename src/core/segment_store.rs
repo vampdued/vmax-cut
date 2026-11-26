@@ -319,6 +319,40 @@ impl SegmentStore {
         self.export_ranges_with_scope(media_duration, true)
     }
 
+    /// Return effective `(start_sec, end_sec, name)` tuples in exact chronological order,
+    /// honoring Keep vs. Cut mode. In Cut mode, complement ranges carry an empty name so
+    /// output templates cleanly number them (`Segment 01`, `Segment 02`, ...).
+    pub fn export_ranges_with_names(
+        &self,
+        media_duration: f64,
+        checked_only: bool,
+    ) -> Vec<(f64, f64, String)> {
+        if self.cut_mode == CutMode::Keep {
+            let mut ordered: Vec<&Segment> = self
+                .segments
+                .iter()
+                .filter(|s| !checked_only || s.enabled)
+                .collect();
+            ordered.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+            return ordered
+                .into_iter()
+                .filter(|s| s.duration() + DURATION_EPSILON >= MIN_SEGMENT_DURATION)
+                .map(|s| {
+                    (
+                        clamp_time(s.start_sec, media_duration),
+                        clamp_time(s.end_sec, media_duration),
+                        s.name.clone(),
+                    )
+                })
+                .filter(|(st, en, _)| en - st + DURATION_EPSILON >= MIN_SEGMENT_DURATION)
+                .collect();
+        }
+        self.export_ranges_with_scope(media_duration, checked_only)
+            .into_iter()
+            .map(|(st, en)| (st, en, String::new()))
+            .collect()
+    }
+
     /// Return effective `(start_sec, end_sec)` export ranges; when `checked_only` is `false`,
     /// ignores `Segment::enabled` checkboxes and targets all clips.
     pub fn export_ranges_with_scope(

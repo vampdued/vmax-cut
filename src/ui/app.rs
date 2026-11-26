@@ -1003,16 +1003,13 @@ impl VmaxCutApp {
         let Some(media) = self.media.clone() else {
             return;
         };
-        let ranges = self
+        let paired = self
             .session
-            .export_ranges_with_scope(media.duration, self.export_modal.export_checked_only);
-        let segment_names: Vec<String> = self
-            .session
-            .segments()
-            .iter()
-            .filter(|s| !self.export_modal.export_checked_only || s.enabled)
-            .map(|s| s.name.clone())
-            .collect();
+            .export_ranges_with_names(media.duration, self.export_modal.export_checked_only);
+        let (ranges, segment_names): (Vec<(f64, f64)>, Vec<String>) = paired
+            .into_iter()
+            .map(|(s, e, name)| ((s, e), name))
+            .unzip();
         let effective_out_dir = match self.settings.output_dir_mode {
             OutputDirMode::SameAsSource => "",
             OutputDirMode::Custom => &self.export_modal.output_dir,
@@ -1706,22 +1703,7 @@ impl eframe::App for VmaxCutApp {
 
         if let Some(updated_settings) = show_preferences_dialog(ctx, &mut self.prefs_modal) {
             self.settings = updated_settings;
-            self.export_modal.video_mode = self.settings.default_export_mode;
-            self.export_modal.merge = !self.settings.default_separate_export;
-            self.export_modal.snap_to_keyframes = self.settings.snap_keyframes;
-            self.export_modal.video_encoder = self.settings.default_encoder;
-            self.export_modal.crf = self.settings.default_crf;
-            self.export_modal.output_dir = match self.settings.output_dir_mode {
-                OutputDirMode::SameAsSource => String::new(),
-                OutputDirMode::Custom => self.settings.default_output_dir.clone(),
-            };
-            self.export_modal.lang_order_csv = self.settings.lang_priority.join(",");
-            self.export_modal.container_format = self.settings.default_container;
-            self.export_modal.avoid_negative_ts = self.settings.avoid_negative_ts;
-            self.export_modal.mov_faststart = self.settings.mov_faststart;
-            self.export_modal.preserve_metadata = self.settings.preserve_metadata;
-            self.export_modal.preserve_chapters = self.settings.preserve_chapters;
-            self.export_modal.conflict_policy = self.settings.conflict_policy;
+            self.export_modal.apply_settings(&self.settings);
             match save_settings(&self.settings) {
                 Ok(()) => self.set_status_toast("Settings saved."),
                 Err(e) => self.set_status_toast(format!("Could not save settings: {e}")),

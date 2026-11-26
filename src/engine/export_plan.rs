@@ -426,18 +426,126 @@ pub fn parse_lang_priority(csv: &str) -> Vec<String> {
         .collect()
 }
 
+/// Estimate output byte size proportionally from known source byte length and exported duration.
+pub fn estimate_bytes_proportional(
+    source_bytes: Option<u64>,
+    media_duration: f64,
+    export_duration: f64,
+) -> Option<u64> {
+    let src_bytes = source_bytes?;
+    if media_duration <= 0.0 || export_duration <= 0.0 {
+        return None;
+    }
+    let ratio = (export_duration / media_duration).clamp(0.0, 1.0);
+    Some((src_bytes as f64 * ratio).round() as u64)
+}
+
+/// Format an estimated byte count as human-readable `~X.XX GB` or `~X MB`.
+pub fn format_estimated_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("~{:.2} GB", b / 1e9)
+    } else {
+        format!("~{} MB", (b / 1e6).round() as u64)
+    }
+}
+
 /// Estimate output byte size proportionally from source file size and exported duration.
 pub fn estimate_output_bytes(
     input_path: &Path,
     media_duration: f64,
     export_duration: f64,
 ) -> Option<u64> {
-    if media_duration <= 0.0 || export_duration <= 0.0 {
-        return None;
-    }
     let src_bytes = std::fs::metadata(input_path).ok()?.len();
-    let ratio = (export_duration / media_duration).clamp(0.0, 1.0);
-    Some((src_bytes as f64 * ratio).round() as u64)
+    estimate_bytes_proportional(Some(src_bytes), media_duration, export_duration)
+}
+
+/// Live preview of concrete output filenames, durations, and estimated sizes shared by UI & export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportPreview {
+    pub extension: String,
+    pub files: Vec<(String, f64, Option<u64>)>,
+}
+
+/// Build an exact live export preview using the same Language Priority, extension, and filename
+/// template rules as `plan_export_jobs` so UI previews never drift from actual exports.
+#[allow(clippy::too_many_arguments)]
+pub fn build_export_preview(
+    media: &MediaInfo,
+    ranges_with_names: &[(f64, f64, String)],
+    video_mode: ExportMode,
+    container_format: ContainerFormat,
+    video_encoder: VideoEncoder,
+    audio_only: bool,
+    merge: bool,
+    output_template: &str,
+    selected_track_ids: &[usize],
+    lang_order_csv: &str,
+    total_duration_sec: f64,
+    estimated_bytes: Option<u64>,
+    max_separate_items: usize,
+) -> ExportPreview {
+    let stem = media
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    let in_ext = media
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_else(|| ".mkv".to_string());
+    let lang_prio = parse_lang_priority(lang_order_csv);
+    let selected = resolve_selected_tracks(&media.tracks, selected_track_ids, &lang_prio);
+    let extension = output_extension_for_parts(
+        video_mode,
+        container_format,
+        video_encoder,
+        audio_only,
+        selected.audio.first().map(|t| t.codec_name.as_str()),
+        &in_ext,
+    );
+
+    let mut files = Vec::new();
+    if merge && !ranges_with_names.is_empty() {
+        let s0 = ranges_with_names[0].0;
+        let e_last = ranges_with_names[ranges_with_names.len() - 1].1;
+        let tmpl = if output_template.trim().is_empty() {
+            DEFAULT_MERGED_TEMPLATE
+        } else {
+            output_template
+        };
+        let name = format_segment_output_filename(tmpl, stem, 1, "merged", s0, e_last)
+            .map(|n| format!("{n}{extension}"))
+            .unwrap_or_else(|err| err);
+        files.push((name, total_duration_sec, estimated_bytes));
+    } else {
+        let tmpl = if output_template.trim().is_empty() {
+            DEFAULT_SEPARATE_TEMPLATE
+        } else {
+            output_template
+        };
+        for (i, (s, e, seg_name)) in ranges_with_names
+            .iter()
+            .take(max_separate_items)
+            .enumerate()
+        {
+            let seg_dur = (*e - *s).max(0.0);
+            let name = format_segment_output_filename(tmpl, stem, i + 1, seg_name, *s, *e)
+                .map(|n| format!("{n}{extension}"))
+                .unwrap_or_else(|err| err);
+            let est = estimated_bytes.and_then(|tot| {
+                if total_duration_sec > 0.0 {
+                    Some(((tot as f64) * (seg_dur / total_duration_sec)).round() as u64)
+                } else {
+                    None
+                }
+            });
+            files.push((name, seg_dur, est));
+        }
+    }
+    ExportPreview { extension, files }
 }
 
 /// Inputs collected from the Export Media modal (or CLI) to build a validated `ExportJobConfig`.
