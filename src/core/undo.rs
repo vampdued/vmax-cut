@@ -54,7 +54,7 @@ impl UndoCommand {
             Self::Delete { .. } => "Delete segments",
             Self::Update { .. } => "Update segment",
             Self::Split { .. } => "Split segment",
-            Self::Merge { .. } => "Merge segments",
+            Self::Merge { .. } => "Join segments",
             Self::Replace { label, .. } => label,
             Self::SetEnabled { label, .. } => label,
             Self::Batch { label, .. } => label,

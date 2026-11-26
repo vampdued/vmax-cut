@@ -29,10 +29,7 @@ pub enum SidebarAction {
     ImportChapters,
     JumpTo(f64),
     PlaySegment(String),
-    SplitSelected,
-    MergeSelected,
     ToggleSelectedEnabled,
-    DeleteSelected,
     DeleteSegment(String),
     UpdateSegment {
         uid: String,
@@ -102,8 +99,6 @@ pub struct SidebarView<'a> {
     pub media_duration: f64,
     pub effective_export_duration: f64,
     pub cut_mode: CutMode,
-    pub can_split: bool,
-    pub join_has_gap: bool,
 }
 
 fn format_est_size(bytes: u64) -> String {
@@ -672,7 +667,7 @@ pub fn show_sidebar(
     // 3. EXACT VERTICAL RECT PARTITION: [list_rect (flex) | footer_rect (fixed)]
     // -----------------------------------------------------------------------
     let two_row_trim = ui.available_width() < 332.0;
-    let footer_h = if two_row_trim { 138.0_f32 } else { 106.0_f32 };
+    let footer_h = if two_row_trim { 104.0_f32 } else { 72.0_f32 };
     let body_size = Vec2::new(
         ui.available_width().max(200.0),
         ui.available_height().max(footer_h + 80.0),
@@ -828,7 +823,8 @@ pub fn show_sidebar(
     theme::divider_h(ui);
     ui.add_space(6.0);
 
-    // Row 1: Atomic In / Out trim groups (side-by-side >= 328px, stacked < 328px; Pin always hugs input)
+    // Row 1: Smart zero-shift slot — 1 selected: active In/Out trim; 2+ selected: Include/Exclude; 0 selected: quiet hint
+    let sel_count = selected_uids.len();
     let mut s_lost_enter = false;
     let mut e_lost_enter = false;
     let mut s_focused = false;
@@ -841,7 +837,8 @@ pub fn show_sidebar(
             (Ok(s), Ok(e)) => e <= s + 0.01,
             _ => true,
         };
-    ui.add_enabled_ui(single_selected.is_some(), |ui| {
+    if single_selected.is_some() {
+        ui.add_enabled_ui(true, |ui| {
         let row_h = theme::BTN_H_MD;
         if two_row_trim {
             let label_w = 22.0_f32;
@@ -1017,6 +1014,49 @@ pub fn show_sidebar(
             });
         }
     });
+    } else if sel_count >= 2 {
+        let all_selected_enabled = segments
+            .iter()
+            .filter(|s| selected_uids.contains(&s.uid))
+            .all(|s| s.enabled);
+        let toggle_lbl = if all_selected_enabled {
+            "Exclude"
+        } else {
+            "Include"
+        };
+        fixed_row(ui, theme::BTN_H_MD, |ui| {
+            ui.label(
+                egui::RichText::new(format!("{sel_count} selected"))
+                    .size(12.0)
+                    .strong()
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let inc_r = theme::icon_label_button_h(
+                    ui,
+                    Icon::Check,
+                    toggle_lbl,
+                    theme::BTN_H_MD,
+                    false,
+                    false,
+                    true,
+                );
+                if theme::tooltip(inc_r, "Include or exclude selected segments", Some("X"))
+                    .clicked()
+                {
+                    actions.push(SidebarAction::ToggleSelectedEnabled);
+                }
+            });
+        });
+    } else {
+        fixed_row(ui, theme::BTN_H_MD, |ui| {
+            ui.label(
+                egui::RichText::new("Select a segment to trim In/Out")
+                    .size(11.5)
+                    .color(theme::TEXT_SECONDARY),
+            );
+        });
+    }
     editor.start_has_focus = s_focused;
     editor.end_has_focus = e_focused;
     if (s_lost_enter || e_lost_enter)
@@ -1034,59 +1074,6 @@ pub fn show_sidebar(
             end_sec: e,
         });
     }
-
-    ui.add_space(6.0);
-
-    // Row 2: Flush-aligned Symmetrical Batch Actions (`Split`, `Merge`, `Toggle check` + `Trash`)
-    let sel_count = selected_uids.len();
-    fixed_row(ui, theme::BTN_H_MD, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.spacing_mut().interact_size.y = theme::BTN_H_MD;
-        let trash_reserve = theme::BTN_H_MD + 6.0;
-        let btn_w = (((ui.available_width() - trash_reserve) - 12.0) / 3.0)
-            .floor()
-            .clamp(62.0, 104.0);
-
-        let split_r = theme::icon_label_button_fixed(
-            ui,
-            Icon::Split,
-            "Split",
-            btn_w,
-            false,
-            has_media && view.can_split,
-        );
-        if theme::tooltip(split_r, "Split at playhead", Some("S")).clicked() {
-            actions.push(SidebarAction::SplitSelected);
-        }
-        let join_tip = if view.join_has_gap {
-            "Join selected segments (bridges gap)"
-        } else {
-            "Join selected segments"
-        };
-        let merge_r =
-            theme::icon_label_button_fixed(ui, Icon::Merge, "Join", btn_w, false, sel_count >= 2);
-        if theme::tooltip(merge_r, join_tip, Some("M")).clicked() {
-            actions.push(SidebarAction::MergeSelected);
-        }
-        let check_r =
-            theme::icon_label_button_fixed(ui, Icon::Check, "Check", btn_w, false, sel_count > 0);
-        if theme::tooltip(check_r, "Check or uncheck selected segments", Some("X")).clicked() {
-            actions.push(SidebarAction::ToggleSelectedEnabled);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if theme::danger_icon_button(
-                ui,
-                Icon::Trash,
-                Vec2::splat(theme::BTN_H_MD),
-                sel_count > 0,
-                "Delete selected segments (Del)",
-            )
-            .clicked()
-            {
-                actions.push(SidebarAction::DeleteSelected);
-            }
-        });
-    });
 
     // Row 3: Cut-Mode-aware Segment Summary Strip (GLOSSARY.md compliant)
     ui.add_space(6.0);

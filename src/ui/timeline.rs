@@ -1037,14 +1037,13 @@ impl TimelineState {
                     let clip_rect = seg_rect.shrink2(Vec2::new(7.0, 0.0));
                     if clip_rect.width() > 12.0 {
                         let seg_painter = ui.painter_at(clip_rect);
-                        let prefix = if !seg.enabled {
-                            "-"
+                        let label_txt = if !seg.enabled {
+                            format!("- {}", seg.name)
                         } else if cut_mode == CutMode::Cut {
-                            "×"
+                            format!("× {}", seg.name)
                         } else {
-                            "+"
+                            seg.name.clone()
                         };
-                        let label_txt = format!("{prefix} {}", seg.name);
                         seg_painter.text(
                             Pos2::new(clip_rect.left(), clip_rect.center().y),
                             Align2::LEFT_CENTER,

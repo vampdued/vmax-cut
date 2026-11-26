@@ -360,15 +360,7 @@ pub fn show_top_bar(
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("Source video");
-                    let narrow_center = center_rect.width() < 470.0;
-                    let max_name_chars = if center_rect.width() < 380.0 {
-                        16
-                    } else if narrow_center {
-                        22
-                    } else {
-                        34
-                    };
-                    let name_text = theme::truncate_middle(raw_name, max_name_chars);
+                    let narrow_center = center_rect.width() < 340.0;
                     let specs_text = if narrow_center {
                         format!("{w}×{h} · {}", info.video_codec.to_ascii_uppercase())
                     } else {
@@ -379,41 +371,26 @@ pub fn show_top_bar(
                         )
                     };
 
-                    let name_font = egui::FontId::proportional(12.5);
                     let specs_font = egui::FontId::monospace(11.5);
                     let pill_w = 88.0_f32;
-                    let name_w = ui.fonts(|f| {
-                        f.layout_no_wrap(name_text.clone(), name_font, theme::TEXT_PRIMARY)
-                            .size()
-                            .x
-                    });
                     let specs_w = ui.fonts(|f| {
                         f.layout_no_wrap(specs_text.clone(), specs_font, theme::TEXT_SECONDARY)
                             .size()
                             .x
                     });
-                    let total_w = name_w + specs_w + pill_w + 16.0;
+                    let total_w = specs_w + pill_w + 8.0;
                     let left_pad = ((center_rect.width() - total_w) * 0.5).max(0.0);
                     if left_pad > 0.0 {
                         ui.add_space(left_pad);
                     }
 
-                    let name_resp = ui.label(
-                        egui::RichText::new(&name_text)
-                            .strong()
-                            .size(12.5)
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    if raw_name != name_text {
-                        theme::tooltip(name_resp, raw_name, None);
-                    }
-
-                    ui.label(
+                    let specs_resp = ui.label(
                         egui::RichText::new(&specs_text)
                             .monospace()
                             .small()
                             .color(theme::TEXT_SECONDARY),
                     );
+                    theme::tooltip(specs_resp, raw_name, None);
 
                     let (pill_rect, pill_resp) = ui.allocate_exact_size(
                         Vec2::new(pill_w, theme::BTN_H_MD - 2.0),

@@ -69,7 +69,7 @@ pub fn show_viewport_player_strip(
 
     // Reserve full strip rect and divide into exact 3-zone bilateral symmetry (1fr / auto / 1fr)
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
-    let center_cluster_w = 214.0_f32; // 6 * 26 + 34 + 6 * 4 = 214 px
+    let center_cluster_w = 306.0_f32; // 6 * 26 + 34 + 6 * 4 + divider + 74 px KF pill
     let (left_rect, center_rect, right_rect) = if ultra_compact {
         // Guarantee full 214 px center transport and full 238 px right controls at 1024 px windows
         let right_min_w = 238.0_f32.min((total_w - center_cluster_w - 110.0).max(160.0));
@@ -264,6 +264,16 @@ pub fn show_viewport_player_strip(
             .clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpEnd));
+            }
+
+            theme::divider_v(ui, row_h);
+
+            let (prev_kf, next_kf) = theme::keyframe_stepper_pill(ui, row_h, has_media);
+            if prev_kf {
+                actions.push(TransportAction::Shortcut(ShortcutAction::PrevKeyframe));
+            }
+            if next_kf {
+                actions.push(TransportAction::Shortcut(ShortcutAction::NextKeyframe));
             }
         },
     );
@@ -474,7 +484,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
     let row_h = theme::BTN_H_LG; // 28 px flush Option B controls
 
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
-    let center_cluster_w = 344.0_f32;
+    let center_cluster_w = 268.0_f32;
     let wing_w = ((total_w - center_cluster_w) * 0.5).max(160.0);
 
     let left_rect = Rect::from_min_size(bar_rect.min, Vec2::new(wing_w, row_h));
@@ -587,14 +597,6 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             }
 
             theme::divider_v(ui, row_h);
-
-            let (prev_kf, next_kf) = theme::keyframe_stepper_pill(ui, row_h, has_media);
-            if prev_kf {
-                actions.push(TransportAction::Shortcut(ShortcutAction::PrevKeyframe));
-            }
-            if next_kf {
-                actions.push(TransportAction::Shortcut(ShortcutAction::NextKeyframe));
-            }
 
             let preview_lbl = if view.preview_active {
                 "Previewing"

@@ -1498,12 +1498,6 @@ impl eframe::App for VmaxCutApp {
                         media_duration,
                         effective_export_duration,
                         cut_mode: self.session.cut_mode(),
-                        can_split: has_media
-                            && self.session.can_split_at(
-                                self.timeline.effective_time(self.playback.time_pos),
-                                media_duration,
-                            ),
-                        join_has_gap: self.session.selected_join_has_gap(),
                     };
                     let sb_actions = show_sidebar(
                         ui,
@@ -1551,12 +1545,9 @@ impl eframe::App for VmaxCutApp {
                                 self.seek_manual_exact(t, true);
                             }
                             SidebarAction::PlaySegment(uid) => self.play_segment(&uid),
-                            SidebarAction::SplitSelected => self.split_selected(),
-                            SidebarAction::MergeSelected => self.merge_selected(),
                             SidebarAction::ToggleSelectedEnabled => {
                                 let _ = self.session.toggle_selected_enabled();
                             }
-                            SidebarAction::DeleteSelected => self.delete_selected(),
                             SidebarAction::DeleteSegment(uid) => {
                                 let _ = self.session.delete_segment_by_uid(&uid);
                             }
