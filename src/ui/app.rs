@@ -218,11 +218,6 @@ impl VmaxCutApp {
             .unwrap_or(&[])
     }
 
-    fn effective_keyframes(&self) -> &[f64] {
-        self.keyframe_index
-            .effective(self.media_keyframes_fallback())
-    }
-
     fn is_lossless_snap_active(&self) -> bool {
         KeyframeIndex::is_snap_active(self.settings.snap_keyframes, self.export_modal.video_mode)
     }
