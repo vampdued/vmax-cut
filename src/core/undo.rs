@@ -1,6 +1,6 @@
 //! Pure-Rust undo/redo stack with atomic `Batch` transactions (Audit Fix #10).
 
-use crate::core::models::Segment;
+use crate::core::models::{CutMode, Segment};
 use crate::core::segment_store::SegmentStore;
 
 #[derive(Debug, Clone)]
@@ -40,6 +40,11 @@ pub enum UndoCommand {
         states: Vec<(String, bool)>,
         previous: Vec<(String, bool)>,
     },
+    /// Switches between Keep and Cut export modes so mode changes are undoable and mark dirty.
+    SetCutMode {
+        new_mode: CutMode,
+        old_mode: CutMode,
+    },
     /// Executes/reverses multiple commands atomically in a single undo/redo step (fixes N-entry multi-color undo).
     Batch {
         label: String,
@@ -57,6 +62,7 @@ impl UndoCommand {
             Self::Merge { .. } => "Join segments",
             Self::Replace { label, .. } => label,
             Self::SetEnabled { label, .. } => label,
+            Self::SetCutMode { .. } => "Switch Keep/Cut mode",
             Self::Batch { label, .. } => label,
         }
     }
@@ -113,6 +119,9 @@ impl UndoCommand {
             } => {
                 *previous = store.apply_enabled_states(states);
             }
+            Self::SetCutMode { new_mode, .. } => {
+                store.cut_mode = *new_mode;
+            }
             Self::Batch { commands, .. } => {
                 for cmd in commands.iter_mut() {
                     cmd.redo(store)?;
@@ -157,6 +166,9 @@ impl UndoCommand {
             }
             Self::SetEnabled { previous, .. } => {
                 store.apply_enabled_states(previous);
+            }
+            Self::SetCutMode { old_mode, .. } => {
+                store.cut_mode = *old_mode;
             }
             Self::Batch { commands, .. } => {
                 for cmd in commands.iter_mut().rev() {

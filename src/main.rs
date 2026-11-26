@@ -18,7 +18,19 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut initial_path: Option<PathBuf> = None;
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--portable" {
+            config::enable_portable_cli_flag();
+        } else if initial_path.is_none() {
+            initial_path = Some(PathBuf::from(arg));
+        }
+    }
+
+    // Resolve storage mode once and sweep any orphaned export temp files from prior crashes.
+    let _ = config::storage_mode();
+    let _ = config::sweep_stale_export_temps();
+
     let title = format!("{} {}", config::APP_NAME, config::APP_VERSION);
 
     let mut viewport = egui::ViewportBuilder::default()

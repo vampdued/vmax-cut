@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use egui::{Color32, CornerRadius, Stroke, Vec2};
 
 use crate::config::{
-    AppSettings, SETTINGS_SCHEMA_VERSION, is_portable_mode, reveal_in_file_manager, settings_path,
-    ui_state_path,
+    AppSettings, SETTINGS_SCHEMA_VERSION, StorageMode, default_output_dir, default_snapshot_dir,
+    reveal_in_file_manager, settings_path, storage_mode, ui_state_path,
 };
 use crate::core::models::{
     AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportMode, MediaInfo,
@@ -100,7 +100,7 @@ impl ExportModalState {
             },
             output_dir: match settings.output_dir_mode {
                 OutputDirMode::SameAsSource => String::new(),
-                OutputDirMode::Custom => settings.default_output_dir.clone(),
+                OutputDirMode::Custom => settings.resolved_output_dir().to_string_lossy().into_owned(),
             },
             lang_order_csv: settings.lang_priority.join(","),
             selected_track_ids: selected,
@@ -132,7 +132,7 @@ impl ExportModalState {
         self.crf = settings.default_crf;
         self.output_dir = match settings.output_dir_mode {
             OutputDirMode::SameAsSource => String::new(),
-            OutputDirMode::Custom => settings.default_output_dir.clone(),
+            OutputDirMode::Custom => settings.resolved_output_dir().to_string_lossy().into_owned(),
         };
         self.lang_order_csv = settings.lang_priority.join(",");
         self.container_format = settings.default_container;
@@ -1634,6 +1634,9 @@ pub fn show_preferences_dialog(
                                         state.draft.output_dir_mode == OutputDirMode::Custom,
                                         |ui| {
                                             ui.horizontal(|ui| {
+                                                let default_out_hint = default_output_dir()
+                                                    .to_string_lossy()
+                                                    .into_owned();
                                                 theme::text_input(
                                                     ui,
                                                     &mut state.draft.default_output_dir,
@@ -1644,7 +1647,7 @@ pub fn show_preferences_dialog(
                                                             state.draft.output_dir_mode
                                                                 == OutputDirMode::Custom,
                                                         )
-                                                        .hint("Select output folder..."),
+                                                        .hint(&default_out_hint),
                                                 );
                                                 if theme::tonal_button(
                                                     ui,
@@ -1668,13 +1671,16 @@ pub fn show_preferences_dialog(
                                             .color(theme::TEXT_SECONDARY),
                                     );
                                     ui.horizontal(|ui| {
+                                        let default_snap_hint = default_snapshot_dir()
+                                            .to_string_lossy()
+                                            .into_owned();
                                         theme::text_input(
                                             ui,
                                             &mut state.draft.quick_snapshot_dir,
                                             theme::TextInputOpts::new(306.0)
                                                 .height(theme::BTN_H_MD)
                                                 .monospace()
-                                                .hint("Select snapshot folder..."),
+                                                .hint(&default_snap_hint),
                                         );
                                         if theme::tonal_button(ui, "Browse...", theme::BTN_H_MD)
                                             .clicked()
@@ -1885,10 +1891,10 @@ pub fn show_preferences_dialog(
 
                             let cfg_path = settings_path();
                             let ui_path = ui_state_path();
-                            let mode_lbl = if is_portable_mode() {
-                                "Portable mode"
-                            } else {
-                                "Standard OS config"
+                            let mode_lbl = match storage_mode() {
+                                StorageMode::Portable { .. } => "Portable mode (data/)",
+                                StorageMode::PortableFallback { .. } => "OS config (portable read-only fallback)",
+                                StorageMode::Installed => "Standard OS config",
                             };
 
                             egui::Grid::new("prefs_storage_grid")
@@ -1957,7 +1963,7 @@ pub fn show_preferences_dialog(
                             ui.add_space(10.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "Place a portable_mode file next to vmax-cut.exe (or set VMAX_CUT_PORTABLE=1) to keep settings beside the app. Export tools (FFmpeg, FFprobe, smart-media-cutter) are detected automatically from bin/ or PATH.",
+                                    "Create a data/ folder next to vmax-cut.exe (or pass --portable / set VMAX_CUT_PORTABLE=1) to keep settings, caches, and temp files beside the app. Export tools (FFmpeg, FFprobe, smart-media-cutter) are detected automatically from bin/ or PATH.",
                                 )
                                 .small()
                                 .color(theme::TEXT_DISABLED),
@@ -2292,7 +2298,11 @@ pub enum UnsavedChangesOutcome {
     Cancel,
 }
 
-pub fn show_unsaved_changes_dialog(ctx: &egui::Context, open: &mut bool) -> UnsavedChangesOutcome {
+pub fn show_unsaved_changes_dialog(
+    ctx: &egui::Context,
+    open: &mut bool,
+    pending_action_label: &str,
+) -> UnsavedChangesOutcome {
     if !*open {
         return UnsavedChangesOutcome::None;
     }
@@ -2322,7 +2332,7 @@ pub fn show_unsaved_changes_dialog(ctx: &egui::Context, open: &mut bool) -> Unsa
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        egui::RichText::new("Save your project before closing VMAX Cut?")
+                        egui::RichText::new(format!("Save your project before {pending_action_label}?"))
                             .small()
                             .color(theme::TEXT_SECONDARY),
                     );
@@ -2332,11 +2342,11 @@ pub fn show_unsaved_changes_dialog(ctx: &egui::Context, open: &mut bool) -> Unsa
             theme::divider_h(ui);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if theme::danger_tonal_button(ui, "Discard & close", theme::BTN_H_LG).clicked() {
+                if theme::danger_tonal_button(ui, "Discard", theme::BTN_H_LG).clicked() {
                     outcome = UnsavedChangesOutcome::DiscardAndClose;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::primary_button(ui, "Save & close").clicked() {
+                    if theme::primary_button(ui, "Save & continue").clicked() {
                         outcome = UnsavedChangesOutcome::SaveAndClose;
                     }
                     if theme::tonal_button(ui, "Cancel", theme::BTN_H_LG).clicked() {

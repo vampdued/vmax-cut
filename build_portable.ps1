@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
     Build a portable Windows release of VMAX Cut v3 (Rust).
-    Bundles vmax-cut.exe + libmpv-2.dll; uses ffmpeg/ffprobe (and optional smart-media-cutter)
-    from PATH or an optional sibling bin/ directory.
+    Bundles vmax-cut.exe + libmpv-2.dll + a self-contained data/ folder; uses ffmpeg/ffprobe
+    (and optional smart-media-cutter) from PATH or an optional sibling bin/ directory.
 .EXAMPLE
     .\build_portable.ps1 -Clean
 #>
@@ -33,10 +33,10 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
 
 Write-Host "[3/4] Staging portable folder at $StageDir..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "data") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "assets\brand") | Out-Null
 
 Copy-Item (Join-Path $PSScriptRoot "target\release\vmax-cut.exe") $StageDir -Force
-New-Item -ItemType File -Force -Path (Join-Path $StageDir "portable_mode") | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "assets\brand\*") (Join-Path $StageDir "assets\brand\") -Force
 Copy-Item (Join-Path $PSScriptRoot "README.md") $StageDir -Force
 

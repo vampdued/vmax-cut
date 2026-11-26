@@ -7,10 +7,12 @@
 //! - `ExportMode::Ffv1`: archival lossless FFV1 (level 3, GOP=1) + lossless FLAC.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use uuid::Uuid;
@@ -54,6 +56,95 @@ fn run_export_job(
 }
 
 /// Headless entrypoint for executing any export mode (`Copy`, `SmartCut`, `ReEncode`, `Ffv1`).
+/// RAII sibling `.part` output staging guard.
+/// Writes to `.<stem>.<uuid>.part.<ext>` in the target directory (preserving container extension
+/// for FFmpeg auto-detection) and atomically renames into `final_path` only on success, so
+/// canceling or failing in `ConflictPolicy::Overwrite` mode never destroys an existing file.
+struct StagedOutput {
+    final_path: PathBuf,
+    part_path: PathBuf,
+    committed: bool,
+}
+
+impl StagedOutput {
+    fn new(final_path: &Path) -> Self {
+        let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
+        let stem = final_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("output");
+        let ext = final_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let tag = &Uuid::new_v4().simple().to_string()[..8];
+        let part_path = parent.join(format!(".{stem}.{tag}.part{ext}"));
+        Self {
+            final_path: final_path.to_path_buf(),
+            part_path,
+            committed: false,
+        }
+    }
+
+    fn part_path(&self) -> &Path {
+        &self.part_path
+    }
+
+    fn commit(mut self) -> Result<PathBuf, String> {
+        let mut delay_ms = 20u64;
+        for attempt in 0..6 {
+            match fs::rename(&self.part_path, &self.final_path) {
+                Ok(()) => {
+                    self.committed = true;
+                    return Ok(self.final_path.clone());
+                }
+                Err(err) => {
+                    let retryable = err.kind() == io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(32)
+                        || err.raw_os_error() == Some(5);
+                    if retryable && attempt < 5 {
+                        thread::sleep(Duration::from_millis(delay_ms));
+                        delay_ms *= 2;
+                        continue;
+                    }
+                    return Err(format!(
+                        "Export finished but could not move output to {}: {err}",
+                        self.final_path.display()
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "Export finished but could not move output to {}.",
+            self.final_path.display()
+        ))
+    }
+}
+
+impl Drop for StagedOutput {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.part_path);
+        }
+    }
+}
+
+/// RAII temporary directory guard that always removes the directory on drop (including cancel/error).
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 pub fn run_export_job_headless(
     cfg: &ExportJobConfig,
     cancel: &AtomicBool,
@@ -111,10 +202,11 @@ pub fn run_export_job_headless(
             send_progress(overall.clamp(0.0, 0.99), msg);
         };
 
+        let staged = StagedOutput::new(&job.output_path);
         let res = match cfg.video_mode {
             ExportMode::Copy => run_cli_copy_file(
                 cfg,
-                &job.output_path,
+                staged.part_path(),
                 &job.ranges,
                 &selected.audio,
                 &selected.subtitles,
@@ -123,7 +215,7 @@ pub fn run_export_job_headless(
             ),
             ExportMode::ReEncode | ExportMode::Ffv1 => run_cli_transcode_file(
                 cfg,
-                &job.output_path,
+                staged.part_path(),
                 &job.ranges,
                 crop_rect,
                 &selected.audio,
@@ -134,7 +226,7 @@ pub fn run_export_job_headless(
             ExportMode::SmartCut => run_smart_cut_job(
                 smart_cut_bin.as_ref().expect("validated smart cut binary"),
                 cfg,
-                &job.output_path,
+                staged.part_path(),
                 &job.ranges,
                 &selected.audio,
                 &selected.subtitles,
@@ -143,11 +235,9 @@ pub fn run_export_job_headless(
             ),
         };
 
-        if let Err(err) = res {
-            let _ = fs::remove_file(&job.output_path);
-            return Err(err);
-        }
-        produced.push(job.output_path);
+        res?;
+        let final_path = staged.commit()?;
+        produced.push(final_path);
     }
 
     send_progress(1.0, "Export complete.".to_string());
@@ -223,9 +313,12 @@ fn run_cli_copy_file(
         });
     }
 
-    // Multi-segment merge via local OS temp dir + FFmpeg concat demuxer (avoids cloud-dir temp churn)
-    let tmp_dir = std::env::temp_dir().join(format!("vmax_concat_{}", Uuid::new_v4().simple()));
-    fs::create_dir_all(&tmp_dir).map_err(|e| format!("Couldn't create temp folder: {e}"))?;
+    // Multi-segment merge via isolated temp dir + FFmpeg concat demuxer (RAII cleanup on drop)
+    let tmp_guard = TempDirGuard(
+        crate::config::export_temp_dir().join(format!("vmax_concat_{}", Uuid::new_v4().simple())),
+    );
+    let tmp_dir = tmp_guard.path();
+    fs::create_dir_all(tmp_dir).map_err(|e| format!("Couldn't create temp folder: {e}"))?;
     let ext = output_path
         .extension()
         .and_then(|e| e.to_str())
@@ -309,7 +402,7 @@ fn run_cli_copy_file(
         })
     })();
 
-    let _ = fs::remove_dir_all(&tmp_dir);
+    drop(tmp_guard);
     run_res
 }
 

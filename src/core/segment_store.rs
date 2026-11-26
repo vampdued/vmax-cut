@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -52,10 +52,70 @@ struct ProjectFile {
     #[serde(default = "default_app_name")]
     app: String,
     video_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video_rel_path: Option<String>,
     #[serde(default)]
     cut_mode: CutMode,
     #[serde(default)]
     segments: Vec<SegmentRecord>,
+}
+
+/// Result of loading a `.json` project file, including resolved video path, existence flag,
+/// and any legacy v1 frame-only records that need exact FPS recomputation after probing.
+#[derive(Debug, Clone)]
+pub struct LoadedProject {
+    pub video_path: PathBuf,
+    pub video_exists: bool,
+    pub cut_mode: CutMode,
+    pub segments: Vec<Segment>,
+    pub v1_frame_records: Option<Vec<SegmentRecord>>,
+}
+
+/// Compute a portable POSIX-style relative path from `base_dir` to `target` when both share
+/// the same root/drive prefix; returns `None` across different drives or mixed path roots.
+pub fn compute_relative_path(base_dir: &Path, target: &Path) -> Option<String> {
+    let base_comps: Vec<Component<'_>> = base_dir.components().collect();
+    let target_comps: Vec<Component<'_>> = target.components().collect();
+    if base_comps.is_empty() || target_comps.is_empty() {
+        return None;
+    }
+    match (base_comps.first(), target_comps.first()) {
+        (Some(Component::Prefix(a)), Some(Component::Prefix(b))) if a != b => return None,
+        (Some(Component::Prefix(_)), _) | (_, Some(Component::Prefix(_))) => {
+            if base_comps.first() != target_comps.first() {
+                return None;
+            }
+        }
+        (Some(Component::RootDir), Some(Component::RootDir)) => {}
+        (Some(Component::RootDir), _) | (_, Some(Component::RootDir)) => return None,
+        _ => {}
+    }
+
+    let mut common = 0usize;
+    while common < base_comps.len()
+        && common < target_comps.len()
+        && base_comps[common] == target_comps[common]
+    {
+        common += 1;
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    for comp in &base_comps[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            parts.push("..".to_string());
+        }
+    }
+    for comp in &target_comps[common..] {
+        match comp {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => parts.push("..".to_string()),
+            _ => {}
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
 }
 
 fn default_schema_version() -> u32 {
@@ -413,30 +473,66 @@ impl SegmentStore {
     }
 
     pub fn save_project_json(&self, path: &Path, video_path: &Path) -> Result<(), String> {
+        let video_rel_path = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .and_then(|dir| compute_relative_path(dir, video_path));
         let payload = ProjectFile {
             schema_version: PROJECT_SCHEMA_VERSION,
             app: "VMAX Cut".to_string(),
             video_path: video_path.to_string_lossy().into_owned(),
+            video_rel_path,
             cut_mode: self.cut_mode,
             segments: self.segments.iter().map(Segment::to_record).collect(),
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| format!("Failed to serialize project: {e}"))?;
-        fs::write(path, json).map_err(|e| format!("Failed to save project: {e}"))
+        crate::config::atomic_write_string(path, &json)
+            .map_err(|e| format!("Failed to save project: {e}"))
     }
 
-    pub fn load_project_json(
-        path: &Path,
-        fallback_fps: f64,
-    ) -> Result<(String, CutMode, Vec<Segment>), String> {
+    pub fn load_project_json(path: &Path, fallback_fps: f64) -> Result<LoadedProject, String> {
         let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read project: {e}"))?;
         let parsed: ProjectFile =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid project JSON: {e}"))?;
+
+        let has_v1_frames = parsed
+            .segments
+            .iter()
+            .any(|r| r.start_sec.is_none() && r.start_frame.is_some());
         let mut segments = Vec::with_capacity(parsed.segments.len());
         for rec in &parsed.segments {
             segments.push(Segment::from_record(rec, fallback_fps)?);
         }
-        Ok((parsed.video_path, parsed.cut_mode, segments))
+
+        let abs_candidate = PathBuf::from(&parsed.video_path);
+        let rel_candidate = parsed.video_rel_path.as_deref().and_then(|rel| {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|dir| dir.join(rel))
+        });
+
+        let (resolved_path, video_exists) = if let Some(ref rel_p) = rel_candidate
+            && rel_p.exists()
+        {
+            (rel_p.clone(), true)
+        } else if abs_candidate.exists() {
+            (abs_candidate, true)
+        } else {
+            (abs_candidate, false)
+        };
+
+        Ok(LoadedProject {
+            video_path: resolved_path,
+            video_exists,
+            cut_mode: parsed.cut_mode,
+            segments,
+            v1_frame_records: if has_v1_frames {
+                Some(parsed.segments)
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -543,12 +639,12 @@ mod tests {
             .save_project_json(&tmp, Path::new("clip.mp4"))
             .unwrap();
 
-        let (vid, mode, loaded) = SegmentStore::load_project_json(&tmp, 0.0).unwrap();
+        let loaded_proj = SegmentStore::load_project_json(&tmp, 0.0).unwrap();
         let _ = fs::remove_file(&tmp);
-        assert_eq!(vid, "clip.mp4");
-        assert_eq!(mode, CutMode::Keep);
-        assert_eq!(loaded.len(), 1);
-        assert!((loaded[0].start_sec - 1.5).abs() < 1e-6);
+        assert_eq!(loaded_proj.video_path, PathBuf::from("clip.mp4"));
+        assert_eq!(loaded_proj.cut_mode, CutMode::Keep);
+        assert_eq!(loaded_proj.segments.len(), 1);
+        assert!((loaded_proj.segments[0].start_sec - 1.5).abs() < 1e-6);
 
         // Legacy v1 frame-based migration
         let legacy_rec = SegmentRecord {

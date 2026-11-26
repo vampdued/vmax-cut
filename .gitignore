@@ -25,7 +25,7 @@ crash.dmp
 
 # Portable releases & archives
 *.zip
-portable_mode
+/data/
 
 # Local test & inspection outputs
 /test-output/

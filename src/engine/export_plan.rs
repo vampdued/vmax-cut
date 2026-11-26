@@ -219,7 +219,7 @@ pub struct TempChapterFile {
 impl TempChapterFile {
     pub fn create(ranges: &[(f64, f64)], names: &[String]) -> Result<Self, String> {
         let meta = build_ffmetadata_chapters(ranges, names);
-        let path = std::env::temp_dir().join(format!("vmax_ch_{}.ffmeta", Uuid::new_v4().simple()));
+        let path = crate::config::export_temp_dir().join(format!("vmax_ch_{}.ffmeta", Uuid::new_v4().simple()));
         fs::write(&path, meta)
             .map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
         Ok(Self { path })
@@ -265,7 +265,23 @@ pub fn build_ffmetadata_chapters(ranges: &[(f64, f64)], names: &[String]) -> Str
 
 /// Resolve output path conflicts: `AutoRename` appends `_1`, `_2`, ... when a file exists.
 pub fn resolve_non_conflicting_path(path: PathBuf, policy: ConflictPolicy) -> PathBuf {
-    if policy == ConflictPolicy::Overwrite || !path.exists() {
+    let mut empty = HashSet::new();
+    resolve_non_conflicting_path_with_reserved(path, policy, &mut empty)
+}
+
+/// Resolve both on-disk conflicts (according to `policy`) and intra-batch collisions against
+/// `reserved` paths already claimed by earlier jobs in the same export batch.
+fn resolve_non_conflicting_path_with_reserved(
+    path: PathBuf,
+    policy: ConflictPolicy,
+    reserved: &mut HashSet<String>,
+) -> PathBuf {
+    let key_for = |p: &Path| p.to_string_lossy().to_ascii_lowercase();
+    let blocked = |p: &Path, reserved: &HashSet<String>| {
+        reserved.contains(&key_for(p)) || (policy != ConflictPolicy::Overwrite && p.exists())
+    };
+    if !blocked(&path, reserved) {
+        reserved.insert(key_for(&path));
         return path;
     }
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -280,10 +296,12 @@ pub fn resolve_non_conflicting_path(path: PathBuf, policy: ConflictPolicy) -> Pa
         .unwrap_or_default();
     for n in 1..10_000 {
         let candidate = parent.join(format!("{stem}_{n}{ext}"));
-        if !candidate.exists() {
+        if !blocked(&candidate, reserved) {
+            reserved.insert(key_for(&candidate));
             return candidate;
         }
     }
+    reserved.insert(key_for(&path));
     path
 }
 
@@ -433,6 +451,7 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         }]
     } else {
         let mut list = Vec::with_capacity(resolved_segments.len());
+        let mut reserved_paths: HashSet<String> = HashSet::with_capacity(resolved_segments.len());
         let tmpl = if cfg.output_template.trim().is_empty() {
             DEFAULT_SEPARATE_TEMPLATE
         } else {
@@ -441,9 +460,10 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         for (idx, &(s, e)) in resolved_segments.iter().enumerate() {
             let seg_name = cfg.segment_names.get(idx).map(String::as_str).unwrap_or("");
             let stem = format_segment_output_filename(tmpl, input_stem, idx + 1, seg_name, s, e)?;
-            let out_path = resolve_non_conflicting_path(
+            let out_path = resolve_non_conflicting_path_with_reserved(
                 out_dir.join(format!("{stem}{out_ext}")),
                 cfg.conflict_policy,
+                &mut reserved_paths,
             );
             list.push(PlannedOutputJob {
                 output_path: out_path,

@@ -355,3 +355,129 @@ fn test_libmpv_engine_init_and_load_smoke() {
     engine.seek_exact(2.0);
     engine.drain_events();
 }
+
+#[test]
+fn test_portable_relative_project_path_survives_folder_move() {
+    let base = tempfile::TempDir::new().unwrap();
+    let folder_a = base.path().join("drive_e");
+    let folder_b = base.path().join("drive_f");
+    std::fs::create_dir_all(&folder_a).unwrap();
+    std::fs::create_dir_all(&folder_b).unwrap();
+
+    let video_a = folder_a.join("demo.mp4");
+    std::fs::write(&video_a, b"fake video").unwrap();
+    let project_a = folder_a.join("demo.json");
+
+    let mut store = vmax_cut::core::segment_store::SegmentStore::new();
+    store
+        .add(Segment::new(1.0, 5.0, "#2F5BFF", "Part 1"), None)
+        .unwrap();
+    store.save_project_json(&project_a, &video_a).unwrap();
+
+    // Move both files to another directory (simulating USB drive-letter change E: -> F:)
+    let video_b = folder_b.join("demo.mp4");
+    let project_b = folder_b.join("demo.json");
+    std::fs::rename(&video_a, &video_b).unwrap();
+    std::fs::rename(&project_a, &project_b).unwrap();
+
+    let loaded = vmax_cut::core::segment_store::SegmentStore::load_project_json(&project_b, 30.0)
+        .expect("load moved project");
+    assert!(loaded.video_exists, "relative video_rel_path must resolve after folder move");
+    assert_eq!(loaded.video_path, video_b);
+    assert_eq!(loaded.segments.len(), 1);
+}
+
+#[test]
+fn test_set_cut_mode_marks_session_dirty_and_is_undoable() {
+    let mut session = vmax_cut::core::session::EditingSession::new();
+    assert!(!session.is_dirty());
+    assert_eq!(session.cut_mode(), CutMode::Keep);
+
+    session.set_cut_mode(CutMode::Cut);
+    assert!(session.is_dirty(), "switching Keep -> Cut must mark session dirty");
+    assert_eq!(session.cut_mode(), CutMode::Cut);
+
+    session.undo().unwrap();
+    assert_eq!(session.cut_mode(), CutMode::Keep);
+    assert!(!session.is_dirty(), "undoing back to clean state clears dirty");
+
+    session.redo().unwrap();
+    assert_eq!(session.cut_mode(), CutMode::Cut);
+    assert!(session.is_dirty());
+}
+
+#[test]
+fn test_cold_loaded_v1_project_recomputes_fps_after_probe() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let project_path = dir.path().join("legacy_v1.json");
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "video_path": "clip_60fps.mp4",
+        "cut_mode": "keep",
+        "segments": [
+            { "start_frame": 120, "end_frame": 300, "name": "Intro" }
+        ]
+    }"#;
+    std::fs::write(&project_path, legacy_json).unwrap();
+
+    let mut session = vmax_cut::core::session::EditingSession::new();
+    let _ = session.load_project_from_file(&project_path, 30.0).unwrap();
+    // Initially computed at fallback 30 fps (4.0s .. 10.0s)
+    assert!((session.segments()[0].start_sec - 4.0).abs() < 1e-6);
+
+    // Once ffprobe resolves real 60 fps, timestamps recompute to 2.0s .. 5.0s
+    assert!(session.resolve_pending_v1_fps(60.0));
+    assert!((session.segments()[0].start_sec - 2.0).abs() < 1e-6);
+    assert!((session.segments()[0].end_sec - 5.0).abs() < 1e-6);
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn test_plan_export_jobs_deduplicates_intra_batch_filename_collisions() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let media = MediaInfo {
+        path: dir.path().join("source.mp4"),
+        duration: 30.0,
+        avg_fps: 30.0,
+        r_fps: 30.0,
+        is_vfr: false,
+        width: 1920,
+        height: 1080,
+        video_codec: "h264".into(),
+        video_profile: "High".into(),
+        tracks: Vec::new(),
+        chapters: Vec::new(),
+        keyframes: vec![0.0, 10.0, 20.0],
+        file_size_bytes: None,
+    };
+    let cfg = vmax_cut::core::models::ExportJobConfig {
+        media: std::sync::Arc::new(media),
+        segments: vec![(0.0, 5.0), (10.0, 15.0)],
+        segment_names: vec!["Highlight".into(), "Highlight".into()],
+        video_mode: vmax_cut::core::models::ExportMode::Copy,
+        video_encoder: vmax_cut::core::models::VideoEncoder::Libx264,
+        crf: 18,
+        merge: false,
+        autocrop: false,
+        snap_to_keyframes: false,
+        output_file: None,
+        output_dir: Some(dir.path().to_path_buf()),
+        output_template: "{segment_name}".into(),
+        lang_priority: Vec::new(),
+        selected_track_ids: Vec::new(),
+        container_format: vmax_cut::core::models::ContainerFormat::KeepSource,
+        avoid_negative_ts: vmax_cut::core::models::AvoidNegativeTs::MakeZero,
+        mov_faststart: true,
+        preserve_metadata: true,
+        preserve_chapters: true,
+        segments_to_chapters: false,
+        conflict_policy: vmax_cut::core::models::ConflictPolicy::Overwrite,
+        audio_only: false,
+    };
+    let (_out_dir, jobs) = vmax_cut::engine::export_plan::plan_export_jobs(&cfg).unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_ne!(
+        jobs[0].output_path, jobs[1].output_path,
+        "intra-batch duplicate filenames must be deduplicated even under Overwrite policy"
+    );
+}

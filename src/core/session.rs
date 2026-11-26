@@ -7,7 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::core::models::{ChapterInfo, CutMode, Segment};
+use crate::core::models::{ChapterInfo, CutMode, Segment, SegmentRecord};
 use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 
 const DURATION_EPSILON: f64 = 1e-6;
@@ -32,6 +32,7 @@ pub struct EditingSession {
     pending_in: Option<f64>,
     playback_queue: VecDeque<(f64, f64)>,
     current_project_path: Option<PathBuf>,
+    pending_v1_records: Option<Vec<SegmentRecord>>,
 }
 
 impl EditingSession {
@@ -46,6 +47,7 @@ impl EditingSession {
         self.playback_queue.clear();
         if clear_segments {
             self.current_project_path = None;
+            self.pending_v1_records = None;
             self.store.clear();
             self.undo.clear();
             self.selected_uids.clear();
@@ -58,7 +60,17 @@ impl EditingSession {
     }
 
     pub fn set_cut_mode(&mut self, mode: CutMode) {
-        self.store.cut_mode = mode;
+        let old_mode = self.store.cut_mode;
+        if old_mode == mode {
+            return;
+        }
+        let _ = self.undo.push(
+            UndoCommand::SetCutMode {
+                new_mode: mode,
+                old_mode,
+            },
+            &mut self.store,
+        );
     }
 
     pub fn segments(&self) -> &[Segment] {
@@ -271,23 +283,48 @@ impl EditingSession {
         )
     }
 
-    /// Load a VMAX Cut JSON project file, replacing segments and returning the referenced video path.
+    /// Load a VMAX Cut JSON project file, replacing segments and returning `(video_path, video_exists)`.
     pub fn load_project_from_file(
         &mut self,
         path: &Path,
         fallback_fps: f64,
-    ) -> Result<PathBuf, String> {
-        let (video_path, cut_mode, segments) = SegmentStore::load_project_json(path, fallback_fps)?;
+    ) -> Result<(PathBuf, bool), String> {
+        let loaded = SegmentStore::load_project_json(path, fallback_fps)?;
         self.current_project_path = Some(path.to_path_buf());
+        self.pending_v1_records = loaded.v1_frame_records;
         self.pending_in = None;
         self.playback_queue.clear();
-        self.store.cut_mode = cut_mode;
-        self.store.replace_all(segments);
+        self.store.cut_mode = loaded.cut_mode;
+        self.store.replace_all(loaded.segments);
         self.undo.clear();
         self.undo.mark_clean();
         self.selected_uids.clear();
         self.selection_anchor_uid = None;
-        Ok(PathBuf::from(video_path))
+        Ok((loaded.video_path, loaded.video_exists))
+    }
+
+    /// Recompute timestamps for cold-loaded legacy v1 frame-based projects once `ffprobe` returns
+    /// the real average FPS of the source video.
+    pub fn resolve_pending_v1_fps(&mut self, probed_fps: f64) -> bool {
+        let Some(records) = self.pending_v1_records.take() else {
+            return false;
+        };
+        if !probed_fps.is_finite() || probed_fps <= 0.0 {
+            return false;
+        }
+        let mut recomputed = Vec::with_capacity(records.len());
+        for rec in &records {
+            if let Ok(seg) = Segment::from_record(rec, probed_fps) {
+                recomputed.push(seg);
+            }
+        }
+        if recomputed.len() == records.len() {
+            self.store.replace_all(recomputed);
+            self.undo.clear();
+            self.undo.mark_clean();
+            return true;
+        }
+        false
     }
 
     /// Save the current project JSON and mark the undo stack clean.

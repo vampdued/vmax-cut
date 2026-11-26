@@ -63,13 +63,25 @@ pub fn run_smart_cut_job(
         .collect::<Vec<_>>()
         .join(",");
 
+    struct TempFileGuard(PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let _sc_temp_guard: Option<TempFileGuard>;
     let sc_target = if needs_track_remux {
         let ext = output_path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("mkv");
-        std::env::temp_dir().join(format!("vmax_sc_tmp_{}.{ext}", Uuid::new_v4().simple()))
+        let tmp = crate::config::export_temp_dir()
+            .join(format!("vmax_sc_tmp_{}.{ext}", Uuid::new_v4().simple()));
+        _sc_temp_guard = Some(TempFileGuard(tmp.clone()));
+        tmp
     } else {
+        _sc_temp_guard = None;
         output_path.to_path_buf()
     };
 
@@ -82,7 +94,6 @@ pub fn run_smart_cut_job(
 
     let out = run_cancellable_command(binary, &args, cancel, "Export canceled.")?;
     if !out.status.success() {
-        let _ = fs::remove_file(&sc_target);
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("Smart Cut failed: {}", tail_error(&err)));
     }
@@ -94,7 +105,7 @@ pub fn run_smart_cut_job(
         } else {
             None
         };
-        let remux_res = remux_selected_tracks(
+        remux_selected_tracks(
             cfg,
             &sc_target,
             output_path,
@@ -102,9 +113,7 @@ pub fn run_smart_cut_job(
             selected_subs,
             chapter_file.as_ref().map(TempChapterFile::path),
             cancel,
-        );
-        let _ = fs::remove_file(&sc_target);
-        remux_res?;
+        )?;
     }
 
     on_progress(1.0, "Smart Cut segment complete.".to_string());
