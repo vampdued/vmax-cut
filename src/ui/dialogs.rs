@@ -1166,7 +1166,7 @@ pub fn show_export_dialog(
             // ------------------------------------------------------------
             theme::locked_panel(ui, right_rect, 12.0, |ui| {
                 let [files_zone, summary_zone, cmd_zone] =
-                    theme::split_v(ui.max_rect(), [-1.0, 128.0, 122.0], 8.0);
+                    theme::split_v(ui.max_rect(), [-1.0, 124.0, 138.0], 8.0);
                 let mut files_ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(files_zone)

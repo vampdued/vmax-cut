@@ -69,10 +69,10 @@ pub fn show_viewport_player_strip(
 
     // Reserve full strip rect and divide into exact 3-zone bilateral symmetry (1fr / auto / 1fr)
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
-    let center_cluster_w = 306.0_f32; // 6 * 26 + 34 + 6 * 4 + divider + 74 px KF pill
+    let center_cluster_w = if ultra_compact { 222.0_f32 } else { 306.0_f32 };
     let (left_rect, center_rect, right_rect) = if ultra_compact {
-        // Compact right cluster ("AV" popover, no volume slider) fits cleanly in ~196 px
-        let right_min_w = 198.0_f32.min((total_w - center_cluster_w - 104.0).max(160.0));
+        // Hide < KF > pill below 700 px (Alt+Left/Right stay active) to guarantee zero overlap
+        let right_min_w = 244.0_f32.min((total_w - center_cluster_w - 104.0).max(180.0));
         let [l, c, r] = theme::split_h(bar_rect, [-1.0, center_cluster_w, right_min_w], 8.0);
         (l, c, r)
     } else {
@@ -286,14 +286,16 @@ pub fn show_viewport_player_strip(
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpEnd));
             }
 
-            theme::divider_v(ui, row_h);
+            if !ultra_compact {
+                theme::divider_v(ui, row_h);
 
-            let (prev_kf, next_kf) = theme::keyframe_stepper_pill(ui, row_h, has_media);
-            if prev_kf {
-                actions.push(TransportAction::Shortcut(ShortcutAction::PrevKeyframe));
-            }
-            if next_kf {
-                actions.push(TransportAction::Shortcut(ShortcutAction::NextKeyframe));
+                let (prev_kf, next_kf) = theme::keyframe_stepper_pill(ui, row_h, has_media);
+                if prev_kf {
+                    actions.push(TransportAction::Shortcut(ShortcutAction::PrevKeyframe));
+                }
+                if next_kf {
+                    actions.push(TransportAction::Shortcut(ShortcutAction::NextKeyframe));
+                }
             }
         },
     );
