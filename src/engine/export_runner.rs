@@ -19,12 +19,13 @@ use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo, VideoEncoder};
 use crate::engine::WorkerMessage;
 use crate::engine::cli_tools::run_ffmpeg_with_progress;
 use crate::engine::export_plan::{
-    build_ffmetadata_chapters, plan_export_jobs, push_common_remux_flags, resolve_selected_tracks,
+    TempChapterFile, is_mp4_like_path, plan_export_jobs, push_common_remux_flags,
+    resolve_selected_tracks,
 };
 use crate::engine::probe::{
     CropRect, detect_black_bars_cancellable, find_preceding_keyframe_cancellable,
 };
-use crate::engine::smart_cut::run_smart_cut_export;
+use crate::engine::smart_cut::{run_smart_cut_job, validate_smart_cut};
 
 pub fn spawn_export_worker(
     config: ExportJobConfig,
@@ -62,9 +63,11 @@ pub fn run_export_job_headless(
         return Err("No segments to export.".to_string());
     }
 
-    if cfg.video_mode == ExportMode::SmartCut {
-        return run_smart_cut_export(cfg, cancel, &send_progress);
-    }
+    let smart_cut_bin = if cfg.video_mode == ExportMode::SmartCut {
+        Some(validate_smart_cut(cfg)?)
+    } else {
+        None
+    };
 
     let crop_rect =
         if cfg.autocrop && matches!(cfg.video_mode, ExportMode::ReEncode | ExportMode::Ffv1) {
@@ -128,7 +131,16 @@ pub fn run_export_job_headless(
                 cancel,
                 &job_progress,
             ),
-            ExportMode::SmartCut => unreachable!(),
+            ExportMode::SmartCut => run_smart_cut_job(
+                smart_cut_bin.as_deref().expect("validated smart cut binary"),
+                cfg,
+                &job.output_path,
+                &job.ranges,
+                &selected.audio,
+                &selected.subtitles,
+                cancel,
+                &job_progress,
+            ),
         };
 
         if let Err(err) = res {
@@ -188,14 +200,7 @@ fn run_cli_copy_file(
     on_progress: &impl Fn(f32, String),
 ) -> Result<(), String> {
     let input_str = cfg.media.path.to_string_lossy().into_owned();
-    let is_mp4 = output_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| {
-            e.eq_ignore_ascii_case("mp4")
-                || e.eq_ignore_ascii_case("mov")
-                || e.eq_ignore_ascii_case("m4a")
-        });
+    let is_mp4 = is_mp4_like_path(output_path);
 
     if ranges.len() == 1 {
         let (s, e) = ranges[0];
@@ -268,12 +273,8 @@ fn run_cli_copy_file(
         fs::write(&list_path, &concat_list)
             .map_err(|e| format!("Couldn't prepare merged export file list: {e}"))?;
 
-        let chapter_meta_path = if cfg.merge && cfg.segments_to_chapters {
-            let meta = build_ffmetadata_chapters(ranges, &cfg.segment_names);
-            let meta_path = tmp_dir.join("chapters.ffmeta");
-            fs::write(&meta_path, meta)
-                .map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
-            Some(meta_path)
+        let chapter_file = if cfg.merge && cfg.segments_to_chapters {
+            Some(TempChapterFile::create(ranges, &cfg.segment_names)?)
         } else {
             None
         };
@@ -288,9 +289,9 @@ fn run_cli_copy_file(
             "-i".to_string(),
             list_path.to_string_lossy().into_owned(),
         ];
-        let chapter_idx = if let Some(ref mp) = chapter_meta_path {
+        let chapter_idx = if let Some(ref ch) = chapter_file {
             concat_args.push("-i".to_string());
-            concat_args.push(mp.to_string_lossy().into_owned());
+            concat_args.push(ch.path().to_string_lossy().into_owned());
             Some(1usize)
         } else {
             None
@@ -328,14 +329,7 @@ fn run_cli_transcode_file(
     let crf = cfg.crf;
     let audio_only = cfg.audio_only;
     let input_str = cfg.media.path.to_string_lossy().into_owned();
-    let is_mp4 = output_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| {
-            e.eq_ignore_ascii_case("mp4")
-                || e.eq_ignore_ascii_case("mov")
-                || e.eq_ignore_ascii_case("m4a")
-        });
+    let is_mp4 = is_mp4_like_path(output_path);
     let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum();
     let n = ranges.len();
     let a_count = selected_audio.len();
@@ -356,17 +350,15 @@ fn run_cli_transcode_file(
         args.push(input_str.clone());
     }
 
-    let chapter_meta_file = if cfg.merge && cfg.segments_to_chapters && n > 1 {
-        let meta = build_ffmetadata_chapters(ranges, &cfg.segment_names);
-        let p = std::env::temp_dir().join(format!("vmax_ch_{}.ffmeta", Uuid::new_v4().simple()));
-        fs::write(&p, meta).map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
+    let chapter_file = if cfg.merge && cfg.segments_to_chapters && n > 1 {
+        let ch = TempChapterFile::create(ranges, &cfg.segment_names)?;
         args.push("-i".to_string());
-        args.push(p.to_string_lossy().into_owned());
-        Some(p)
+        args.push(ch.path().to_string_lossy().into_owned());
+        Some(ch)
     } else {
         None
     };
-    let chapter_idx = chapter_meta_file.as_ref().map(|_| n);
+    let chapter_idx = chapter_file.as_ref().map(|_| n);
 
     let mut fg = String::new();
     let crop_expr = crop
@@ -521,11 +513,7 @@ fn run_cli_transcode_file(
     } else {
         "Re-encoding segments..."
     };
-    let res = run_ffmpeg_with_progress(&args, total_dur, cancel, &|f| {
+    run_ffmpeg_with_progress(&args, total_dur, cancel, &|f| {
         on_progress(f, label.to_string());
-    });
-    if let Some(p) = chapter_meta_file {
-        let _ = fs::remove_file(p);
-    }
-    res
+    })
 }

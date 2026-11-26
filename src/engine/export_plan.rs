@@ -3,7 +3,9 @@
 //! merge-vs-separate job expansion.
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 use std::sync::Arc;
 
 use crate::core::models::{
@@ -195,6 +197,42 @@ pub fn push_common_remux_flags(
     if is_mp4 && cfg.mov_faststart {
         args.push("-movflags".to_string());
         args.push("+faststart".to_string());
+    }
+}
+
+/// Return true if `path` uses an MP4/QuickTime container that supports `-movflags +faststart`.
+pub fn is_mp4_like_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            e.eq_ignore_ascii_case("mp4")
+                || e.eq_ignore_ascii_case("mov")
+                || e.eq_ignore_ascii_case("m4a")
+        })
+}
+
+/// RAII temporary `FFMETADATA1` chapter manifest file that cleans itself up on drop.
+pub struct TempChapterFile {
+    path: PathBuf,
+}
+
+impl TempChapterFile {
+    pub fn create(ranges: &[(f64, f64)], names: &[String]) -> Result<Self, String> {
+        let meta = build_ffmetadata_chapters(ranges, names);
+        let path = std::env::temp_dir().join(format!("vmax_ch_{}.ffmeta", Uuid::new_v4().simple()));
+        fs::write(&path, meta)
+            .map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempChapterFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
     }
 }
 
