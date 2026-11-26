@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 use egui::{ColorImage, TextureOptions};
 
 use crate::config::{
-    AppSettings, TimelineScrollMode, UiState, WorkspaceLayoutMode, load_settings_with_status,
-    load_ui_state, save_settings, save_ui_state,
+    AppSettings, UiState, WorkspaceLayoutMode, load_settings_with_status, load_ui_state,
+    save_settings, save_ui_state,
 };
 use crate::core::models::{
     ConflictPolicy, CutMode, ExportMode, MediaInfo, OutputDirMode, Segment, VideoEncoder,
 };
 use crate::core::session::{EditingSession, QueueStep};
-use crate::core::timecode::{KeyframeIndex, clamp_time, format_timecode};
+use crate::core::timecode::{
+    KeyframeIndex, clamp_time, format_timecode, shuttle_faster_speed, shuttle_slower_speed,
+};
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
@@ -179,8 +181,33 @@ impl VmaxCutApp {
             mpv.seek_exact(t);
         }
         if ensure_visible {
-            self.timeline
-                .ensure_time_visible(t, self.duration(), TimelineScrollMode::Page);
+            self.timeline.ensure_time_visible(t, self.duration());
+        }
+    }
+
+    fn seek_manual_relative(&mut self, delta: f64) {
+        self.session.clear_playback_queue();
+        let prev = self.playback.time_pos;
+        let dur = self.duration();
+        if let Some(mpv) = self.mpv.as_mut() {
+            let target = mpv.seek_relative(delta);
+            self.timeline.follow_time(target, prev, dur);
+        }
+    }
+
+    fn step_manual_frame(&mut self, forward: bool) {
+        self.session.clear_playback_queue();
+        let prev = self.playback.time_pos;
+        let dur = self.duration();
+        if let Some(mpv) = self.mpv.as_mut() {
+            mpv.frame_step(forward);
+            let step = 1.0 / self.playback.fps.max(24.0);
+            let est = if forward {
+                clamp_time(prev + step, dur)
+            } else {
+                (prev - step).max(0.0)
+            };
+            self.timeline.follow_time(est, prev, dur);
         }
     }
 
@@ -401,7 +428,7 @@ impl VmaxCutApp {
                         mpv.seek_exact(t);
                     }
                     self.timeline
-                        .ensure_time_visible(t, self.duration(), TimelineScrollMode::Page);
+                        .ensure_time_visible(t, self.duration());
                 }
                 CoordinatorEvent::KeyframeWindowLoaded => {
                     self.keyframe_index
@@ -448,7 +475,7 @@ impl VmaxCutApp {
             QueueStep::None => {}
             QueueStep::SeekAndPlay(t) => {
                 self.timeline
-                    .ensure_time_visible(t, self.duration(), TimelineScrollMode::Page);
+                    .ensure_time_visible(t, self.duration());
                 if let Some(mpv) = self.mpv.as_mut() {
                     mpv.seek_exact(t);
                     mpv.set_paused(false);
@@ -505,52 +532,16 @@ impl VmaxCutApp {
                     if was_paused {
                         self.timeline.ensure_time_visible(
                             self.playback.time_pos,
-                            dur,
-                            TimelineScrollMode::Page,
+                            dur
                         );
                     }
                 }
             }
-            ShortcutAction::StepBackward => {
-                let prev = self.playback.time_pos;
-                if let Some(mpv) = self.mpv.as_mut() {
-                    mpv.frame_step(false);
-                    let est = (prev - (1.0 / self.playback.fps.max(24.0))).max(0.0);
-                    self.timeline
-                        .follow_time(est, prev, dur, TimelineScrollMode::Page);
-                }
-            }
-            ShortcutAction::StepForward => {
-                let prev = self.playback.time_pos;
-                if let Some(mpv) = self.mpv.as_mut() {
-                    mpv.frame_step(true);
-                    let est = clamp_time(prev + (1.0 / self.playback.fps.max(24.0)), dur);
-                    self.timeline
-                        .follow_time(est, prev, dur, TimelineScrollMode::Page);
-                }
-            }
-            ShortcutAction::SeekRelative(delta) => {
-                let prev = self.playback.time_pos;
-                if let Some(mpv) = self.mpv.as_mut() {
-                    let target = mpv.seek_relative(f64::from(delta));
-                    self.timeline
-                        .follow_time(target, prev, dur, TimelineScrollMode::Page);
-                }
-            }
-            ShortcutAction::JumpStart => {
-                if let Some(mpv) = self.mpv.as_mut() {
-                    mpv.seek_exact(0.0);
-                }
-                self.timeline
-                    .ensure_time_visible(0.0, dur, TimelineScrollMode::Page);
-            }
-            ShortcutAction::JumpEnd => {
-                if let Some(mpv) = self.mpv.as_mut() {
-                    mpv.seek_exact(dur);
-                }
-                self.timeline
-                    .ensure_time_visible(dur, dur, TimelineScrollMode::Page);
-            }
+            ShortcutAction::StepBackward => self.step_manual_frame(false),
+            ShortcutAction::StepForward => self.step_manual_frame(true),
+            ShortcutAction::SeekRelative(delta) => self.seek_manual_relative(f64::from(delta)),
+            ShortcutAction::JumpStart => self.seek_manual_exact(0.0, true),
+            ShortcutAction::JumpEnd => self.seek_manual_exact(dur, true),
             ShortcutAction::PrevKeyframe => {
                 if let Some(path) = self.current_video_path.clone() {
                     self.coordinator.request_keyframe_step(
@@ -572,23 +563,13 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::PrevBoundary => {
-                let prev_pos = self.playback.time_pos;
-                if let Some(prev) = self.session.prev_boundary(prev_pos) {
-                    if let Some(mpv) = self.mpv.as_mut() {
-                        mpv.seek_exact(prev);
-                    }
-                    self.timeline
-                        .follow_time(prev, prev_pos, dur, TimelineScrollMode::Page);
+                if let Some(prev) = self.session.prev_boundary(self.playback.time_pos) {
+                    self.seek_manual_exact(prev, true);
                 }
             }
             ShortcutAction::NextBoundary => {
-                let prev_pos = self.playback.time_pos;
-                if let Some(next) = self.session.next_boundary(prev_pos) {
-                    if let Some(mpv) = self.mpv.as_mut() {
-                        mpv.seek_exact(next);
-                    }
-                    self.timeline
-                        .follow_time(next, prev_pos, dur, TimelineScrollMode::Page);
+                if let Some(next) = self.session.next_boundary(self.playback.time_pos) {
+                    self.seek_manual_exact(next, true);
                 }
             }
             ShortcutAction::MarkIn => {
@@ -624,23 +605,12 @@ impl VmaxCutApp {
                 self.timeline.toggle_fit_zoom(dur, anchor);
             }
             ShortcutAction::ShuttleSlower => {
-                if let Some(mpv) = self.mpv.as_mut() {
-                    if self.playback.paused {
-                        let prev = self.playback.time_pos;
-                        let target = mpv.seek_relative(-2.0);
-                        self.timeline
-                            .follow_time(target, prev, dur, TimelineScrollMode::Page);
-                    } else {
-                        let next_speed = match self.playback.speed {
-                            s if s > 2.5 => 2.0,
-                            s if s > 1.75 => 1.5,
-                            s if s > 1.25 => 1.0,
-                            s if s > 0.75 => 0.5,
-                            _ => 0.25,
-                        };
-                        mpv.set_speed(next_speed);
-                        self.set_status_toast(format!("Speed: {next_speed:.2}x"));
-                    }
+                if self.playback.paused {
+                    self.seek_manual_relative(-2.0);
+                } else if let Some(mpv) = self.mpv.as_mut() {
+                    let next_speed = shuttle_slower_speed(self.playback.speed);
+                    mpv.set_speed(next_speed);
+                    self.set_status_toast(format!("Speed: {next_speed:.2}x"));
                 }
             }
             ShortcutAction::ShuttlePause => {
@@ -657,17 +627,10 @@ impl VmaxCutApp {
                         mpv.set_paused(false);
                         self.timeline.ensure_time_visible(
                             self.playback.time_pos,
-                            dur,
-                            TimelineScrollMode::Page,
+                            dur
                         );
                     } else {
-                        let next_speed = match self.playback.speed {
-                            s if s < 0.4 => 0.5,
-                            s if s < 0.8 => 1.0,
-                            s if s < 1.3 => 1.5,
-                            s if s < 1.8 => 2.0,
-                            _ => 4.0,
-                        };
+                        let next_speed = shuttle_faster_speed(self.playback.speed);
                         mpv.set_speed(next_speed);
                         self.set_status_toast(format!("Speed: {next_speed:.2}x"));
                     }
@@ -908,7 +871,7 @@ impl VmaxCutApp {
         let dur = self.duration();
         if let Some(s) = self.session.queue_clip(uid) {
             self.timeline
-                .ensure_time_visible(s, dur, TimelineScrollMode::Page);
+                .ensure_time_visible(s, dur);
             if let Some(mpv) = self.mpv.as_mut() {
                 mpv.seek_exact(s);
                 mpv.set_paused(false);
@@ -920,7 +883,7 @@ impl VmaxCutApp {
         let dur = self.duration();
         if let Some(first_start) = self.session.queue_preview_all(dur) {
             self.timeline
-                .ensure_time_visible(first_start, dur, TimelineScrollMode::Page);
+                .ensure_time_visible(first_start, dur);
             if let Some(mpv) = self.mpv.as_mut() {
                 mpv.seek_exact(first_start);
                 mpv.set_paused(false);

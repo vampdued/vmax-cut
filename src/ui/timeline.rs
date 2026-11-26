@@ -306,8 +306,7 @@ impl TimelineState {
             self.follow_time(
                 playhead_sec,
                 playhead_sec,
-                duration,
-                TimelineScrollMode::Page,
+                duration
             );
         }
 
