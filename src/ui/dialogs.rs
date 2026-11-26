@@ -2252,7 +2252,7 @@ pub fn show_about_dialog(
                                     ),
                                     (
                                         "S / M / F2 / Del",
-                                        "Split / merge / rename / delete segment",
+                                        "Split / join / rename / delete segment",
                                     ),
                                     (
                                         "C / N / X / Ctrl+A",

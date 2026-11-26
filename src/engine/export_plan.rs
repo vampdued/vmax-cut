@@ -286,6 +286,27 @@ pub fn resolve_selected_tracks<'a>(
     SelectedTracks { audio, subtitles }
 }
 
+/// Prevent duplicate frames in Merged Lossless Copy exports when snapping segment `i+1`'s
+/// start backwards to a preceding keyframe pushes it before segment `i`'s end.
+fn normalize_merged_copy_ranges(ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(ranges.len());
+    for (s, e) in ranges {
+        if let Some(prev) = out.last_mut()
+            && s < prev.1
+        {
+            if s > prev.0 + 0.01 {
+                prev.1 = s;
+                out.push((s, e.max(s + 0.01)));
+            } else {
+                prev.1 = prev.1.max(e);
+            }
+        } else {
+            out.push((s, e));
+        }
+    }
+    out
+}
+
 /// Plan the output directory and concrete file jobs for an `ExportJobConfig`.
 pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOutputJob>), String> {
     if cfg.segments.is_empty() {
@@ -329,7 +350,7 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
                 .to_path_buf()
         });
 
-    let resolved_segments: Vec<(f64, f64)> = cfg
+    let mut resolved_segments: Vec<(f64, f64)> = cfg
         .segments
         .iter()
         .map(|&(s, e)| {
@@ -341,6 +362,14 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
             (start, e.max(start + 0.01))
         })
         .collect();
+
+    if cfg.merge
+        && cfg.video_mode == ExportMode::Copy
+        && cfg.snap_to_keyframes
+        && resolved_segments.len() > 1
+    {
+        resolved_segments = normalize_merged_copy_ranges(resolved_segments);
+    }
 
     let jobs = if cfg.merge {
         let final_out = if let Some(explicit) = &cfg.output_file {
@@ -560,6 +589,15 @@ mod tests {
         .unwrap();
         assert_eq!(unnamed, "Vikram_4K - Segment 02 [00.00.10-00.01.15]");
         assert!(format_output_filename("{filename}_{bad}", "clip", 1).is_err());
+    }
+
+    #[test]
+    fn test_normalize_merged_copy_ranges_prevents_keyframe_overlap() {
+        let clamped = normalize_merged_copy_ranges(vec![(0.0, 30.5), (28.0, 60.0)]);
+        assert_eq!(clamped, vec![(0.0, 28.0), (28.0, 60.0)]);
+
+        let coalesced = normalize_merged_copy_ranges(vec![(10.0, 12.0), (10.0, 18.0)]);
+        assert_eq!(coalesced, vec![(10.0, 18.0)]);
     }
 
     #[test]

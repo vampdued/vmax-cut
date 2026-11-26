@@ -27,6 +27,24 @@ pub const MIN_SEGMENT_DURATION: f64 = 0.01;
 /// Tolerance for IEEE 754 floating-point subtraction near `MIN_SEGMENT_DURATION`.
 const DURATION_EPSILON: f64 = 1e-6;
 
+fn is_auto_time_name(name: &str) -> bool {
+    name.starts_with("Segment ") && name.contains('\u{2013}')
+}
+
+/// Parse an optional trailing `" (N)"` split suffix (`N >= 1`), returning `(base, Some(N))`.
+fn split_numeric_suffix(name: &str) -> (&str, Option<usize>) {
+    let trimmed = name.trim();
+    if let Some(without_close) = trimmed.strip_suffix(')')
+        && let Some((base, num_str)) = without_close.rsplit_once(" (")
+        && !base.is_empty()
+        && let Ok(n) = num_str.parse::<usize>()
+        && n >= 1
+    {
+        return (base, Some(n));
+    }
+    (trimmed, None)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProjectFile {
     #[serde(default = "default_schema_version")]
@@ -161,27 +179,58 @@ impl SegmentStore {
         {
             return Err("Playhead must be strictly inside the segment to split.".to_string());
         }
-        let mut left = Segment::new(
-            seg.start_sec,
-            split_sec,
-            seg.color.clone(),
-            format!("{} (1)", seg.name),
-        );
-        let mut right = Segment::new(
-            split_sec,
-            seg.end_sec,
-            self.next_color(),
-            format!("{} (2)", seg.name),
-        );
+        let (left_name, right_name) = if is_auto_time_name(&seg.name) {
+            (String::new(), String::new())
+        } else {
+            match split_numeric_suffix(&seg.name) {
+                (base, Some(k)) => (format!("{base} ({k})"), format!("{base} ({})", k + 1)),
+                (base, None) => (format!("{base} (1)"), format!("{base} (2)")),
+            }
+        };
+        let mut left = Segment::new(seg.start_sec, split_sec, seg.color.clone(), left_name);
+        let mut right = Segment::new(split_sec, seg.end_sec, seg.color.clone(), right_name);
         left.enabled = seg.enabled;
         right.enabled = seg.enabled;
         Ok((left, right))
     }
 
-    /// Validate that selected segments are adjacent or overlapping and return the merged segment.
-    pub fn compute_merge(&self, uids: &[String], tolerance_sec: f64) -> Result<Segment, String> {
+    /// Return true if the selected segments have a gap larger than `tolerance_sec` between them.
+    pub fn selection_has_gap(&self, uids: &[String], tolerance_sec: f64) -> bool {
         if uids.len() < 2 {
-            return Err("Select at least two segments to merge.".to_string());
+            return false;
+        }
+        let uid_set: HashSet<&str> = uids.iter().map(String::as_str).collect();
+        let mut selected: Vec<&Segment> = self
+            .segments
+            .iter()
+            .filter(|s| uid_set.contains(s.uid.as_str()))
+            .collect();
+        if selected.len() < 2 {
+            return false;
+        }
+        selected.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        let mut running_end = selected[0].end_sec;
+        for nxt in &selected[1..] {
+            if nxt.start_sec > running_end + tolerance_sec {
+                return true;
+            }
+            running_end = running_end.max(nxt.end_sec);
+        }
+        false
+    }
+
+    /// Validate and return a joined segment spanning `[earliest_start..latest_end]`.
+    /// When `allow_gap` is false, requires segments to be adjacent or overlapping within
+    /// `tolerance_sec`. Preserves the earliest segment's label (or restores the shared base
+    /// name when healing split parts such as `"Song (1)"` and `"Song (2)"`).
+    pub fn compute_join(
+        &self,
+        uids: &[String],
+        allow_gap: bool,
+        tolerance_sec: f64,
+    ) -> Result<Segment, String> {
+        if uids.len() < 2 {
+            return Err("Select at least two segments to join.".to_string());
         }
         let uid_set: HashSet<&str> = uids.iter().map(String::as_str).collect();
         let mut selected: Vec<&Segment> = self
@@ -196,21 +245,36 @@ impl SegmentStore {
 
         let mut running_end = selected[0].end_sec;
         for nxt in &selected[1..] {
-            if nxt.start_sec > running_end + tolerance_sec {
-                return Err("Segments must be adjacent or overlapping to merge.".to_string());
+            if !allow_gap && nxt.start_sec > running_end + tolerance_sec {
+                return Err("Segments must be adjacent or overlapping to join.".to_string());
             }
             running_end = running_end.max(nxt.end_sec);
         }
 
         let start = selected[0].start_sec;
-        let mut merged = Segment::new(
-            start,
-            running_end,
-            selected[0].color.clone(),
-            format!("Merged ({start:.2}s\u{2013}{running_end:.2}s)"),
-        );
+        let joined_name = if is_auto_time_name(&selected[0].name) {
+            String::new()
+        } else {
+            let (first_base, first_num) = split_numeric_suffix(&selected[0].name);
+            let all_same_split_family = first_num.is_some()
+                && selected.iter().all(|s| {
+                    let (b, n) = split_numeric_suffix(&s.name);
+                    n.is_some() && b == first_base
+                });
+            if all_same_split_family {
+                first_base.to_string()
+            } else {
+                selected[0].name.clone()
+            }
+        };
+        let mut merged = Segment::new(start, running_end, selected[0].color.clone(), joined_name);
         merged.enabled = selected.iter().any(|s| s.enabled);
         Ok(merged)
+    }
+
+    /// Validate that selected segments are adjacent or overlapping and return the joined segment.
+    pub fn compute_merge(&self, uids: &[String], tolerance_sec: f64) -> Result<Segment, String> {
+        self.compute_join(uids, false, tolerance_sec)
     }
 
     pub fn sorted_boundaries(&self) -> Vec<f64> {
@@ -385,6 +449,37 @@ mod tests {
         let merged = store.compute_merge(&merge_uids, 0.05).unwrap();
         assert!((merged.start_sec - 10.0).abs() < 1e-6);
         assert!((merged.end_sec - 20.0).abs() < 1e-6);
+        assert_eq!(merged.name, "Scene");
+    }
+
+    #[test]
+    fn test_split_preserves_color_avoids_nested_suffixes_and_join_bridges_gaps() {
+        let mut store = SegmentStore::new();
+        let s = Segment::new(0.0, 30.0, "#22C55E", "Song");
+        let uid = s.uid.clone();
+        store.add(s, None).unwrap();
+
+        let (left, right) = store.compute_split(&uid, 10.0).unwrap();
+        assert_eq!(left.name, "Song (1)");
+        assert_eq!(right.name, "Song (2)");
+        assert_eq!(right.color, "#22C55E");
+
+        let right_uid = right.uid.clone();
+        store.replace_all(vec![left, right]);
+        let (mid, tail) = store.compute_split(&right_uid, 20.0).unwrap();
+        assert_eq!(mid.name, "Song (2)");
+        assert_eq!(tail.name, "Song (3)");
+
+        let a = Segment::new(5.0, 10.0, "#22C55E", "Intro");
+        let b = Segment::new(20.0, 25.0, "#F59E0B", "Outro");
+        let uids = vec![a.uid.clone(), b.uid.clone()];
+        store.replace_all(vec![a, b]);
+        assert!(store.selection_has_gap(&uids, 0.05));
+        assert!(store.compute_merge(&uids, 0.05).is_err());
+        let joined = store.compute_join(&uids, true, 0.05).unwrap();
+        assert!((joined.start_sec - 5.0).abs() < 1e-6);
+        assert!((joined.end_sec - 25.0).abs() < 1e-6);
+        assert_eq!(joined.name, "Intro");
     }
 
     #[test]

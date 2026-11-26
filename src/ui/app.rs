@@ -254,8 +254,9 @@ impl VmaxCutApp {
             on_keyframe,
             preview_active: self.session.is_preview_active(),
             has_selection: self.session.selected_count() > 0,
-            can_split: self.session.selected_count() == 1,
+            can_split: has_media && self.session.can_split_at(effective_t, duration),
             can_merge: self.session.selected_count() >= 2,
+            join_has_gap: self.session.selected_join_has_gap(),
         }
     }
 
@@ -922,7 +923,22 @@ impl VmaxCutApp {
     }
 
     fn split_selected(&mut self) {
-        if let Err(e) = self.session.split_selected(self.playback.time_pos) {
+        let dur = self.duration();
+        let effective_t = self.timeline.effective_time(self.playback.time_pos);
+        let snap_active = self.settings.snap_keyframes
+            && self.export_modal.video_mode == crate::core::models::ExportMode::Copy;
+        let kfs: &[f64] = if !self.cached_keyframes.is_empty() {
+            &self.cached_keyframes
+        } else {
+            self.media
+                .as_ref()
+                .map(|m| m.keyframes.as_slice())
+                .unwrap_or(&[])
+        };
+        if let Err(e) = self
+            .session
+            .split_at_playhead(effective_t, dur, snap_active, kfs)
+        {
             self.set_status_toast(e);
         }
     }
@@ -1331,6 +1347,11 @@ impl eframe::App for VmaxCutApp {
                 can_undo: self.session.can_undo(),
                 can_redo: self.session.can_redo(),
                 selected_count: self.session.selected_count(),
+                can_split: has_media
+                    && self.session.can_split_at(
+                        self.timeline.effective_time(self.playback.time_pos),
+                        self.duration(),
+                    ),
                 sidebar_open: self.sidebar_open,
                 media: self.media.as_deref(),
                 source_bytes: self.source_bytes,
@@ -1477,6 +1498,12 @@ impl eframe::App for VmaxCutApp {
                         media_duration,
                         effective_export_duration,
                         cut_mode: self.session.cut_mode(),
+                        can_split: has_media
+                            && self.session.can_split_at(
+                                self.timeline.effective_time(self.playback.time_pos),
+                                media_duration,
+                            ),
+                        join_has_gap: self.session.selected_join_has_gap(),
                     };
                     let sb_actions = show_sidebar(
                         ui,

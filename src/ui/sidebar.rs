@@ -102,6 +102,8 @@ pub struct SidebarView<'a> {
     pub media_duration: f64,
     pub effective_export_duration: f64,
     pub cut_mode: CutMode,
+    pub can_split: bool,
+    pub join_has_gap: bool,
 }
 
 fn format_est_size(bytes: u64) -> String {
@@ -1045,14 +1047,25 @@ pub fn show_sidebar(
             .floor()
             .clamp(62.0, 104.0);
 
-        let split_r =
-            theme::icon_label_button_fixed(ui, Icon::Split, "Split", btn_w, false, sel_count == 1);
-        if theme::tooltip(split_r, "Split selected segment at playhead", Some("S")).clicked() {
+        let split_r = theme::icon_label_button_fixed(
+            ui,
+            Icon::Split,
+            "Split",
+            btn_w,
+            false,
+            has_media && view.can_split,
+        );
+        if theme::tooltip(split_r, "Split at playhead", Some("S")).clicked() {
             actions.push(SidebarAction::SplitSelected);
         }
+        let join_tip = if view.join_has_gap {
+            "Join selected segments (bridges gap)"
+        } else {
+            "Join selected segments"
+        };
         let merge_r =
-            theme::icon_label_button_fixed(ui, Icon::Merge, "Merge", btn_w, false, sel_count >= 2);
-        if theme::tooltip(merge_r, "Merge selected segments", Some("M")).clicked() {
+            theme::icon_label_button_fixed(ui, Icon::Merge, "Join", btn_w, false, sel_count >= 2);
+        if theme::tooltip(merge_r, join_tip, Some("M")).clicked() {
             actions.push(SidebarAction::MergeSelected);
         }
         let check_r =

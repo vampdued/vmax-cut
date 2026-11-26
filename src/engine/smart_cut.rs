@@ -15,7 +15,7 @@ use crate::engine::cli_tools::{
     resolve_smartcut, run_cancellable_command, run_ffmpeg_with_progress, tail_error,
 };
 use crate::engine::export_plan::{
-    plan_export_jobs, push_common_remux_flags, resolve_selected_tracks,
+    build_ffmetadata_chapters, plan_export_jobs, push_common_remux_flags, resolve_selected_tracks,
 };
 
 /// Run Smart Cut export via `smart-media-cutter` (or `smartcut`) CLI for all planned jobs.
@@ -46,9 +46,12 @@ pub fn run_smart_cut_export(
         &cfg.selected_track_ids,
         &cfg.lang_priority,
     );
+    let write_merged_chapters =
+        cfg.merge && cfg.segments_to_chapters && cfg.segments.len() > 1;
     let needs_track_remux = cfg.audio_only
         || !cfg.preserve_metadata
         || !cfg.preserve_chapters
+        || write_merged_chapters
         || track_selection_differs_from_source(
             &cfg.media.tracks,
             &selected.audio,
@@ -113,14 +116,28 @@ pub fn run_smart_cut_export(
                     total_jobs
                 ),
             );
+            let chapter_meta_file = if write_merged_chapters && job.ranges.len() > 1 {
+                let meta = build_ffmetadata_chapters(&job.ranges, &cfg.segment_names);
+                let p = std::env::temp_dir()
+                    .join(format!("vmax_sc_ch_{}.ffmeta", Uuid::new_v4().simple()));
+                fs::write(&p, meta)
+                    .map_err(|e| format!("Couldn't prepare merged chapter list: {e}"))?;
+                Some(p)
+            } else {
+                None
+            };
             let remux_res = remux_selected_tracks(
                 cfg,
                 &sc_target,
                 &job.output_path,
                 &selected.audio,
                 &selected.subtitles,
+                chapter_meta_file.as_deref(),
                 cancel,
             );
+            if let Some(p) = chapter_meta_file {
+                let _ = fs::remove_file(p);
+            }
             let _ = fs::remove_file(&sc_target);
             if let Err(e) = remux_res {
                 let _ = fs::remove_file(&job.output_path);
@@ -161,6 +178,7 @@ fn remux_selected_tracks(
     output: &Path,
     selected_audio: &[&TrackInfo],
     selected_subs: &[&TrackInfo],
+    chapter_meta: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let is_mp4 = output
@@ -176,6 +194,13 @@ fn remux_selected_tracks(
         "-i".to_string(),
         input.to_string_lossy().into_owned(),
     ];
+    let chapter_idx = if let Some(ch_path) = chapter_meta {
+        args.push("-i".to_string());
+        args.push(ch_path.to_string_lossy().into_owned());
+        Some(1usize)
+    } else {
+        None
+    };
     if cfg.audio_only {
         args.push("-vn".to_string());
     } else {
@@ -206,7 +231,7 @@ fn remux_selected_tracks(
     }
     args.push("-c".to_string());
     args.push("copy".to_string());
-    push_common_remux_flags(&mut args, cfg, is_mp4, true, None);
+    push_common_remux_flags(&mut args, cfg, is_mp4, true, chapter_idx);
     args.push(output.to_string_lossy().into_owned());
     run_ffmpeg_with_progress(&args, 1.0, cancel, &|_| {})
 }

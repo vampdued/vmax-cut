@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
+
+const DURATION_EPSILON: f64 = 1e-6;
 use crate::core::timecode::{SnapDirection, clamp_time, snap_to_nearest_keyframe};
 use crate::core::undo::{UndoCommand, UndoStack};
 
@@ -378,13 +380,30 @@ impl EditingSession {
         Ok(uid)
     }
 
-    /// Split the single selected clip at `at_sec`.
+    /// Return true if splitting at `at_sec` is valid (either inside an existing segment,
+    /// or inside the source video when no segments exist yet).
+    pub fn can_split_at(&self, at_sec: f64, media_duration: f64) -> bool {
+        if media_duration <= 2.0 * MIN_SEGMENT_DURATION {
+            return false;
+        }
+        if self.store.is_empty() {
+            return at_sec > MIN_SEGMENT_DURATION - DURATION_EPSILON
+                && at_sec < media_duration - MIN_SEGMENT_DURATION + DURATION_EPSILON;
+        }
+        self.store.segments().iter().any(|seg| {
+            at_sec > seg.start_sec + MIN_SEGMENT_DURATION - DURATION_EPSILON
+                && at_sec < seg.end_sec - MIN_SEGMENT_DURATION + DURATION_EPSILON
+        })
+    }
+
+    /// Split the single selected clip at `at_sec` and move selection to the right child.
     pub fn split_selected(&mut self, at_sec: f64) -> Result<(), String> {
         if self.selected_uids.len() != 1 {
             return Ok(());
         }
         let uid = self.selected_uids.iter().next().unwrap().clone();
         let (left, right) = self.store.compute_split(&uid, at_sec)?;
+        let right_uid = right.uid.clone();
         self.undo.push(
             UndoCommand::Split {
                 uid,
@@ -393,13 +412,123 @@ impl EditingSession {
                 removed: Vec::new(),
             },
             &mut self.store,
-        )
+        )?;
+        self.selected_uids.clear();
+        self.selected_uids.insert(right_uid.clone());
+        self.selection_anchor_uid = Some(right_uid);
+        Ok(())
     }
 
-    /// Merge all selected adjacent/overlapping clips and select the merged result.
+    /// Playhead-first split:
+    /// - Optionally snaps `at_sec` to the nearest preceding keyframe when `snap_keyframes` is true.
+    /// - If no segments exist yet, splits `[0..media_duration]` into `[0..t]` and `[t..media_duration]`.
+    /// - Otherwise splits the single selected segment if it contains `t`, or auto-targets the
+    ///   segment under the playhead.
+    /// - Always moves selection to the right child so consecutive forward splits flow seamlessly.
+    pub fn split_at_playhead(
+        &mut self,
+        at_sec: f64,
+        media_duration: f64,
+        snap_keyframes: bool,
+        keyframes: &[f64],
+    ) -> Result<String, String> {
+        let mut split_t = clamp_time(at_sec, media_duration);
+        if snap_keyframes && !keyframes.is_empty() {
+            split_t = snap_to_nearest_keyframe(split_t, keyframes, None, SnapDirection::Before);
+        }
+
+        if self.store.is_empty() {
+            if split_t <= MIN_SEGMENT_DURATION - DURATION_EPSILON
+                || split_t >= media_duration - MIN_SEGMENT_DURATION + DURATION_EPSILON
+            {
+                return Err("Playhead must be inside the video to split.".to_string());
+            }
+            let color = self.store.next_color();
+            let left = Segment::new(0.0, split_t, color.clone(), "");
+            let right = Segment::new(split_t, media_duration, color, "");
+            let right_uid = right.uid.clone();
+            self.undo.push(
+                UndoCommand::Batch {
+                    label: "Split video".to_string(),
+                    commands: vec![
+                        UndoCommand::Add {
+                            segment: left,
+                            index: None,
+                        },
+                        UndoCommand::Add {
+                            segment: right,
+                            index: None,
+                        },
+                    ],
+                },
+                &mut self.store,
+            )?;
+            self.selected_uids.clear();
+            self.selected_uids.insert(right_uid.clone());
+            self.selection_anchor_uid = Some(right_uid.clone());
+            return Ok(right_uid);
+        }
+
+        let contains = |seg: &Segment| {
+            split_t > seg.start_sec + MIN_SEGMENT_DURATION - DURATION_EPSILON
+                && split_t < seg.end_sec - MIN_SEGMENT_DURATION + DURATION_EPSILON
+        };
+
+        let target_uid = if self.selected_uids.len() == 1 {
+            let sel_uid = self.selected_uids.iter().next().unwrap();
+            if self
+                .store
+                .get_by_uid(sel_uid)
+                .is_some_and(|(_, seg)| contains(seg))
+            {
+                Some(sel_uid.clone())
+            } else {
+                self.store
+                    .segments()
+                    .iter()
+                    .find(|seg| contains(seg))
+                    .map(|seg| seg.uid.clone())
+            }
+        } else {
+            self.store
+                .segments()
+                .iter()
+                .find(|seg| contains(seg))
+                .map(|seg| seg.uid.clone())
+        };
+
+        let Some(uid) = target_uid else {
+            return Err("Move playhead inside a segment to split.".to_string());
+        };
+
+        let (left, right) = self.store.compute_split(&uid, split_t)?;
+        let right_uid = right.uid.clone();
+        self.undo.push(
+            UndoCommand::Split {
+                uid,
+                left,
+                right,
+                removed: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        self.selected_uids.clear();
+        self.selected_uids.insert(right_uid.clone());
+        self.selection_anchor_uid = Some(right_uid.clone());
+        Ok(right_uid)
+    }
+
+    /// Return true if joining the current selection would bridge a gap (> 50 ms).
+    pub fn selected_join_has_gap(&self) -> bool {
+        let uids: Vec<String> = self.selected_uids.iter().cloned().collect();
+        self.store.selection_has_gap(&uids, 0.05)
+    }
+
+    /// Join all selected segments into one span `[earliest_start..latest_end]` (bridging gaps
+    /// when non-adjacent) and select the resulting segment.
     pub fn merge_selected(&mut self) -> Result<String, String> {
         let uids: Vec<String> = self.selected_uids.iter().cloned().collect();
-        let merged = self.store.compute_merge(&uids, 0.05)?;
+        let merged = self.store.compute_join(&uids, true, 0.05)?;
         let merged_uid = merged.uid.clone();
         self.undo.push(
             UndoCommand::Merge {
@@ -684,12 +813,26 @@ impl EditingSession {
         Ok(count)
     }
 
+    fn prune_stale_selection(&mut self) {
+        self.selected_uids
+            .retain(|uid| self.store.get_by_uid(uid).is_some());
+        if let Some(ref anchor) = self.selection_anchor_uid
+            && self.store.get_by_uid(anchor).is_none()
+        {
+            self.selection_anchor_uid = self.selected_uids.iter().next().cloned();
+        }
+    }
+
     pub fn undo(&mut self) -> Result<Option<String>, String> {
-        self.undo.undo(&mut self.store)
+        let res = self.undo.undo(&mut self.store)?;
+        self.prune_stale_selection();
+        Ok(res)
     }
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
-        self.undo.redo(&mut self.store)
+        let res = self.undo.redo(&mut self.store)?;
+        self.prune_stale_selection();
+        Ok(res)
     }
 
     /// Queue a single clip for playback and return its start timestamp.
@@ -758,9 +901,11 @@ mod tests {
         assert!(session.selected_uids.contains(&uid));
         assert!(session.is_dirty());
 
-        // Split at 6.0s -> 2 clips
+        // Split at 6.0s -> 2 clips, right half selected (no stale ghost UID)
         session.split_selected(6.0).unwrap();
         assert_eq!(session.store.len(), 2);
+        assert_eq!(session.selected_count(), 1);
+        assert!(session.is_selected(&session.segments()[1].uid));
 
         // Select both and merge -> back to 1 clip [2..10]
         session.selected_uids = session
@@ -782,6 +927,38 @@ mod tests {
         assert_eq!(session.store.len(), 1);
         session.redo().unwrap();
         assert!(session.store.is_empty());
+    }
+
+    #[test]
+    fn test_split_at_playhead_empty_auto_target_snap_and_undo() {
+        let mut session = EditingSession::new();
+        assert!(session.can_split_at(15.0, 60.0));
+        assert!(!session.can_split_at(0.0, 60.0));
+
+        // Splitting an empty session splits [0..60] into [0..15] and [15..60] and selects right half
+        let right_uid = session.split_at_playhead(15.0, 60.0, false, &[]).unwrap();
+        assert_eq!(session.segment_count(), 2);
+        assert!(session.is_selected(&right_uid));
+        assert!((session.segments()[0].end_sec - 15.0).abs() < 1e-6);
+        assert!((session.segments()[1].start_sec - 15.0).abs() < 1e-6);
+
+        // Consecutive split on right half with keyframe snap enabled (33.7 -> 30.0)
+        let kfs = vec![0.0, 15.0, 30.0, 45.0];
+        let right2 = session.split_at_playhead(33.7, 60.0, true, &kfs).unwrap();
+        assert_eq!(session.segment_count(), 3);
+        assert!(session.is_selected(&right2));
+        assert!((session.segments()[2].start_sec - 30.0).abs() < 1e-6);
+
+        // Clear selection and split inside first segment without pre-selecting
+        session.selected_uids.clear();
+        let mid_right = session.split_at_playhead(7.5, 60.0, false, &[]).unwrap();
+        assert_eq!(session.segment_count(), 4);
+        assert!(session.is_selected(&mid_right));
+
+        // Undo prunes deleted child UID from selection
+        session.undo().unwrap();
+        assert_eq!(session.segment_count(), 3);
+        assert!(!session.is_selected(&mid_right));
     }
 
     #[test]

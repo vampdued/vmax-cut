@@ -36,6 +36,7 @@ pub struct TransportView<'a> {
     pub has_selection: bool,
     pub can_split: bool,
     pub can_merge: bool,
+    pub join_has_gap: bool,
 }
 
 /// Typed actions emitted by the Viewport Player Strip and Lean Edit Dock.
@@ -550,20 +551,25 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 false,
                 has_media && view.can_split,
             );
-            if theme::tooltip(split_r, "Split selected segment at playhead", Some("S")).clicked() {
+            if theme::tooltip(split_r, "Split at playhead", Some("S")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SplitAtPlayhead));
             }
 
+            let join_tip = if view.join_has_gap {
+                "Join selected segments (bridges gap)"
+            } else {
+                "Join selected segments"
+            };
             let merge_r = theme::icon_label_button_h(
                 ui,
                 Icon::Merge,
-                "Merge",
+                "Join",
                 row_h,
                 false,
                 false,
                 has_media && view.can_merge,
             );
-            if theme::tooltip(merge_r, "Merge selected segments", Some("M")).clicked() {
+            if theme::tooltip(merge_r, join_tip, Some("M")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::MergeSelected));
             }
 

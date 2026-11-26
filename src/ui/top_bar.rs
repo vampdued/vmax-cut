@@ -21,6 +21,7 @@ pub struct TopBarView<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub selected_count: usize,
+    pub can_split: bool,
     pub sidebar_open: bool,
     pub media: Option<&'a MediaInfo>,
     pub source_bytes: Option<u64>,
@@ -108,10 +109,10 @@ pub fn show_top_bar(
                         actions.push(TopBarAction::Shortcut(ShortcutAction::MarkOut));
                     }
                     theme::divider_h(ui);
-                    if theme::menu_item(ui, "Split at playhead", "S", view.selected_count == 1) {
+                    if theme::menu_item(ui, "Split at playhead", "S", view.can_split) {
                         actions.push(TopBarAction::SplitSelected);
                     }
-                    if theme::menu_item(ui, "Merge selected", "M", view.selected_count >= 2) {
+                    if theme::menu_item(ui, "Join selected", "M", view.selected_count >= 2) {
                         actions.push(TopBarAction::MergeSelected);
                     }
                     if theme::menu_item(ui, "Delete selected", "Del", view.selected_count > 0) {
