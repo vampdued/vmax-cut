@@ -1015,7 +1015,7 @@ impl TimelineState {
                 let base_col = theme::parse_hex_color(&seg.color);
                 let is_sel = selected_uids.contains(&seg.uid);
                 let is_cut = cut_mode == CutMode::Cut;
-                let fill_alpha = if !seg.enabled {
+                let fill_alpha: u8 = if !seg.enabled {
                     28
                 } else if is_cut {
                     62
