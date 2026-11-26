@@ -725,6 +725,9 @@ mod tests {
             chapters: Vec::new(),
             keyframes: vec![0.0, 2.0, 4.0, 10.0, 20.0],
             file_size_bytes: None,
+            avg_fps_num: 24,
+            avg_fps_den: 1,
+            start_time_sec: 0.0,
         })
     }
 

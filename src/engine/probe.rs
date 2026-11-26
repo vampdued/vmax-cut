@@ -48,6 +48,7 @@ struct FfprobeOutput {
 #[derive(Debug, Default, Deserialize)]
 struct FfprobeFormat {
     duration: Option<String>,
+    start_time: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +62,7 @@ struct FfprobeStream {
     avg_frame_rate: Option<String>,
     r_frame_rate: Option<String>,
     duration: Option<String>,
+    start_time: Option<String>,
     #[serde(default)]
     tags: HashMap<String, String>,
     #[serde(default)]
@@ -86,6 +88,24 @@ fn parse_rate(raw: Option<&str>) -> f64 {
         return 0.0;
     }
     s.trim().parse::<f64>().unwrap_or(0.0)
+}
+
+fn parse_rate_rational(raw: Option<&str>) -> (i64, i64) {
+    let Some(s) = raw else { return (0, 0) };
+    if let Some((num, den)) = s.split_once('/') {
+        let n: i64 = num.trim().parse().unwrap_or(0);
+        let d: i64 = den.trim().parse().unwrap_or(0);
+        if n > 0 && d > 0 {
+            return (n, d);
+        }
+        return (0, 0);
+    }
+    if let Ok(v) = s.trim().parse::<i64>()
+        && v > 0
+    {
+        return (v, 1);
+    }
+    (0, 0)
 }
 
 /// Zero-Full-Scan probe: reads ONLY container headers, stream metadata, and embedded chapters
@@ -131,7 +151,16 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
     let mut width = 0u32;
     let mut height = 0u32;
     let mut avg_fps = 0.0f64;
+    let mut avg_fps_num = 0i64;
+    let mut avg_fps_den = 0i64;
     let mut r_fps = 0.0f64;
+    let mut start_time_sec = parsed
+        .format
+        .start_time
+        .as_deref()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|t| t.is_finite())
+        .unwrap_or(0.0);
     let mut video_codec = String::new();
     let mut video_profile = String::new();
     let mut has_video = false;
@@ -157,7 +186,16 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
             width = st.width.unwrap_or(0);
             height = st.height.unwrap_or(0);
             avg_fps = parse_rate(st.avg_frame_rate.as_deref());
+            let (rn, rd) = parse_rate_rational(st.avg_frame_rate.as_deref());
+            avg_fps_num = rn;
+            avg_fps_den = rd;
             r_fps = parse_rate(st.r_frame_rate.as_deref());
+            if start_time_sec == 0.0
+                && let Some(st_start) = st.start_time.as_deref().and_then(|s| s.parse::<f64>().ok())
+                && st_start.is_finite()
+            {
+                start_time_sec = st_start;
+            }
             video_codec = codec_name.clone();
             video_profile = profile.clone();
             if duration <= 0.0
@@ -241,6 +279,9 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         chapters,
         keyframes: Vec::new(),
         file_size_bytes: std::fs::metadata(path).ok().map(|md| md.len()),
+        avg_fps_num,
+        avg_fps_den,
+        start_time_sec,
     })
 }
 

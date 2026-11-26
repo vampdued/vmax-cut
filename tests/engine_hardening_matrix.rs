@@ -70,6 +70,9 @@ fn sample_dual_audio_media() -> MediaInfo {
         chapters: Vec::new(),
         keyframes: Vec::new(),
         file_size_bytes: Some(100_000_000),
+        avg_fps_num: 24,
+        avg_fps_den: 1,
+        start_time_sec: 0.0,
     }
 }
 

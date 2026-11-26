@@ -178,9 +178,6 @@ impl MpvGlRenderer {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
             gl.bind_framebuffer(glow::FRAMEBUFFER, prev_draw_fbo);
         }
-        if do_render {
-            self.render_ctx.report_swap();
-        }
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {

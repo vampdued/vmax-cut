@@ -196,6 +196,9 @@ fn build_demo_media() -> (Arc<MediaInfo>, Vec<Segment>, Vec<f32>) {
         ],
         keyframes,
         file_size_bytes: Some(2_480_000_000), // 2.5 GB realistic 4K60 master
+        avg_fps_num: 60000,
+        avg_fps_den: 1001,
+        start_time_sec: 0.0,
     });
 
     let segments = vec![

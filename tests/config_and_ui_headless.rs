@@ -50,6 +50,9 @@ fn test_media_info_smart_cut_vp9_profile_guard() {
         chapters: Vec::new(),
         keyframes: Vec::new(),
         file_size_bytes: None,
+        avg_fps_num: 30,
+        avg_fps_den: 1,
+        start_time_sec: 0.0,
     };
     assert!(base.smart_cut_supported());
 
@@ -109,6 +112,9 @@ fn test_export_modal_defaults_key_tracks_by_stream_index() {
         chapters: Vec::new(),
         keyframes: vec![0.0, 2.0],
         file_size_bytes: None,
+        avg_fps_num: 24,
+        avg_fps_den: 1,
+        start_time_sec: 0.0,
     };
 
     let state = ExportModalState::from_defaults(&AppSettings::default(), Some(&media));
@@ -517,6 +523,9 @@ fn test_plan_export_jobs_deduplicates_intra_batch_filename_collisions() {
         chapters: Vec::new(),
         keyframes: vec![0.0, 10.0, 20.0],
         file_size_bytes: None,
+        avg_fps_num: 30,
+        avg_fps_den: 1,
+        start_time_sec: 0.0,
     };
     let cfg = vmax_cut::core::models::ExportJobConfig {
         media: std::sync::Arc::new(media),
