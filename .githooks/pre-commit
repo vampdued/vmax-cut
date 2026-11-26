@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+# Cross-platform pre-commit hook (Linux, macOS, Windows Git Bash).
+# Enable once per clone: git config core.hooksPath .githooks
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if command -v cargo >/dev/null 2>&1; then
+  exec sh "$REPO_ROOT/scripts/check.sh"
+fi
+
+# Fallback when committing from an environment without Cargo (e.g., offline sandbox).
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$REPO_ROOT/scripts/static_guardrails.py"
+elif command -v python >/dev/null 2>&1; then
+  exec python "$REPO_ROOT/scripts/static_guardrails.py"
+fi
+
+echo "pre-commit: neither cargo nor python3 found; skipping checks." >&2

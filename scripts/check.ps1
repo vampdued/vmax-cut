@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Deterministic local and CI guardrail for VMAX Cut v3.
-    Runs formatting, Clippy, all-target tests (including vmax-cut-shots),
-    src/core/ purity check, and Hybrid CLI engine safety & locality check.
+    Deterministic local and CI guardrail for VMAX Cut v3 (Windows PowerShell).
+    Runs formatting, Clippy, workspace tests, src/core/ purity, engine safety &
+    subprocess seam, and portable storage boundary checks.
 .EXAMPLE
     .\scripts\check.ps1
 #>
@@ -16,20 +16,20 @@ Push-Location $RepoRoot
 
 try {
     if (-not $SkipFmt) {
-        Write-Host "[1/5] Checking formatting (cargo fmt)..." -ForegroundColor Cyan
+        Write-Host "[1/6] Checking formatting (cargo fmt)..." -ForegroundColor Cyan
         cargo fmt --all -- --check
         if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check failed. Run 'cargo fmt --all'." }
     }
 
-    Write-Host "[2/5] Running Clippy on all targets..." -ForegroundColor Cyan
+    Write-Host "[2/6] Running Clippy on workspace targets..." -ForegroundColor Cyan
     cargo clippy --workspace --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed." }
 
-    Write-Host "[3/5] Running unit & binary tests (--all-targets)..." -ForegroundColor Cyan
+    Write-Host "[3/6] Running workspace tests (--all-targets)..." -ForegroundColor Cyan
     cargo test --workspace --all-targets
     if ($LASTEXITCODE -ne 0) { throw "cargo test --all-targets failed." }
 
-    Write-Host "[4/5] Verifying src/core/ purity (no egui, libmpv2, or rsmpeg)..." -ForegroundColor Cyan
+    Write-Host "[4/6] Verifying src/core/ purity (no egui, libmpv2, or rsmpeg)..." -ForegroundColor Cyan
     $coreViolations = @()
     Get-ChildItem -Path "src\core" -Filter "*.rs" -Recurse | ForEach-Object {
         $lineNo = 0
@@ -47,7 +47,7 @@ try {
         throw "src/core/ purity violation detected."
     }
 
-    Write-Host "[5/5] Verifying engine safety & repo-wide CLI subprocess seam (0 unsafe in src/engine/, Command::new only in cli_tools.rs)..." -ForegroundColor Cyan
+    Write-Host "[5/6] Verifying engine safety & repo-wide CLI subprocess seam..." -ForegroundColor Cyan
     $engViolations = @()
     Get-ChildItem -Path "src" -Filter "*.rs" -Recurse | ForEach-Object {
         $inEngine = $_.FullName -match "[\\/]src[\\/]engine[\\/]"
@@ -70,6 +70,26 @@ try {
     if ($engViolations.Count -gt 0) {
         $engViolations | ForEach-Object { Write-Error $_ }
         throw "Engine safety/locality violation detected."
+    }
+
+    Write-Host "[6/6] Verifying portable storage boundary (env::temp_dir / dirs:: only in src/config.rs)..." -ForegroundColor Cyan
+    $storageViolations = @()
+    Get-ChildItem -Path "src" -Filter "*.rs" -Recurse | ForEach-Object {
+        if ($_.Name -eq "config.rs") { return }
+        $lineNo = 0
+        foreach ($line in Get-Content $_.FullName) {
+            $lineNo++
+            $trimmed = $line.Trim()
+            if ($trimmed.StartsWith("#[cfg(test)]")) { break }
+            if ($trimmed.StartsWith("//")) { continue }
+            if ($trimmed -match "\b(env::temp_dir\(|dirs::)") {
+                $storageViolations += "$($_.Name):${lineNo}: Route temp/OS dirs through src/config.rs: $trimmed"
+            }
+        }
+    }
+    if ($storageViolations.Count -gt 0) {
+        $storageViolations | ForEach-Object { Write-Error $_ }
+        throw "Portable storage boundary violation detected."
     }
 
     Write-Host "All checks passed." -ForegroundColor Green

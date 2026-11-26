@@ -2,12 +2,38 @@
 members = [".", "crates/vmax-ui"]
 resolver = "3"
 
+[workspace.lints.clippy]
+not_unsafe_ptr_arg_deref = "allow"
+collapsible_if = "allow"
+cloned_ref_to_slice_refs = "allow"
+int_plus_one = "allow"
+unnecessary_cast = "allow"
+suspicious_map = "allow"
+useless_transmute = "allow"
+manual_range_patterns = "allow"
+manual_is_multiple_of = "allow"
+type_complexity = "allow"
+unnecessary_mut_passed = "allow"
+chunks_exact_to_as_chunks = "allow"
+if_same_then_else = "allow"
+unnecessary_map_or = "allow"
+field_reassign_with_default = "allow"
+manual_range_contains = "allow"
+too_many_arguments = "allow"
+arc_with_non_send_sync = "allow"
+needless_range_loop = "allow"
+ptr_arg = "allow"
+len_without_is_empty = "allow"
+
 [package]
 name = "vmax-cut"
 version = "3.0.0-alpha.0.0.13"
 edition = "2024"
 description = "VMAX Cut — Native, PTS-accurate segment video trimmer built with egui (glow), libmpv2, and FFmpeg."
 license = "MIT"
+
+[lints]
+workspace = true
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
@@ -43,26 +69,3 @@ opt-level = 3
 lto = "thin"
 codegen-units = 12
 strip = "symbols"
-
-[lints.clippy]
-not_unsafe_ptr_arg_deref = "allow"
-collapsible_if = "allow"
-cloned_ref_to_slice_refs = "allow"
-int_plus_one = "allow"
-unnecessary_cast = "allow"
-suspicious_map = "allow"
-useless_transmute = "allow"
-manual_range_patterns = "allow"
-manual_is_multiple_of = "allow"
-type_complexity = "allow"
-unnecessary_mut_passed = "allow"
-chunks_exact_to_as_chunks = "allow"
-if_same_then_else = "allow"
-unnecessary_map_or = "allow"
-field_reassign_with_default = "allow"
-manual_range_contains = "allow"
-too_many_arguments = "allow"
-arc_with_non_send_sync = "allow"
-needless_range_loop = "allow"
-ptr_arg = "allow"
-len_without_is_empty = "allow"
