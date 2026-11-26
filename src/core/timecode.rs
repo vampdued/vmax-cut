@@ -1,6 +1,70 @@
 //! Exact PTS timecode formatting, parsing, keyframe snapping, and VFR-safe helpers.
 
 #[allow(dead_code)]
+use crate::core::models::ExportMode;
+
+/// Tolerance (seconds) for considering the playhead aligned on a keyframe.
+pub const KEYFRAME_HIT_TOLERANCE_SEC: f64 = 0.025;
+
+/// Deep, pure-Rust Keyframe Index & Snap Policy shared across timeline, marking, and export.
+#[derive(Debug, Default, Clone)]
+pub struct KeyframeIndex {
+    cached: Vec<f64>,
+}
+
+impl KeyframeIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn replace(&mut self, keyframes: Vec<f64>) {
+        self.cached = keyframes;
+    }
+
+    pub fn clear(&mut self) {
+        self.cached.clear();
+    }
+
+    /// Return cached local-window keyframes if present, otherwise fall back to `fallback`.
+    pub fn effective<'a>(&'a self, fallback: &'a [f64]) -> &'a [f64] {
+        if !self.cached.is_empty() {
+            &self.cached
+        } else {
+            fallback
+        }
+    }
+
+    /// Keyframe Snap applies strictly when enabled in Settings and Export Tier is Lossless Copy.
+    pub fn is_snap_active(snap_enabled: bool, mode: ExportMode) -> bool {
+        snap_enabled && mode == ExportMode::Copy
+    }
+
+    /// Return true when `time_sec` sits within `KEYFRAME_HIT_TOLERANCE_SEC` of a known keyframe.
+    pub fn is_on_keyframe(&self, time_sec: f64, fallback: &[f64]) -> bool {
+        self.effective(fallback)
+            .iter()
+            .any(|&kf| (kf - time_sec).abs() <= KEYFRAME_HIT_TOLERANCE_SEC)
+    }
+
+    /// Snap a cut start timestamp to the nearest preceding keyframe when Lossless Copy snap is active.
+    pub fn snap_cut_start(
+        &self,
+        time_sec: f64,
+        duration: f64,
+        snap_enabled: bool,
+        mode: ExportMode,
+        fallback: &[f64],
+    ) -> f64 {
+        let t = clamp_time(time_sec, duration);
+        let kfs = self.effective(fallback);
+        if Self::is_snap_active(snap_enabled, mode) && !kfs.is_empty() {
+            snap_to_nearest_keyframe(t, kfs, None, SnapDirection::Before)
+        } else {
+            t
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapDirection {
     Nearest,
@@ -154,6 +218,21 @@ pub fn snap_to_nearest_keyframe(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_keyframe_index_snap_policy_and_hit_detection() {
+        let mut idx = KeyframeIndex::new();
+        idx.replace(vec![0.0, 2.5, 5.0, 7.5]);
+        assert!(idx.is_on_keyframe(2.51, &[]));
+        assert!(!idx.is_on_keyframe(3.0, &[]));
+        assert!(
+            (idx.snap_cut_start(4.2, 30.0, true, ExportMode::Copy, &[]) - 2.5).abs() < 1e-6
+        );
+        // SmartCut / ReEncode never snaps cut starts
+        assert!(
+            (idx.snap_cut_start(4.2, 30.0, true, ExportMode::SmartCut, &[]) - 4.2).abs() < 1e-6
+        );
+    }
+
     use super::*;
 
     #[test]
