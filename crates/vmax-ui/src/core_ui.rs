@@ -857,9 +857,7 @@ fn icon_label_button_sized(
 
     let fill = if primary && enabled {
         if resp.hovered() { ACCENT_HOVER } else { ACCENT }
-    } else if active {
-        BG_CONTROL_ACTIVE
-    } else if enabled && resp.is_pointer_button_down_on() {
+    } else if active || (enabled && resp.is_pointer_button_down_on()) {
         BG_CONTROL_ACTIVE
     } else if enabled && resp.hovered() {
         BG_CONTROL_HOVER
@@ -2121,14 +2119,15 @@ pub fn slider_f64(
     let track_right = (rect.right() - track_pad).max(track_left + 1.0);
     let track_w = track_right - track_left;
 
-    if enabled && (resp.clicked() || resp.dragged()) {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let t = ((pos.x - track_left) / track_w).clamp(0.0, 1.0) as f64;
-            let new_v = (min_v + t * span).clamp(min_v, max_v);
-            if (new_v - *value).abs() > 0.05 {
-                *value = new_v;
-                resp.mark_changed();
-            }
+    if enabled
+        && (resp.clicked() || resp.dragged())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let t = ((pos.x - track_left) / track_w).clamp(0.0, 1.0) as f64;
+        let new_v = (min_v + t * span).clamp(min_v, max_v);
+        if (new_v - *value).abs() > 0.05 {
+            *value = new_v;
+            resp.mark_changed();
         }
     }
     if enabled && resp.has_focus() {
