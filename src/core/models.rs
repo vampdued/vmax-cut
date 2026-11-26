@@ -212,6 +212,15 @@ pub struct MediaInfo {
     /// Cached source file size in bytes (populated once during header probe).
     #[serde(default)]
     pub file_size_bytes: Option<u64>,
+    /// Exact rational frame rate numerator from `avg_frame_rate` (e.g. `24000` for 23.976).
+    #[serde(default)]
+    pub avg_fps_num: i64,
+    /// Exact rational frame rate denominator from `avg_frame_rate` (e.g. `1001` for 23.976).
+    #[serde(default)]
+    pub avg_fps_den: i64,
+    /// Container initial `start_time` in seconds (may be non-zero on TS/MKV streams).
+    #[serde(default)]
+    pub start_time_sec: f64,
 }
 
 impl MediaInfo {

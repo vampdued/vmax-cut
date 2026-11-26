@@ -11,8 +11,11 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::core::models::{ChapterInfo, CutMode, Segment};
-use crate::core::segment_store::MIN_SEGMENT_DURATION;
-use crate::core::timecode::{SnapDirection, clamp_time, format_timecode, snap_to_nearest_keyframe};
+
+use crate::core::timecode::{
+    SnapDirection, clamp_time, format_timecode, min_frame_duration, quantize_to_frame,
+    snap_to_nearest_keyframe,
+};
 use crate::theme;
 
 const SETTLE_HOLD_MS: u64 = 220;
@@ -20,13 +23,22 @@ const SETTLE_HOLD_MS: u64 = 220;
 #[derive(Debug, Clone)]
 pub enum TimelineAction {
     PausePlayback,
-    SeekScrub(f64),
+    SeekScrub {
+        time_sec: f64,
+        exact_intra_gop: bool,
+    },
     SeekExact(f64),
     SelectSegment {
         uid: String,
         additive: bool,
         range: bool,
     },
+    TrimDragStarted {
+        uid: String,
+        is_start: bool,
+        time_sec: f64,
+    },
+    TrimDragEnded,
     TrimSegment {
         uid: String,
         start_sec: f64,
@@ -252,14 +264,23 @@ impl TimelineState {
         )
     }
 
-    fn emit_scrub_if_changed(&mut self, t: f64, min_dt: f64, actions: &mut Vec<TimelineAction>) {
+    fn emit_scrub_if_changed(
+        &mut self,
+        t: f64,
+        min_dt: f64,
+        exact_intra_gop: bool,
+        actions: &mut Vec<TimelineAction>,
+    ) {
         let should_send = match self.last_scrub_dispatched {
             Some(prev) => (t - prev).abs() >= min_dt,
             None => true,
         };
         if should_send {
             self.last_scrub_dispatched = Some(t);
-            actions.push(TimelineAction::SeekScrub(t));
+            actions.push(TimelineAction::SeekScrub {
+                time_sec: t,
+                exact_intra_gop,
+            });
         }
     }
 
@@ -284,16 +305,22 @@ impl TimelineState {
         chapters: &[ChapterInfo],
         keyframes: &[f64],
         snap_keyframes_active: bool,
+        fps: f64,
     ) -> Vec<TimelineAction> {
         let mut actions = Vec::new();
         ui.spacing_mut().item_spacing.y = 0.0;
         let avail_w = ui.available_width().max(200.0);
         self.last_view_w = avail_w;
 
-        // Clear settle hold once mpv catches up or timeout elapses
+        // Clear settle hold once mpv actually reaches the target frame (not 50 ms!) or timeout elapses
+        let frame_tol = if fps > 0.0 {
+            (0.25 / fps).min(0.01)
+        } else {
+            0.008
+        };
         if let Some((t, started)) = self.settle_target
             && (started.elapsed() >= Duration::from_millis(SETTLE_HOLD_MS)
-                || (playhead_sec - t).abs() <= 0.05)
+                || (playhead_sec - t).abs() <= frame_tol)
         {
             self.settle_target = None;
         }
@@ -328,7 +355,7 @@ impl TimelineState {
                     .round();
                 self.scrub_preview_sec = Some(t);
                 self.settle_target = None;
-                self.emit_scrub_if_changed(t, ov_min_dt, &mut actions);
+                self.emit_scrub_if_changed(t, ov_min_dt, false, &mut actions);
                 ui.ctx().request_repaint();
             } else if ov_resp.drag_stopped() && self.drag_mode == DragMode::OverviewTeleport {
                 if let Some(t) = self.scrub_preview_sec.take() {
@@ -541,7 +568,20 @@ impl TimelineState {
             let pre_max_scroll = (pre_content_w - avail_w).max(0.0);
             self.scroll_x = self.scroll_x.clamp(0.0, pre_max_scroll);
             let pre_scroll = self.scroll_x;
-            let detail_min_dt = (duration / f64::from(pre_content_w)).clamp(0.01, 0.05);
+            let sec_per_px = if pre_content_w > 0.0 {
+                duration / f64::from(pre_content_w)
+            } else {
+                0.05
+            };
+            let frames_per_px = if fps > 0.0 { sec_per_px * fps } else { 1.0 };
+            let zoomed_exact = frames_per_px <= 4.0;
+            let frame_min_dt = if fps > 0.0 { 0.45 / fps } else { 0.01 };
+            let detail_min_dt = if zoomed_exact {
+                frame_min_dt
+            } else {
+                sec_per_px.clamp(0.01, 0.05)
+            };
+            let min_seg_dur = min_frame_duration(fps);
 
             let pre_time_to_x = |t: f64| -> f32 {
                 let frac = (t / duration).clamp(0.0, 1.0) as f32;
@@ -590,6 +630,11 @@ impl TimelineState {
                                 self.scrub_preview_sec = Some(seg.start_sec);
                                 self.settle_target = None;
                                 self.last_scrub_dispatched = Some(seg.start_sec);
+                                actions.push(TimelineAction::TrimDragStarted {
+                                    uid: uid.clone(),
+                                    is_start: true,
+                                    time_sec: seg.start_sec,
+                                });
                                 actions.push(TimelineAction::SeekExact(seg.start_sec));
                             }
                         }
@@ -600,6 +645,11 @@ impl TimelineState {
                                 self.scrub_preview_sec = Some(seg.end_sec);
                                 self.settle_target = None;
                                 self.last_scrub_dispatched = Some(seg.end_sec);
+                                actions.push(TimelineAction::TrimDragStarted {
+                                    uid: uid.clone(),
+                                    is_start: false,
+                                    time_sec: seg.end_sec,
+                                });
                                 actions.push(TimelineAction::SeekExact(seg.end_sec));
                             }
                         }
@@ -633,10 +683,15 @@ impl TimelineState {
                         if (pos.x - self.drag_start_x).abs() >= 3.0 {
                             self.scrub_dragged = true;
                         }
-                        self.scrub_preview_sec = Some(t);
+                        let qt = if zoomed_exact {
+                            quantize_to_frame(t, duration, fps)
+                        } else {
+                            t
+                        };
+                        self.scrub_preview_sec = Some(qt);
                         self.settle_target = None;
                         if self.scrub_dragged {
-                            self.emit_scrub_if_changed(t, detail_min_dt, &mut actions);
+                            self.emit_scrub_if_changed(qt, detail_min_dt, zoomed_exact, &mut actions);
                         }
                         ui.ctx().request_repaint();
                     }
@@ -660,7 +715,7 @@ impl TimelineState {
                         } else {
                             t
                         };
-                        let mut trim_t = raw_trim_t;
+                        let mut trim_t = quantize_to_frame(raw_trim_t, duration, fps);
                         self.trim_snapped_kf = None;
                         if snap_keyframes_active && !keyframes.is_empty() && pre_content_w > 0.0 {
                             let snap_tol_sec = (8.0 / f64::from(pre_content_w)) * duration;
@@ -680,11 +735,11 @@ impl TimelineState {
                             }
                         }
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
-                            let s_clamped = trim_t.min(seg.end_sec - MIN_SEGMENT_DURATION).max(0.0);
+                            let s_clamped = trim_t.min(seg.end_sec - min_seg_dur).max(0.0);
                             self.trim_preview = Some((uid, s_clamped, seg.end_sec));
                             self.scrub_preview_sec = Some(s_clamped);
                             self.settle_target = None;
-                            self.emit_scrub_if_changed(s_clamped, detail_min_dt, &mut actions);
+                            self.emit_scrub_if_changed(s_clamped, detail_min_dt, true, &mut actions);
                             ui.ctx().request_repaint();
                         }
                     }
@@ -700,7 +755,7 @@ impl TimelineState {
                                 self.manual_pan_hold = true;
                             }
                         }
-                        let trim_t = if pre_content_w > 0.0 {
+                        let raw_trim_t = if pre_content_w > 0.0 {
                             let frac =
                                 f64::from((pos.x - rect.left() + self.scroll_x) / pre_content_w)
                                     .clamp(0.0, 1.0);
@@ -708,14 +763,15 @@ impl TimelineState {
                         } else {
                             t
                         };
+                        let trim_t = quantize_to_frame(raw_trim_t, duration, fps);
                         if let Some(seg) = segments.iter().find(|s| s.uid == uid) {
                             let e_clamped = trim_t
-                                .max(seg.start_sec + MIN_SEGMENT_DURATION)
+                                .max(seg.start_sec + min_seg_dur)
                                 .min(duration);
                             self.trim_preview = Some((uid, seg.start_sec, e_clamped));
                             self.scrub_preview_sec = Some(e_clamped);
                             self.settle_target = None;
-                            self.emit_scrub_if_changed(e_clamped, detail_min_dt, &mut actions);
+                            self.emit_scrub_if_changed(e_clamped, detail_min_dt, true, &mut actions);
                             ui.ctx().request_repaint();
                         }
                     }
@@ -738,6 +794,7 @@ impl TimelineState {
                             });
                             self.commit_exact_seek(s, &mut actions);
                         }
+                        actions.push(TimelineAction::TrimDragEnded);
                         ui.ctx().request_repaint();
                     }
                     DragMode::TrimEnd(_) => {
@@ -749,6 +806,7 @@ impl TimelineState {
                             });
                             self.commit_exact_seek(e, &mut actions);
                         }
+                        actions.push(TimelineAction::TrimDragEnded);
                         ui.ctx().request_repaint();
                     }
                     DragMode::None | DragMode::RulerPan | DragMode::OverviewTeleport => {}

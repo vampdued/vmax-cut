@@ -11,7 +11,7 @@ use crate::core::models::{ChapterInfo, CutMode, Segment, SegmentRecord};
 use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 
 const DURATION_EPSILON: f64 = 1e-6;
-use crate::core::timecode::{SnapDirection, clamp_time, snap_to_nearest_keyframe};
+use crate::core::timecode::{SnapDirection, clamp_time, min_frame_duration, quantize_to_frame, snap_to_nearest_keyframe};
 use crate::core::undo::{UndoCommand, UndoStack};
 
 /// Playback action requested by `EditingSession::tick_playback_queue`.
@@ -33,6 +33,7 @@ pub struct EditingSession {
     playback_queue: VecDeque<(f64, f64)>,
     current_project_path: Option<PathBuf>,
     pending_v1_records: Option<Vec<SegmentRecord>>,
+    media_fps: f64,
 }
 
 impl EditingSession {
@@ -45,6 +46,7 @@ impl EditingSession {
     pub fn reset_for_new_media(&mut self, clear_segments: bool) {
         self.pending_in = None;
         self.playback_queue.clear();
+        self.media_fps = 0.0;
         if clear_segments {
             self.current_project_path = None;
             self.pending_v1_records = None;
@@ -53,6 +55,18 @@ impl EditingSession {
             self.selected_uids.clear();
             self.selection_anchor_uid = None;
         }
+    }
+
+    pub fn set_media_fps(&mut self, fps: f64) {
+        self.media_fps = if fps.is_finite() && fps > 0.0 { fps } else { 0.0 };
+    }
+
+    pub fn quantize_for_media(&self, sec: f64, duration: f64) -> f64 {
+        quantize_to_frame(sec, duration, self.media_fps)
+    }
+
+    pub fn min_segment_duration(&self) -> f64 {
+        min_frame_duration(self.media_fps)
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -199,8 +213,19 @@ impl EditingSession {
             .get_by_uid(uid)
             .ok_or_else(|| "Segment not found.".to_string())?;
         let mut updated = existing.clone();
-        updated.start_sec = start_sec;
-        updated.end_sec = end_sec;
+        let q_start = if self.media_fps > 0.0 {
+            quantize_to_frame(start_sec, f64::MAX, self.media_fps)
+        } else {
+            start_sec
+        };
+        let q_end = if self.media_fps > 0.0 {
+            quantize_to_frame(end_sec, f64::MAX, self.media_fps)
+                .max(q_start + self.min_segment_duration())
+        } else {
+            end_sec
+        };
+        updated.start_sec = q_start;
+        updated.end_sec = q_end;
         self.undo.push(
             UndoCommand::Update {
                 uid: uid.to_string(),
@@ -245,9 +270,9 @@ impl EditingSession {
             .get_by_uid(uid)
             .ok_or_else(|| "Segment not found.".to_string())?;
         let mut updated = existing.clone();
-        updated.start_sec = playhead_sec
-            .min(updated.end_sec - MIN_SEGMENT_DURATION)
-            .max(0.0);
+        let min_dur = self.min_segment_duration();
+        let q = self.quantize_for_media(playhead_sec, updated.end_sec);
+        updated.start_sec = q.min(updated.end_sec - min_dur).max(0.0);
         self.undo.push(
             UndoCommand::Update {
                 uid: uid.to_string(),
@@ -270,9 +295,9 @@ impl EditingSession {
             .get_by_uid(uid)
             .ok_or_else(|| "Segment not found.".to_string())?;
         let mut updated = existing.clone();
-        updated.end_sec = playhead_sec
-            .max(updated.start_sec + MIN_SEGMENT_DURATION)
-            .min(duration);
+        let min_dur = self.min_segment_duration();
+        let q = self.quantize_for_media(playhead_sec, duration);
+        updated.end_sec = q.max(updated.start_sec + min_dur).min(duration);
         self.undo.push(
             UndoCommand::Update {
                 uid: uid.to_string(),

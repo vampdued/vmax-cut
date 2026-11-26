@@ -21,6 +21,7 @@ const PROP_FPS: u64 = 6;
 const PROP_EOF: u64 = 7;
 const PROP_VOLUME: u64 = 8;
 const PROP_MUTE: u64 = 9;
+const PROP_SPEED: u64 = 10;
 
 #[derive(Debug, Clone)]
 pub struct PlaybackSnapshot {
@@ -55,11 +56,14 @@ impl Default for PlaybackSnapshot {
 
 pub struct MpvEngine {
     mpv: Mpv,
-    pending_scrub_target: Option<f64>,
+    wakeup_ptr: Option<*mut egui::Context>,
+    pending_scrub_target: Option<(f64, bool)>,
     last_scrub_target: Option<f64>,
     pending_exact_target: Option<f64>,
     pending_back_steps: u32,
     seek_in_flight: bool,
+    awaiting_seek_restart: bool,
+    seek_generation: u64,
     last_seek_sent: Instant,
     last_error: Option<String>,
     cached_time_pos: f64,
@@ -84,18 +88,17 @@ impl MpvEngine {
             let _ = init.set_option("input-default-bindings", "no");
             let _ = init.set_option("osc", "no");
             let _ = init.set_option("keep-open", "yes");
-            // High-res frame-dropping exact seeks + large 128 MiB backward RAM cache for 4K HEVC
+            // Accuracy-first exact seeks (never drop target frames) + 96 MiB RAM cache
             let _ = init.set_option("hr-seek", "yes");
-            let _ = init.set_option("hr-seek-framedrop", "yes");
+            let _ = init.set_option("hr-seek-framedrop", "no");
             let _ = init.set_option("cache", "yes");
             let _ = init.set_option("demuxer-readahead-secs", "5");
             let _ = init.set_option("demuxer-max-bytes", "48MiB");
             let _ = init.set_option("demuxer-max-back-bytes", "48MiB");
-            // Low-latency audio & zero render-thread sleep
-            let _ = init.set_option("audio-buffer", "0.05");
+            // Standard 200 ms audio buffer & smooth VO pacing for A/V clock stability
+            let _ = init.set_option("audio-buffer", "0.2");
             let _ = init.set_option("audio-pitch-correction", "yes");
-            let _ = init.set_option("video-latency-hacks", "yes");
-            let _ = init.set_option("video-timing-offset", "0");
+            let _ = init.set_option("video-latency-hacks", "no");
             let _ = init.set_option("config", "no");
             let shader_cache = crate::config::mpv_shader_cache_dir();
             let _ = init.set_option(
@@ -173,15 +176,24 @@ impl MpvEngine {
                 c"mute".as_ptr(),
                 libmpv2_sys::mpv_format_MPV_FORMAT_FLAG,
             );
+            let _ = libmpv2_sys::mpv_observe_property(
+                ctx,
+                PROP_SPEED,
+                c"speed".as_ptr(),
+                libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE,
+            );
         }
 
         Ok(Self {
             mpv,
+            wakeup_ptr: None,
             pending_scrub_target: None,
             last_scrub_target: None,
             pending_exact_target: None,
             pending_back_steps: 0,
             seek_in_flight: false,
+            awaiting_seek_restart: false,
+            seek_generation: 0,
             last_seek_sent: Instant::now(),
             last_error: None,
             cached_time_pos: 0.0,
@@ -195,6 +207,36 @@ impl MpvEngine {
             cached_eof: false,
             cached_speed: 1.0,
         })
+    }
+
+    /// Register `mpv_set_wakeup_callback` so libmpv wakes `egui` immediately when async
+    /// seek replies or `PLAYBACK_RESTART` arrive—even while playback is paused.
+    pub fn set_wakeup_ctx(&mut self, ctx: egui::Context) {
+        if let Some(old) = self.wakeup_ptr.take() {
+            unsafe {
+                libmpv2_sys::mpv_set_wakeup_callback(self.mpv.ctx.as_ptr(), None, std::ptr::null_mut());
+                drop(Box::from_raw(old));
+            }
+        }
+        let raw = Box::into_raw(Box::new(ctx));
+        self.wakeup_ptr = Some(raw);
+        unsafe extern "C" fn on_mpv_wakeup(data: *mut c_void) {
+            if !data.is_null() {
+                let ctx = unsafe { &*(data as *const egui::Context) };
+                ctx.request_repaint();
+            }
+        }
+        unsafe {
+            libmpv2_sys::mpv_set_wakeup_callback(
+                self.mpv.ctx.as_ptr(),
+                Some(on_mpv_wakeup),
+                raw.cast::<c_void>(),
+            );
+        }
+    }
+
+    pub fn is_seek_pending(&self) -> bool {
+        self.seek_in_flight || self.awaiting_seek_restart
     }
 
     pub fn mpv_mut(&mut self) -> &mut Mpv {
@@ -286,7 +328,7 @@ impl MpvEngine {
     /// Drain all pending libmpv events & property-change notifications without blocking.
     pub fn drain_events(&mut self) {
         unsafe {
-            for _ in 0..128 {
+            loop {
                 let ev = libmpv2_sys::mpv_wait_event(self.mpv.ctx.as_ptr(), 0.0);
                 if ev.is_null() || (*ev).event_id == libmpv2_sys::mpv_event_id_MPV_EVENT_NONE {
                     break;
@@ -301,9 +343,11 @@ impl MpvEngine {
                             PROP_TIME_POS
                                 if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
                             {
-                                let v = *((*prop).data as *const f64);
-                                if v.is_finite() {
-                                    self.cached_time_pos = v.max(0.0);
+                                if !self.awaiting_seek_restart {
+                                    let v = *((*prop).data as *const f64);
+                                    if v.is_finite() {
+                                        self.cached_time_pos = v.max(0.0);
+                                    }
                                 }
                             }
                             PROP_PAUSE
@@ -361,6 +405,14 @@ impl MpvEngine {
                             {
                                 self.cached_muted = *((*prop).data as *const c_int) != 0;
                             }
+                            PROP_SPEED
+                                if (*prop).format == libmpv2_sys::mpv_format_MPV_FORMAT_DOUBLE =>
+                            {
+                                let v = *((*prop).data as *const f64);
+                                if v.is_finite() && v > 0.0 {
+                                    self.cached_speed = v;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -395,10 +447,19 @@ impl MpvEngine {
                             );
                         }
                     }
+                    libmpv2_sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART => {
+                        self.awaiting_seek_restart = false;
+                    }
                     libmpv2_sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY => {
                         let tag = (*ev).reply_userdata;
                         if tag == TAG_SCRUB_SEEK || tag == TAG_EXACT_SEEK {
                             self.seek_in_flight = false;
+                            if self.pending_exact_target.is_none()
+                                && self.pending_scrub_target.is_none()
+                                && self.pending_back_steps == 0
+                            {
+                                self.awaiting_seek_restart = false;
+                            }
                             self.dispatch_next_pending();
                         }
                         if (*ev).error < 0 {
@@ -423,6 +484,8 @@ impl MpvEngine {
         self.pending_exact_target = None;
         self.pending_back_steps = 0;
         self.seek_in_flight = false;
+        self.awaiting_seek_restart = false;
+        self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_error = None;
         self.cached_time_pos = 0.0;
         self.cached_dwidth = 0;
@@ -461,6 +524,7 @@ impl MpvEngine {
 
     /// Frame step forward (instant decoder-queue pop) or backward (single-flight coalesced to prevent GOP pileup).
     pub fn frame_step(&mut self, forward: bool) {
+        self.cached_paused = true;
         if forward {
             self.pending_back_steps = 0;
             let _ = self.exec_cmd_async(&["frame-step"]);
@@ -490,6 +554,8 @@ impl MpvEngine {
 
     fn dispatch_back_step(&mut self) {
         self.seek_in_flight = true;
+        self.awaiting_seek_restart = true;
+        self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
         let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["frame-back-step"]);
     }
@@ -511,46 +577,77 @@ impl MpvEngine {
                 let target = (self.cached_time_pos - (f64::from(steps) / fps)).max(0.0);
                 self.dispatch_exact_seek(target);
             }
-        } else if let Some(scrub_t) = self.pending_scrub_target.take() {
-            self.dispatch_scrub_seek(scrub_t);
+        } else if let Some((scrub_t, exact)) = self.pending_scrub_target.take() {
+            if exact {
+                self.dispatch_exact_seek_scrub(scrub_t);
+            } else {
+                self.dispatch_scrub_seek(scrub_t);
+            }
         }
     }
 
     fn dispatch_scrub_seek(&mut self, target_sec: f64) {
+        let t = target_sec.max(0.0);
         self.seek_in_flight = true;
+        self.awaiting_seek_restart = true;
+        self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
-        self.last_scrub_target = Some(target_sec.max(0.0));
-        let arg = format!("{:.6}", target_sec.max(0.0));
+        self.last_scrub_target = Some(t);
+        self.cached_time_pos = t;
+        let arg = format!("{t:.6}");
         let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+keyframes"]);
     }
 
-    fn dispatch_exact_seek(&mut self, target_sec: f64) {
+    fn dispatch_exact_seek_scrub(&mut self, target_sec: f64) {
+        let t = target_sec.max(0.0);
         self.seek_in_flight = true;
+        self.awaiting_seek_restart = true;
+        self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
-        let arg = format!("{:.6}", target_sec.max(0.0));
+        self.last_scrub_target = Some(t);
+        self.cached_time_pos = t;
+        let arg = format!("{t:.6}");
+        let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+exact"]);
+    }
+
+    fn dispatch_exact_seek(&mut self, target_sec: f64) {
+        let t = target_sec.max(0.0);
+        self.seek_in_flight = true;
+        self.awaiting_seek_restart = true;
+        self.seek_generation = self.seek_generation.wrapping_add(1);
+        self.last_seek_sent = Instant::now();
+        self.cached_time_pos = t;
+        let arg = format!("{t:.6}");
         let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["seek", &arg, "absolute+exact"]);
     }
 
-    /// Single-flight latest-seek-wins keyframe scrub: zero command queue buildup.
-    pub fn seek_scrub_throttled(&mut self, target_sec: f64) {
+    /// Single-flight latest-seek-wins scrub: uses `absolute+keyframes` when zoomed out, or
+    /// `absolute+exact` when zoomed in / trimming so intra-GOP frames never freeze.
+    pub fn seek_scrub_throttled(&mut self, target_sec: f64, exact_intra_gop: bool) {
         let t = target_sec.max(0.0);
+        let dedup_eps = if exact_intra_gop { 0.001 } else { 0.01 };
         if let Some(prev) = self.last_scrub_target
-            && (t - prev).abs() < 0.01
+            && (t - prev).abs() < dedup_eps
         {
             return;
         }
-        if !self.seek_in_flight || self.last_seek_sent.elapsed() > Duration::from_millis(80) {
+        if !self.seek_in_flight {
             self.pending_scrub_target = None;
-            self.dispatch_scrub_seek(t);
+            if exact_intra_gop {
+                self.dispatch_exact_seek_scrub(t);
+            } else {
+                self.dispatch_scrub_seek(t);
+            }
         } else {
-            self.pending_scrub_target = Some(t);
+            self.pending_scrub_target = Some((t, exact_intra_gop));
         }
     }
 
-    /// Flush any pending scrub or exact seek when in-flight seek clears or times out.
+    /// Flush any pending scrub or exact seek when in-flight seek clears or hits safety timeout.
     pub fn flush_pending_scrub(&mut self) {
-        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(80) {
+        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(400) {
             self.seek_in_flight = false;
+            self.awaiting_seek_restart = false;
         }
         if !self.seek_in_flight {
             self.dispatch_next_pending();
@@ -563,8 +660,10 @@ impl MpvEngine {
         self.pending_scrub_target = None;
         self.last_scrub_target = None;
         self.pending_back_steps = 0;
+        self.cached_time_pos = t;
         if self.seek_in_flight {
             self.pending_exact_target = Some(t);
+            self.awaiting_seek_restart = true;
         } else {
             self.pending_exact_target = None;
             self.dispatch_exact_seek(t);
@@ -624,6 +723,22 @@ impl MpvEngine {
             fps: self.cached_fps,
             speed: self.cached_speed,
             last_error: self.last_error.clone(),
+        }
+    }
+}
+
+
+impl Drop for MpvEngine {
+    fn drop(&mut self) {
+        if let Some(ptr) = self.wakeup_ptr.take() {
+            unsafe {
+                libmpv2_sys::mpv_set_wakeup_callback(
+                    self.mpv.ctx.as_ptr(),
+                    None,
+                    std::ptr::null_mut(),
+                );
+                drop(Box::from_raw(ptr));
+            }
         }
     }
 }

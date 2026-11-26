@@ -1,6 +1,7 @@
 //! Thin `VmaxCutApp` coordinator owning `eframe::App` lifecycle and routing typed UI actions
 //! to `EditingSession`, `MediaCoordinator`, `MpvEngine`, and `ExportPlan`.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use crate::core::models::{
 };
 use crate::core::session::{EditingSession, QueueStep};
 use crate::core::timecode::{
-    KeyframeIndex, clamp_time, format_timecode, shuttle_faster_speed, shuttle_slower_speed,
+    KeyframeIndex, clamp_time, format_timecode, quantize_to_frame, seconds_to_frame, shuttle_faster_speed, shuttle_slower_speed,
 };
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
 use crate::engine::probe::{FrameMeta, FrameType};
@@ -88,11 +89,15 @@ pub struct VmaxCutApp {
     status_toast_at: Option<Instant>,
     engine_error: Option<String>,
     initial_path: Option<PathBuf>,
-    trim_focus_active: bool,
+    trim_focus_pinned: bool,
+    trim_focus_auto: bool,
     trim_focus_side: TrimFocusSide,
     trim_focus_origin_sec: f64,
+    active_trim_target: Option<(String, bool)>,
     local_frames: Vec<FrameMeta>,
     last_frame_window_sec: Option<f64>,
+    gop_ring_cache: VecDeque<(u64, egui::TextureHandle)>,
+    last_gop_req_kf: Option<u64>,
     anchor_texture: Option<egui::TextureHandle>,
     last_anchor_req_sec: Option<f64>,
     play_around: Option<PlayAroundLoop>,
@@ -111,7 +116,10 @@ impl VmaxCutApp {
         };
         let mut engine_error: Option<String> = None;
         let mut mpv = match MpvEngine::new() {
-            Ok(engine) => Some(engine),
+            Ok(mut engine) => {
+                engine.set_wakeup_ctx(cc.egui_ctx.clone());
+                Some(engine)
+            }
             Err(e) => {
                 eprintln!("[VMAX Cut] {e}");
                 engine_error = Some(e);
@@ -177,11 +185,15 @@ impl VmaxCutApp {
             status_toast_at: initial_toast_at,
             engine_error,
             initial_path,
-            trim_focus_active: false,
+            trim_focus_pinned: false,
+            trim_focus_auto: false,
             trim_focus_side: TrimFocusSide::Outgoing,
             trim_focus_origin_sec: 0.0,
+            active_trim_target: None,
             local_frames: Vec::new(),
             last_frame_window_sec: None,
+            gop_ring_cache: VecDeque::with_capacity(64),
+            last_gop_req_kf: None,
             anchor_texture: None,
             last_anchor_req_sec: None,
             play_around: None,
@@ -315,11 +327,50 @@ impl VmaxCutApp {
         FrameType::Unknown
     }
 
+    fn is_trim_focus_active(&self) -> bool {
+        self.trim_focus_pinned || self.trim_focus_auto
+    }
+
+    fn lookup_gop_texture(&self, sec: f64, fps: f64) -> Option<&egui::TextureHandle> {
+        let target_idx = seconds_to_frame(sec, fps);
+        self.gop_ring_cache
+            .iter()
+            .rev()
+            .find(|(idx, _)| *idx == target_idx)
+            .map(|(_, tex)| tex)
+    }
+
+    fn request_gop_for_time(&mut self, ctx: &egui::Context, target_sec: f64, fps: f64) {
+        let Some(path) = self.current_video_path.clone() else {
+            return;
+        };
+        let kfs = self.keyframe_index.effective(self.media_keyframes_fallback());
+        let gop_start = crate::core::timecode::snap_to_nearest_keyframe(
+            target_sec,
+            kfs,
+            None,
+            crate::core::timecode::SnapDirection::Before,
+        );
+        let gop_key = seconds_to_frame(gop_start, fps);
+        if self.last_gop_req_kf == Some(gop_key) {
+            return;
+        }
+        self.last_gop_req_kf = Some(gop_key);
+        let (vw, vh) = self
+            .media
+            .as_ref()
+            .map(|m| (m.width, m.height))
+            .unwrap_or((self.playback.video_width, self.playback.video_height));
+        self.coordinator
+            .request_gop_batch(path, gop_start, 48, vw, vh, ctx.clone());
+    }
+
     fn maybe_refresh_precision_data(&mut self, ctx: &egui::Context, effective_t: f64, fps: f64) {
         let Some(path) = self.current_video_path.clone() else {
             return;
         };
-        if !self.trim_focus_active && !self.playback.paused {
+        let trim_active = self.is_trim_focus_active();
+        if !trim_active && !self.playback.paused {
             return;
         }
         let need_window = self
@@ -330,20 +381,23 @@ impl VmaxCutApp {
             self.coordinator
                 .request_local_frame_window(path.clone(), effective_t, ctx.clone());
         }
-        if self.trim_focus_active {
+        if trim_active {
+            self.request_gop_for_time(ctx, effective_t, fps);
             let frame_step = 1.0 / fps.max(1.0);
             let dur = self.duration();
             let anchor_pts = match self.trim_focus_side {
                 TrimFocusSide::Outgoing => (effective_t + frame_step).min(dur.max(effective_t)),
                 TrimFocusSide::Incoming => (effective_t - frame_step).max(0.0),
             };
-            let need_anchor = self
-                .last_anchor_req_sec
-                .is_none_or(|prev| (prev - anchor_pts).abs() > 0.004);
-            if need_anchor {
-                self.last_anchor_req_sec = Some(anchor_pts);
-                self.coordinator
-                    .request_anchor_frame(path, anchor_pts, 640, ctx.clone());
+            if self.lookup_gop_texture(anchor_pts, fps).is_none() {
+                let need_anchor = self
+                    .last_anchor_req_sec
+                    .is_none_or(|prev| (prev - anchor_pts).abs() > 0.004);
+                if need_anchor {
+                    self.last_anchor_req_sec = Some(anchor_pts);
+                    self.coordinator
+                        .request_anchor_frame(path, anchor_pts, 640, ctx.clone());
+                }
             }
         }
     }
@@ -374,6 +428,10 @@ impl VmaxCutApp {
     }
 
     fn tick_play_around(&mut self, ctx: &egui::Context) {
+        if self.mpv.as_ref().is_some_and(MpvEngine::is_seek_pending) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
         let dur = self.duration();
         let Some(loop_state) = self.play_around.as_mut() else {
             return;
@@ -406,7 +464,26 @@ impl VmaxCutApp {
         let fps = self.active_fps();
         let dur = self.duration();
         let effective_t = self.timeline.effective_time(self.playback.time_pos);
-        let target = clamp_time(effective_t + f64::from(delta_frames) / fps, dur);
+        let target = quantize_to_frame(effective_t + f64::from(delta_frames) / fps, dur, fps);
+        if self.is_trim_focus_active()
+            && let Some((uid, is_start)) = self.active_trim_target.clone().or_else(|| {
+                self.session.first_selected_uid().map(|u| {
+                    let is_s = self.trim_focus_side == TrimFocusSide::Incoming;
+                    (u.to_string(), is_s)
+                })
+            })
+            && let Some(seg) = self.session.get_segment(&uid).cloned()
+        {
+            let min_dur = self.session.min_segment_duration();
+            let (new_s, new_e) = if is_start {
+                (target.min(seg.end_sec - min_dur).max(0.0), seg.end_sec)
+            } else {
+                (seg.start_sec, target.max(seg.start_sec + min_dur).min(dur))
+            };
+            let _ = self.session.trim_segment(&uid, new_s, new_e);
+            self.seek_manual_exact(if is_start { new_s } else { new_e }, true);
+            return;
+        }
         self.seek_manual_exact(target, true);
     }
 
@@ -443,7 +520,7 @@ impl VmaxCutApp {
             can_split: has_media && self.session.can_split_at(effective_t, duration),
             can_merge: self.session.selected_count() >= 2,
             join_has_gap: self.session.selected_join_has_gap(),
-            trim_focus_active: self.trim_focus_active,
+            trim_focus_active: self.is_trim_focus_active(),
             current_frame_type: self.lookup_frame_type(effective_t, fps),
         }
     }
@@ -494,9 +571,13 @@ impl VmaxCutApp {
         self.media = None;
         self.keyframe_index.clear();
         self.last_kf_window_req = None;
-        self.trim_focus_active = false;
+        self.trim_focus_pinned = false;
+        self.trim_focus_auto = false;
+        self.active_trim_target = None;
         self.local_frames.clear();
         self.last_frame_window_sec = None;
+        self.gop_ring_cache.clear();
+        self.last_gop_req_kf = None;
         self.anchor_texture = None;
         self.last_anchor_req_sec = None;
         self.play_around = None;
@@ -604,6 +685,7 @@ impl VmaxCutApp {
                     self.export_modal =
                         ExportModalState::from_defaults(&self.settings, Some(&info));
                     self.session.resolve_pending_v1_fps(info.avg_fps);
+                    self.session.set_media_fps(info.avg_fps);
                     self.timeline.init_detail_zoom(info.duration);
                     self.media = Some(info);
                     let ch_noun = if ch_count == 1 { "chapter" } else { "chapters" };
@@ -652,6 +734,36 @@ impl VmaxCutApp {
                         ));
                     }
                 }
+                CoordinatorEvent::GopBatchLoaded(frames) => {
+                    let fps = self.active_fps();
+                    for f in frames {
+                        if f.width > 0
+                            && f.height > 0
+                            && f.rgba.len() == (f.width as usize) * (f.height as usize) * 4
+                        {
+                            let idx = seconds_to_frame(f.pts_sec, fps);
+                            let ci = ColorImage::from_rgba_unmultiplied(
+                                [f.width as usize, f.height as usize],
+                                &f.rgba,
+                            );
+                            let tex = ctx.load_texture(
+                                format!("vmax_gop_{idx}"),
+                                ci,
+                                TextureOptions::LINEAR,
+                            );
+                            if let Some(existing) =
+                                self.gop_ring_cache.iter_mut().find(|(k, _)| *k == idx)
+                            {
+                                existing.1 = tex;
+                            } else {
+                                if self.gop_ring_cache.len() >= 64 {
+                                    self.gop_ring_cache.pop_front();
+                                }
+                                self.gop_ring_cache.push_back((idx, tex));
+                            }
+                        }
+                    }
+                }
                 CoordinatorEvent::ExportProgress { fraction, status } => {
                     self.progress_modal.fraction = fraction;
                     self.progress_modal.status = status;
@@ -686,6 +798,9 @@ impl VmaxCutApp {
     }
 
     fn tick_playback_queue(&mut self) {
+        if self.mpv.as_ref().is_some_and(MpvEngine::is_seek_pending) {
+            return;
+        }
         match self
             .session
             .tick_playback_queue(self.playback.time_pos, false)
@@ -745,7 +860,7 @@ impl VmaxCutApp {
         let dur = self.duration();
         match action {
             ShortcutAction::TogglePlay => {
-                if self.trim_focus_active {
+                if self.is_trim_focus_active() {
                     let effective_t = self.timeline.effective_time(self.playback.time_pos);
                     self.toggle_play_around(effective_t);
                     return;
@@ -770,9 +885,10 @@ impl VmaxCutApp {
             ShortcutAction::StepForward5 => self.nudge_frames(5),
             ShortcutAction::ToggleTrimFocus => {
                 if self.media.is_some() {
-                    self.trim_focus_active = !self.trim_focus_active;
+                    self.trim_focus_pinned = !self.trim_focus_pinned;
+                    self.trim_focus_auto = false;
                     self.play_around = None;
-                    if self.trim_focus_active {
+                    if self.trim_focus_pinned {
                         let effective_t = self.timeline.effective_time(self.playback.time_pos);
                         self.trim_focus_origin_sec = effective_t;
                         self.trim_focus_side = TrimFocusSide::Outgoing;
@@ -781,20 +897,32 @@ impl VmaxCutApp {
                             mpv.set_paused(true);
                         }
                         self.set_status_toast(
-                            "2-Up Trim Focus active (U flip, Shift+K / Space Play Around, Esc exit)",
+                            "2-Up Trim Focus pinned (U flip, Shift+K / Space Play Around, Esc exit)",
                         );
                     } else {
+                        self.active_trim_target = None;
                         self.set_status_toast("Exited Trim Focus");
                     }
                 }
             }
             ShortcutAction::FlipTrimSide => {
-                if self.trim_focus_active {
-                    self.trim_focus_side = match self.trim_focus_side {
-                        TrimFocusSide::Outgoing => TrimFocusSide::Incoming,
-                        TrimFocusSide::Incoming => TrimFocusSide::Outgoing,
+                if self.is_trim_focus_active() {
+                    let fps = self.active_fps().max(1.0);
+                    let dur = self.duration();
+                    let cur = self.timeline.effective_time(self.playback.time_pos);
+                    let step = 1.0 / fps;
+                    let target = match self.trim_focus_side {
+                        TrimFocusSide::Outgoing => {
+                            self.trim_focus_side = TrimFocusSide::Incoming;
+                            quantize_to_frame(cur + step, dur, fps)
+                        }
+                        TrimFocusSide::Incoming => {
+                            self.trim_focus_side = TrimFocusSide::Outgoing;
+                            quantize_to_frame((cur - step).max(0.0), dur, fps)
+                        }
                     };
                     self.last_anchor_req_sec = None;
+                    self.seek_manual_exact(target, true);
                 }
             }
             ShortcutAction::PlayAroundCut => {
@@ -848,8 +976,10 @@ impl VmaxCutApp {
             ShortcutAction::CancelIn => {
                 if self.session.pending_in().is_some() {
                     self.session.cancel_pending_in();
-                } else if self.trim_focus_active {
-                    self.trim_focus_active = false;
+                } else if self.is_trim_focus_active() {
+                    self.trim_focus_pinned = false;
+                    self.trim_focus_auto = false;
+                    self.active_trim_target = None;
                     self.play_around = None;
                     self.set_status_toast("Exited Trim Focus");
                 }
@@ -1470,7 +1600,7 @@ impl eframe::App for VmaxCutApp {
             mpv.flush_pending_scrub();
             self.playback = mpv.poll_snapshot();
             if !self.playback.paused {
-                ctx.request_repaint_after(Duration::from_millis(33));
+                ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
         self.tick_playback_queue();
@@ -1606,6 +1736,7 @@ impl eframe::App for VmaxCutApp {
                     chapters,
                     kfs,
                     snap_active,
+                    fps,
                 );
                 self.maybe_request_viewport_keyframes(ctx);
                 for act in tl_actions {
@@ -1615,9 +1746,15 @@ impl eframe::App for VmaxCutApp {
                                 mpv.set_paused(true);
                             }
                         }
-                        TimelineAction::SeekScrub(t) => {
+                        TimelineAction::SeekScrub {
+                            time_sec,
+                            exact_intra_gop,
+                        } => {
+                            if exact_intra_gop {
+                                self.request_gop_for_time(ctx, time_sec, fps);
+                            }
                             if let Some(mpv) = self.mpv.as_mut() {
-                                mpv.seek_scrub_throttled(t);
+                                mpv.seek_scrub_throttled(time_sec, exact_intra_gop);
                             }
                         }
                         TimelineAction::SeekExact(t) => {
@@ -1629,6 +1766,28 @@ impl eframe::App for VmaxCutApp {
                             range,
                         } => {
                             self.session.select_segment(&uid, additive, range);
+                        }
+                        TimelineAction::TrimDragStarted {
+                            uid,
+                            is_start,
+                            time_sec,
+                        } => {
+                            self.trim_focus_auto = true;
+                            self.trim_focus_origin_sec = time_sec;
+                            self.trim_focus_side = if is_start {
+                                TrimFocusSide::Incoming
+                            } else {
+                                TrimFocusSide::Outgoing
+                            };
+                            self.active_trim_target = Some((uid, is_start));
+                            self.last_anchor_req_sec = None;
+                            self.request_gop_for_time(ctx, time_sec, fps);
+                        }
+                        TimelineAction::TrimDragEnded => {
+                            self.trim_focus_auto = false;
+                            if !self.trim_focus_pinned {
+                                self.active_trim_target = None;
+                            }
                         }
                         TimelineAction::TrimSegment {
                             uid,
@@ -1812,7 +1971,15 @@ impl eframe::App for VmaxCutApp {
                     .iter()
                     .find(|f| f.is_keyframe && f.pts_sec > outgoing_sec + 0.005)
                     .map(|f| f.pts_sec);
-                let trim_view = if self.trim_focus_active && has_media {
+                let (live_sec, opp_sec) = match self.trim_focus_side {
+                    TrimFocusSide::Outgoing => (outgoing_sec, incoming_sec),
+                    TrimFocusSide::Incoming => (incoming_sec, outgoing_sec),
+                };
+                let live_cached_tex = self.lookup_gop_texture(live_sec, fps);
+                let opp_cached_tex = self
+                    .lookup_gop_texture(opp_sec, fps)
+                    .or(self.anchor_texture.as_ref());
+                let trim_view = if self.is_trim_focus_active() && has_media {
                     Some(TrimFocusView {
                         active_side: self.trim_focus_side,
                         context_label: &trim_context_label,
@@ -1826,7 +1993,8 @@ impl eframe::App for VmaxCutApp {
                             == crate::core::models::ExportMode::Copy,
                         snap_enabled: self.settings.snap_keyframes,
                         play_around_active: self.play_around.is_some(),
-                        anchor_texture: self.anchor_texture.as_ref(),
+                        live_texture: live_cached_tex,
+                        anchor_texture: opp_cached_tex,
                         next_keyframe_sec: next_kf_sec,
                     })
                 } else {
@@ -1861,7 +2029,9 @@ impl eframe::App for VmaxCutApp {
                         self.handle_shortcut(ctx, ShortcutAction::FlipTrimSide);
                     }
                     ViewportAction::ExitTrimFocus => {
-                        self.trim_focus_active = false;
+                        self.trim_focus_pinned = false;
+                        self.trim_focus_auto = false;
+                        self.active_trim_target = None;
                         self.play_around = None;
                     }
                     ViewportAction::None => {}

@@ -607,6 +607,7 @@ fn test_headless_egui_render_2up_trim_focus_viewport_no_panic() {
         is_lossless_copy: true,
         snap_enabled: true,
         play_around_active: false,
+        live_texture: None,
         anchor_texture: None,
         next_keyframe_sec: Some(12.0),
     };
@@ -624,4 +625,24 @@ fn test_headless_egui_render_2up_trim_focus_viewport_no_panic() {
             );
         });
     });
+}
+
+#[test]
+fn test_frame_quantization_and_interval_floor_prevent_subframe_drift() {
+    use vmax_cut::core::timecode::{
+        Rational, min_frame_duration, quantize_to_frame, quantize_to_pts, seconds_to_frame,
+    };
+
+    let ntsc_24 = Rational::new(24000, 1001);
+    let fps = ntsc_24.as_f64();
+    assert_eq!(seconds_to_frame(0.4170833, fps), 10);
+    assert_eq!(seconds_to_frame(0.450, fps), 10);
+    assert_eq!(seconds_to_frame(ntsc_24.frame_to_seconds(11), fps), 11);
+
+    let q = quantize_to_frame(0.431, 60.0, fps);
+    assert!((q - ntsc_24.frame_to_seconds(10)).abs() < 1e-6);
+
+    let vfr_pts = [0.0, 0.033, 0.083, 0.116];
+    assert!((quantize_to_pts(0.079, 10.0, 30.0, &vfr_pts) - 0.083).abs() < 1e-6);
+    assert!(min_frame_duration(24.0) > 0.041);
 }

@@ -168,21 +168,98 @@ pub fn parse_timecode(text: &str) -> Result<f64, String> {
     Ok(hours as f64 * 3600.0 + minutes as f64 * 60.0 + secs)
 }
 
-/// Convert PTS seconds to nearest display frame index using `round()` (never floor truncation).
+/// Exact rational rate (`num / den` Hz) avoiding NTSC `24000/1001` & `30000/1001` float drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rational {
+    pub num: i64,
+    pub den: i64,
+}
+
+impl Rational {
+    pub const fn new(num: i64, den: i64) -> Self {
+        Self { num, den }
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.num > 0 && self.den > 0
+    }
+
+    pub fn as_f64(self) -> f64 {
+        if self.is_valid() {
+            self.num as f64 / self.den as f64
+        } else {
+            0.0
+        }
+    }
+
+    pub fn frame_to_seconds(self, frame: u64) -> f64 {
+        if !self.is_valid() {
+            return 0.0;
+        }
+        (frame as f64 * self.den as f64) / self.num as f64
+    }
+}
+
+/// Convert PTS seconds to frame index using interval floor `[N/fps, (N+1)/fps)` with 1 us
+/// tolerance so a frame `N` timestamp never flickers to `N+1` mid-frame.
 pub fn seconds_to_frame(seconds: f64, fps: f64) -> u64 {
     if fps <= 0.0 || !seconds.is_finite() {
         return 0;
     }
-    (seconds.max(0.0) * fps).round() as u64
+    ((seconds.max(0.0) + 1e-6) * fps).floor() as u64
 }
 
 /// Convert a frame index to PTS seconds.
-#[allow(dead_code)]
 pub fn frame_to_seconds(frame: u64, fps: f64) -> f64 {
     if fps <= 0.0 {
         return 0.0;
     }
     frame as f64 / fps
+}
+
+/// Quantize an arbitrary timestamp `seconds` to the nearest discrete frame boundary at `fps`
+/// (clamped to `[0.0, duration]`).
+pub fn quantize_to_frame(seconds: f64, duration: f64, fps: f64) -> f64 {
+    let clamped = clamp_time(seconds, duration);
+    if fps <= 0.0 || !fps.is_finite() {
+        return clamped;
+    }
+    let idx = (clamped * fps).round().max(0.0) as u64;
+    clamp_time(frame_to_seconds(idx, fps), duration)
+}
+
+/// Quantize `seconds` to an exact decoded local PTS if within 1.5 frames of `local_pts`
+/// (VFR-safe), otherwise fall back to rational/CFR frame quantization.
+pub fn quantize_to_pts(seconds: f64, duration: f64, fps: f64, local_pts: &[f64]) -> f64 {
+    let clamped = clamp_time(seconds, duration);
+    if !local_pts.is_empty() {
+        let max_snap = if fps > 0.0 { 1.5 / fps } else { 0.08 };
+        let pos = local_pts.partition_point(|&t| t < clamped);
+        let mut best: Option<f64> = None;
+        let mut best_dist = max_snap;
+        for idx in [pos.saturating_sub(1), pos] {
+            if let Some(&cand) = local_pts.get(idx) {
+                let d = (cand - clamped).abs();
+                if d <= best_dist {
+                    best_dist = d;
+                    best = Some(cand);
+                }
+            }
+        }
+        if let Some(hit) = best {
+            return clamp_time(hit, duration);
+        }
+    }
+    quantize_to_frame(clamped, duration, fps)
+}
+
+/// Minimum frame-aligned segment duration (>= 1 frame when `fps > 0.0`, else 10 ms).
+pub fn min_frame_duration(fps: f64) -> f64 {
+    if fps > 0.0 && fps.is_finite() {
+        (1.0 / fps).max(0.01)
+    } else {
+        0.01
+    }
 }
 
 /// Snap a PTS timestamp to an I-frame keyframe (`keyframes` must be sorted ascending).

@@ -293,7 +293,8 @@ fn run_cli_copy_file(
     let is_mp4 = is_mp4_like_path(output_path);
 
     if ranges.len() == 1 {
-        let (s, e) = ranges[0];
+        let (raw_s, e) = ranges[0];
+        let s = if raw_s > 1e-4 { raw_s - 1e-6 } else { 0.0 };
         let dur = (e - s).max(0.01);
         let mut args = vec![
             "-y".to_string(),
