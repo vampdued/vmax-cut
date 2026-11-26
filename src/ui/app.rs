@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use egui::{ColorImage, TextureOptions};
 
 use crate::config::{
-    AppSettings, TimelineScrollMode, WorkspaceLayoutMode, load_settings, save_settings,
+    AppSettings, TimelineScrollMode, UiState, WorkspaceLayoutMode, load_settings_with_status,
+    load_ui_state, save_settings, save_ui_state,
 };
-use crate::core::models::{CutMode, ExportMode, MediaInfo, OutputDirMode, Segment};
+use crate::core::models::{
+    ConflictPolicy, CutMode, ExportMode, MediaInfo, OutputDirMode, Segment, VideoEncoder,
+};
 use crate::core::session::{EditingSession, QueueStep};
 use crate::core::timecode::{clamp_time, format_timecode};
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
@@ -21,9 +24,10 @@ use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
 use crate::ui::dialogs::{
-    ExportDialogOutcome, ExportModalState, ExportProgressModal, PreferencesModalState,
-    UnsavedChangesOutcome, show_about_dialog, show_export_dialog, show_export_progress_dialog,
-    show_modal_backdrop, show_preferences_dialog, show_unsaved_changes_dialog,
+    ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab, PreferencesModalState,
+    PrefsTab, UnsavedChangesOutcome, show_about_dialog, show_export_dialog,
+    show_export_progress_dialog, show_modal_backdrop, show_preferences_dialog,
+    show_unsaved_changes_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -76,9 +80,14 @@ pub struct VmaxCutApp {
 impl VmaxCutApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         theme::apply_theme(&cc.egui_ctx);
-        let settings = load_settings();
+        let loaded_settings = load_settings_with_status();
+        let settings = loaded_settings.settings;
+        let ui_state = load_ui_state();
 
-        let status_toast = "Ready".to_string();
+        let (status_toast, initial_toast_at) = match loaded_settings.warning {
+            Some(warn) => (warn, Some(Instant::now())),
+            None => ("Ready".to_string(), None),
+        };
         let mut engine_error: Option<String> = None;
         let mut mpv = match MpvEngine::new() {
             Ok(engine) => Some(engine),
@@ -130,7 +139,7 @@ impl VmaxCutApp {
             session: EditingSession::new(),
             brand_lockup,
             demo_frame: None,
-            sidebar_open: true,
+            sidebar_open: ui_state.sidebar_open,
             sidebar_filter_query: String::new(),
             timeline: TimelineState::default(),
             segment_editor: SegmentInlineEditor::default(),
@@ -143,7 +152,7 @@ impl VmaxCutApp {
             startup_frame_count: 0,
             did_initial_maximize: false,
             status_toast,
-            status_toast_at: None,
+            status_toast_at: initial_toast_at,
             engine_error,
             initial_path,
         }
@@ -791,6 +800,9 @@ impl VmaxCutApp {
             ShortcutAction::QuickSnapshot => self.take_quick_snapshot(),
             ShortcutAction::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
+                let _ = save_ui_state(&UiState {
+                    sidebar_open: self.sidebar_open,
+                });
             }
             ShortcutAction::ToggleSnap => self.toggle_snap(),
             ShortcutAction::SelectAll => {
@@ -848,34 +860,12 @@ impl VmaxCutApp {
             TopBarAction::CheckInvert => {
                 let _ = self.session.invert_enabled();
             }
-            TopBarAction::ToggleOutputDirMode => {
-                self.settings.output_dir_mode = match self.settings.output_dir_mode {
-                    OutputDirMode::SameAsSource => OutputDirMode::Custom,
-                    OutputDirMode::Custom => OutputDirMode::SameAsSource,
-                };
-                self.export_modal.output_dir = match self.settings.output_dir_mode {
-                    OutputDirMode::SameAsSource => String::new(),
-                    OutputDirMode::Custom => self.settings.default_output_dir.clone(),
-                };
-                let _ = save_settings(&self.settings);
+            TopBarAction::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                let _ = save_ui_state(&UiState {
+                    sidebar_open: self.sidebar_open,
+                });
             }
-            TopBarAction::SetContainerFormat(fmt) => {
-                self.export_modal.container_format = fmt;
-                self.settings.default_container = fmt;
-                let _ = save_settings(&self.settings);
-            }
-            TopBarAction::SetExportMode(mode) => {
-                self.export_modal.video_mode = mode;
-            }
-            TopBarAction::SetMerge(merge) => {
-                self.export_modal.merge = merge;
-                self.export_modal.output_template = if merge {
-                    DEFAULT_MERGED_TEMPLATE.to_string()
-                } else {
-                    DEFAULT_SEPARATE_TEMPLATE.to_string()
-                };
-            }
-            TopBarAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             TopBarAction::Shortcut(sa) => self.handle_shortcut(ctx, sa),
         }
     }
@@ -1089,6 +1079,8 @@ impl VmaxCutApp {
             .find(|t| t.codec_type == "audio")
             .map(|t| t.track_id as i64);
         self.selected_sub_track = None;
+        self.source_bytes = media.file_size_bytes;
+        self.cached_keyframes = media.keyframes.clone();
         self.export_modal = ExportModalState::from_defaults(&self.settings, Some(&media));
         self.media = Some(media);
         self.session.load_demo_segments(segments);
@@ -1110,6 +1102,32 @@ impl VmaxCutApp {
         self.session.select_all();
     }
 
+    pub fn select_first_demo_clip(&mut self) {
+        if let Some(uid) = self.session.segments().first().map(|s| s.uid.clone()) {
+            self.session.select_segment(&uid, false, false);
+        }
+    }
+
+    pub fn set_sidebar_filter(&mut self, query: &str) {
+        self.sidebar_filter_query = query.to_string();
+    }
+
+    pub fn set_playhead_and_playback(
+        &mut self,
+        pos_sec: f64,
+        paused: bool,
+        muted: bool,
+        speed: f64,
+        snap_keyframes: bool,
+    ) {
+        self.playback.time_pos = pos_sec;
+        self.playback.paused = paused;
+        self.playback.muted = muted;
+        self.playback.speed = speed;
+        self.settings.snap_keyframes = snap_keyframes;
+        self.export_modal.snap_to_keyframes = snap_keyframes;
+    }
+
     pub fn set_zoom_and_mark(&mut self, zoom: f32, pending_in: Option<f64>) {
         let dur = self.duration();
         self.timeline
@@ -1129,21 +1147,85 @@ impl VmaxCutApp {
         self.prefs_modal.open_with(&self.settings);
     }
 
+    pub fn open_preferences_tab(
+        &mut self,
+        tab: PrefsTab,
+        output_dir_mode: OutputDirMode,
+        default_tier: ExportMode,
+        conflict_policy: ConflictPolicy,
+    ) {
+        self.prefs_modal.open_with(&self.settings);
+        self.prefs_modal.tab = tab;
+        self.prefs_modal.draft.output_dir_mode = output_dir_mode;
+        self.prefs_modal.draft.default_export_mode = default_tier;
+        self.prefs_modal.draft.conflict_policy = conflict_policy;
+    }
+
     pub fn open_export_modal(&mut self, mode: ExportMode) {
         self.export_modal.video_mode = mode;
         self.export_modal.open = true;
     }
 
+    pub fn open_export_config(
+        &mut self,
+        mode: ExportMode,
+        tab: ExportTab,
+        encoder: VideoEncoder,
+        crf: u8,
+        merge: bool,
+        audio_only: bool,
+        custom_dir: Option<&str>,
+    ) {
+        if let Some(media) = self.media.as_deref() {
+            self.export_modal = ExportModalState::from_defaults(&self.settings, Some(media));
+        }
+        self.export_modal.video_mode = mode;
+        self.export_modal.active_tab = tab;
+        self.export_modal.video_encoder = encoder;
+        self.export_modal.crf = crf;
+        self.export_modal.merge = merge;
+        self.export_modal.audio_only = audio_only;
+        self.export_modal.output_template = if merge {
+            DEFAULT_MERGED_TEMPLATE.to_string()
+        } else {
+            DEFAULT_SEPARATE_TEMPLATE.to_string()
+        };
+        if let Some(dir) = custom_dir {
+            self.settings.output_dir_mode = OutputDirMode::Custom;
+            self.export_modal.output_dir = dir.to_string();
+        } else {
+            self.settings.output_dir_mode = OutputDirMode::SameAsSource;
+            self.export_modal.output_dir.clear();
+        }
+        self.export_modal.open = true;
+    }
+
     pub fn open_progress_modal(&mut self, fraction: f32, status: &str) {
+        self.open_progress_state(true, fraction, status, Vec::new(), None);
+    }
+
+    pub fn open_progress_state(
+        &mut self,
+        running: bool,
+        fraction: f32,
+        status: &str,
+        outputs: Vec<PathBuf>,
+        error: Option<String>,
+    ) {
         self.progress_modal.open = true;
-        self.progress_modal.running = true;
+        self.progress_modal.running = running;
         self.progress_modal.fraction = fraction;
         self.progress_modal.status = status.to_string();
-        self.progress_modal.error = None;
+        self.progress_modal.outputs = outputs;
+        self.progress_modal.error = error;
     }
 
     pub fn open_about_modal(&mut self) {
         self.about_open = true;
+    }
+
+    pub fn open_unsaved_changes_modal(&mut self) {
+        self.confirm_close_open = true;
     }
 
     fn any_modal_open(&self) -> bool {
@@ -1253,11 +1335,6 @@ impl eframe::App for VmaxCutApp {
                 source_bytes: self.source_bytes,
                 playback_video_width: self.playback.video_width,
                 playback_video_height: self.playback.video_height,
-                output_dir_mode: self.settings.output_dir_mode,
-                custom_output_dir: &self.export_modal.output_dir,
-                container_format: self.export_modal.container_format,
-                export_mode: self.export_modal.video_mode,
-                merge: self.export_modal.merge,
             },
             &mut self.export_modal.selected_track_ids,
             &mut self.export_modal.lang_order_csv,
@@ -1603,17 +1680,22 @@ impl eframe::App for VmaxCutApp {
                     reset.open = true;
                     reset.active_tab = self.export_modal.active_tab;
                     self.export_modal = reset;
-                    self.set_status_toast("Export options reset to defaults.");
+                    self.set_status_toast("Export options reset to Settings.");
                 }
             }
         }
 
         if let Some(updated_settings) = show_preferences_dialog(ctx, &mut self.prefs_modal) {
             self.settings = updated_settings;
+            self.export_modal.video_mode = self.settings.default_export_mode;
+            self.export_modal.merge = !self.settings.default_separate_export;
             self.export_modal.snap_to_keyframes = self.settings.snap_keyframes;
             self.export_modal.video_encoder = self.settings.default_encoder;
             self.export_modal.crf = self.settings.default_crf;
-            self.export_modal.output_dir = self.settings.default_output_dir.clone();
+            self.export_modal.output_dir = match self.settings.output_dir_mode {
+                OutputDirMode::SameAsSource => String::new(),
+                OutputDirMode::Custom => self.settings.default_output_dir.clone(),
+            };
             self.export_modal.lang_order_csv = self.settings.lang_priority.join(",");
             self.export_modal.container_format = self.settings.default_container;
             self.export_modal.avoid_negative_ts = self.settings.avoid_negative_ts;
@@ -1621,8 +1703,10 @@ impl eframe::App for VmaxCutApp {
             self.export_modal.preserve_metadata = self.settings.preserve_metadata;
             self.export_modal.preserve_chapters = self.settings.preserve_chapters;
             self.export_modal.conflict_policy = self.settings.conflict_policy;
-            let _ = save_settings(&self.settings);
-            self.set_status_toast("Settings saved.");
+            match save_settings(&self.settings) {
+                Ok(()) => self.set_status_toast("Settings saved."),
+                Err(e) => self.set_status_toast(format!("Could not save settings: {e}")),
+            }
         }
 
         if show_export_progress_dialog(ctx, &mut self.progress_modal) {

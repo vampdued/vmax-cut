@@ -10,7 +10,10 @@ use std::path::PathBuf;
 
 use egui::{Color32, CornerRadius, Stroke, Vec2};
 
-use crate::config::{AppSettings, reveal_in_file_manager};
+use crate::config::{
+    AppSettings, SETTINGS_SCHEMA_VERSION, is_portable_mode, reveal_in_file_manager, settings_path,
+    ui_state_path,
+};
 use crate::core::models::{
     AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportMode, MediaInfo,
     OutputDirMode, Segment, VideoEncoder,
@@ -83,7 +86,7 @@ impl ExportModalState {
         Self {
             open: false,
             active_tab: ExportTab::OutputFormat,
-            video_mode: ExportMode::Copy,
+            video_mode: settings.default_export_mode,
             video_encoder: settings.default_encoder,
             crf: settings.default_crf,
             export_checked_only: true,
@@ -95,7 +98,10 @@ impl ExportModalState {
             } else {
                 DEFAULT_MERGED_TEMPLATE.to_string()
             },
-            output_dir: settings.default_output_dir.clone(),
+            output_dir: match settings.output_dir_mode {
+                OutputDirMode::SameAsSource => String::new(),
+                OutputDirMode::Custom => settings.default_output_dir.clone(),
+            },
             lang_order_csv: settings.lang_priority.join(","),
             selected_track_ids: selected,
             container_format: settings.default_container,
@@ -582,7 +588,11 @@ pub fn show_export_dialog(
                                 .color(theme::TEXT_DISABLED),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::tonal_button(ui, "Reset", theme::BTN_H_SM).clicked() {
+                            let reset_r =
+                                theme::tonal_button(ui, "Reset to Settings", theme::BTN_H_SM);
+                            if theme::tooltip(reset_r, "Reload saved defaults from Settings", None)
+                                .clicked()
+                            {
                                 outcome = ExportDialogOutcome::ResetDefaults;
                             }
                         });
@@ -1092,7 +1102,7 @@ pub fn show_export_dialog(
                                         );
                                         ui.add_space(6.0);
                                         ui.label(
-                                            egui::RichText::new("Avoid negative timestamps")
+                                            egui::RichText::new("Timestamp offset (-avoid_negative_ts)")
                                                 .small()
                                                 .color(theme::TEXT_SECONDARY),
                                         );
@@ -1101,10 +1111,10 @@ pub fn show_export_dialog(
                                             ui,
                                             theme::DropdownOpts::new(
                                                 "exp_avoid_neg_ts",
-                                                200.0,
+                                                240.0,
                                                 state.avoid_negative_ts.label(),
                                             )
-                                            .popup_min_w(200.0),
+                                            .popup_min_w(240.0),
                                             |ui| {
                                                 for opt in [
                                                     AvoidNegativeTs::MakeZero,
@@ -1125,7 +1135,7 @@ pub fn show_export_dialog(
                                         theme::checkbox(
                                             ui,
                                             &mut state.mov_faststart,
-                                            "MP4 web faststart (+faststart)",
+                                            "Fast-start MP4 for web streaming (-movflags +faststart)",
                                             true,
                                         );
 
@@ -1142,13 +1152,13 @@ pub fn show_export_dialog(
                                         theme::checkbox(
                                             ui,
                                             &mut state.preserve_metadata,
-                                            "Preserve file metadata tags",
+                                            "Preserve file metadata tags (-map_metadata 0)",
                                             true,
                                         );
                                         theme::checkbox(
                                             ui,
                                             &mut state.preserve_chapters,
-                                            "Preserve source chapters",
+                                            "Preserve source chapters (-map_chapters 0)",
                                             true,
                                         );
                                         theme::checkbox(
@@ -1458,9 +1468,9 @@ pub fn show_export_dialog(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PrefsTab {
     #[default]
-    GeneralOutput,
-    Timeline,
-    ExportTools,
+    DefaultsOutput,
+    ExportRemux,
+    EditingStorage,
 }
 
 pub struct PreferencesModalState {
@@ -1474,7 +1484,7 @@ impl PreferencesModalState {
     pub fn new(settings: &AppSettings) -> Self {
         Self {
             open: false,
-            tab: PrefsTab::GeneralOutput,
+            tab: PrefsTab::DefaultsOutput,
             draft: settings.clone(),
             lang_csv: settings.lang_priority.join(", "),
         }
@@ -1498,18 +1508,18 @@ pub fn show_preferences_dialog(
     let mut keep_open = state.open;
     let mut cancel_clicked = false;
 
-    const BODY_W: f32 = 552.0;
-    const BODY_H: f32 = 248.0;
+    const BODY_W: f32 = 612.0;
+    const BODY_H: f32 = 290.0;
 
     theme::modal_window(
         ctx,
         "vmax_settings_modal",
         "Settings",
-        Vec2::new(580.0, 418.0),
+        Vec2::new(640.0, 460.0),
         true,
         &mut keep_open,
         |ui| {
-            // Full-width segmented tab strip aligned flush with body container
+            // Full-width segmented tab strip aligned flush with locked body panel
             egui::Frame::new()
                 .fill(theme::BG_RECESSED)
                 .corner_radius(CornerRadius::same(theme::RADIUS_MD))
@@ -1521,9 +1531,9 @@ pub fn show_preferences_dialog(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for (tab_val, tab_lbl) in [
-                            (PrefsTab::GeneralOutput, "General & output"),
-                            (PrefsTab::Timeline, "Timeline"),
-                            (PrefsTab::ExportTools, "Export & tools"),
+                            (PrefsTab::DefaultsOutput, "Defaults & output"),
+                            (PrefsTab::ExportRemux, "Export & remux"),
+                            (PrefsTab::EditingStorage, "Editing & storage"),
                         ] {
                             let active = state.tab == tab_val;
                             if theme::tab_button(ui, tab_lbl, active, tab_w).clicked() {
@@ -1535,7 +1545,7 @@ pub fn show_preferences_dialog(
 
             ui.add_space(8.0);
 
-            // Pre-allocated exact locked body rect: enforces 0.0 px delta across all 3 tabs
+            // Pre-allocated exact locked body rect: 0.0 px jump across all 3 tabs
             let (prefs_body_rect, _) =
                 ui.allocate_exact_size(Vec2::new(BODY_W, BODY_H), egui::Sense::hover());
             theme::locked_panel(ui, prefs_body_rect, 14.0, |ui| {
@@ -1546,249 +1556,398 @@ pub fn show_preferences_dialog(
                         egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                     )
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        match state.tab {
-                            PrefsTab::GeneralOutput => {
-                                egui::Grid::new("prefs_general_grid")
-                                    .num_columns(2)
-                                    .spacing([16.0, 10.0])
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new("Default output folder")
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            if theme::radio_button(
-                                                ui,
-                                                state.draft.output_dir_mode
-                                                    == OutputDirMode::SameAsSource,
-                                                "Same as source",
-                                            )
-                                            .clicked()
-                                            {
-                                                state.draft.output_dir_mode =
-                                                    OutputDirMode::SameAsSource;
+                    .show(ui, |ui| match state.tab {
+                        PrefsTab::DefaultsOutput => {
+                            egui::Grid::new("prefs_defaults_grid")
+                                .num_columns(2)
+                                .spacing([16.0, 10.0])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Default export tier")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        for (mode, lbl) in [
+                                            (ExportMode::Copy, "Lossless Copy"),
+                                            (ExportMode::SmartCut, "Smart Cut"),
+                                            (ExportMode::ReEncode, "Re-encode"),
+                                        ] {
+                                            let active = state.draft.default_export_mode == mode;
+                                            if theme::tab_button(ui, lbl, active, 122.0).clicked() {
+                                                state.draft.default_export_mode = mode;
                                             }
-                                            if theme::radio_button(
-                                                ui,
-                                                state.draft.output_dir_mode == OutputDirMode::Custom,
-                                                "Custom",
-                                            )
-                                            .clicked()
-                                            {
-                                                state.draft.output_dir_mode = OutputDirMode::Custom;
-                                            }
-                                        });
-                                        ui.end_row();
+                                        }
+                                    });
+                                    ui.end_row();
 
-                                        // Always mounted, disabled when SameAsSource (zero shift!)
-                                        ui.label(
-                                            egui::RichText::new("Custom path").color(
-                                                if state.draft.output_dir_mode == OutputDirMode::Custom {
-                                                    theme::TEXT_SECONDARY
-                                                } else {
-                                                    theme::TEXT_DISABLED
-                                                },
-                                            ),
-                                        );
-                                        ui.add_enabled_ui(
+                                    ui.label(
+                                        egui::RichText::new("Output folder")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if theme::radio_button(
+                                            ui,
+                                            state.draft.output_dir_mode
+                                                == OutputDirMode::SameAsSource,
+                                            "Same folder as source",
+                                        )
+                                        .clicked()
+                                        {
+                                            state.draft.output_dir_mode =
+                                                OutputDirMode::SameAsSource;
+                                        }
+                                        if theme::radio_button(
+                                            ui,
                                             state.draft.output_dir_mode == OutputDirMode::Custom,
-                                            |ui| {
-                                                ui.horizontal(|ui| {
-                                                    theme::text_input(
-                                                        ui,
-                                                        &mut state.draft.default_output_dir,
-                                                        theme::TextInputOpts::new(296.0)
-                                                            .height(theme::BTN_H_MD)
-                                                            .monospace()
-                                                            .enabled(
-                                                                state.draft.output_dir_mode
-                                                                    == OutputDirMode::Custom,
-                                                            )
-                                                            .hint("Select output folder..."),
-                                                    );
-                                                    if theme::tonal_button(
-                                                        ui,
-                                                        "Browse...",
-                                                        theme::BTN_H_MD,
-                                                    )
-                                                    .clicked()
-                                                        && let Some(dir) =
-                                                            rfd::FileDialog::new().pick_folder()
-                                                    {
-                                                        state.draft.default_output_dir =
-                                                            dir.to_string_lossy().into_owned();
-                                                    }
-                                                });
-                                            },
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(
-                                            egui::RichText::new("Default container")
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        theme::select_dropdown(
-                                            ui,
-                                            theme::DropdownOpts::new(
-                                                "prefs_container",
-                                                170.0,
-                                                state.draft.default_container.label(),
-                                            )
-                                            .popup_min_w(176.0),
-                                            |ui| {
-                                                for c in ContainerFormat::ALL {
-                                                    if theme::dropdown_option(
-                                                        ui,
-                                                        c.label(),
-                                                        state.draft.default_container == c,
-                                                    ) {
-                                                        state.draft.default_container = c;
-                                                    }
-                                                }
-                                            },
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(
-                                            egui::RichText::new("Language priority")
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            theme::text_input(
-                                                ui,
-                                                &mut state.lang_csv,
-                                                theme::TextInputOpts::new(150.0)
-                                                    .monospace()
-                                                    .hint("eng, jpn"),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new("ISO 639-2 codes")
-                                                    .small()
-                                                    .color(theme::TEXT_DISABLED),
-                                            );
-                                        });
-                                        ui.end_row();
+                                            "Custom folder",
+                                        )
+                                        .clicked()
+                                        {
+                                            state.draft.output_dir_mode = OutputDirMode::Custom;
+                                        }
                                     });
+                                    ui.end_row();
 
-                                ui.add_space(10.0);
-                                theme::checkbox(
-                                    ui,
-                                    &mut state.draft.default_separate_export,
-                                    "Export each segment as a separate file",
-                                    true,
-                                );
-                                ui.add_space(4.0);
-                                let mut overwrite =
-                                    state.draft.conflict_policy == ConflictPolicy::Overwrite;
-                                if theme::checkbox(
-                                    ui,
-                                    &mut overwrite,
-                                    "Overwrite existing files",
-                                    true,
+                                    // Always mounted, disabled when SameAsSource (zero layout shift)
+                                    ui.label(
+                                        egui::RichText::new("Custom folder path").color(
+                                            if state.draft.output_dir_mode == OutputDirMode::Custom
+                                            {
+                                                theme::TEXT_SECONDARY
+                                            } else {
+                                                theme::TEXT_DISABLED
+                                            },
+                                        ),
+                                    );
+                                    ui.add_enabled_ui(
+                                        state.draft.output_dir_mode == OutputDirMode::Custom,
+                                        |ui| {
+                                            ui.horizontal(|ui| {
+                                                theme::text_input(
+                                                    ui,
+                                                    &mut state.draft.default_output_dir,
+                                                    theme::TextInputOpts::new(306.0)
+                                                        .height(theme::BTN_H_MD)
+                                                        .monospace()
+                                                        .enabled(
+                                                            state.draft.output_dir_mode
+                                                                == OutputDirMode::Custom,
+                                                        )
+                                                        .hint("Select output folder..."),
+                                                );
+                                                if theme::tonal_button(
+                                                    ui,
+                                                    "Browse...",
+                                                    theme::BTN_H_MD,
+                                                )
+                                                .clicked()
+                                                    && let Some(dir) =
+                                                        rfd::FileDialog::new().pick_folder()
+                                                {
+                                                    state.draft.default_output_dir =
+                                                        dir.to_string_lossy().into_owned();
+                                                }
+                                            });
+                                        },
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("Quick snapshot folder")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        theme::text_input(
+                                            ui,
+                                            &mut state.draft.quick_snapshot_dir,
+                                            theme::TextInputOpts::new(306.0)
+                                                .height(theme::BTN_H_MD)
+                                                .monospace()
+                                                .hint("Select snapshot folder..."),
+                                        );
+                                        if theme::tonal_button(ui, "Browse...", theme::BTN_H_MD)
+                                            .clicked()
+                                            && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                        {
+                                            state.draft.quick_snapshot_dir =
+                                                dir.to_string_lossy().into_owned();
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("Default container")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    theme::select_dropdown(
+                                        ui,
+                                        theme::DropdownOpts::new(
+                                            "prefs_container",
+                                            210.0,
+                                            state.draft.default_container.label(),
+                                        )
+                                        .popup_min_w(210.0),
+                                        |ui| {
+                                            for c in ContainerFormat::ALL {
+                                                if theme::dropdown_option(
+                                                    ui,
+                                                    c.label(),
+                                                    state.draft.default_container == c,
+                                                ) {
+                                                    state.draft.default_container = c;
+                                                }
+                                            }
+                                        },
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("When output file exists")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    theme::select_dropdown(
+                                        ui,
+                                        theme::DropdownOpts::new(
+                                            "prefs_conflict_policy",
+                                            210.0,
+                                            state.draft.conflict_policy.label(),
+                                        )
+                                        .popup_min_w(210.0),
+                                        |ui| {
+                                            for cp in ConflictPolicy::ALL {
+                                                if theme::dropdown_option(
+                                                    ui,
+                                                    cp.label(),
+                                                    state.draft.conflict_policy == cp,
+                                                ) {
+                                                    state.draft.conflict_policy = cp;
+                                                }
+                                            }
+                                        },
+                                    );
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(10.0);
+                            theme::divider_h(ui);
+                            ui.add_space(8.0);
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.default_separate_export,
+                                "Export segments as separate files by default",
+                                true,
+                            );
+                        }
+                        PrefsTab::ExportRemux => {
+                            egui::Grid::new("prefs_export_grid")
+                                .num_columns(2)
+                                .spacing([16.0, 10.0])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Default video encoder")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    theme::select_dropdown(
+                                        ui,
+                                        theme::DropdownOpts::new(
+                                            "prefs_enc",
+                                            296.0,
+                                            state.draft.default_encoder.label(),
+                                        )
+                                        .popup_min_w(296.0),
+                                        |ui| {
+                                            for enc in VideoEncoder::ALL {
+                                                if theme::dropdown_option(
+                                                    ui,
+                                                    enc.label(),
+                                                    state.draft.default_encoder == enc,
+                                                ) {
+                                                    state.draft.default_encoder = enc;
+                                                }
+                                            }
+                                        },
+                                    );
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("Default quality (CRF)")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.vertical(|ui| {
+                                        theme::slider_u8(ui, &mut state.draft.default_crf, 14..=28);
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Lower = higher quality (14–28; 18 = visually lossless)",
+                                            )
+                                            .small()
+                                            .color(theme::TEXT_DISABLED),
+                                        );
+                                    });
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("Language priority (ISO 639-2)")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        theme::text_input(
+                                            ui,
+                                            &mut state.lang_csv,
+                                            theme::TextInputOpts::new(180.0)
+                                                .monospace()
+                                                .hint("eng, jpn"),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new("Audio & subtitle sort order")
+                                                .small()
+                                                .color(theme::TEXT_DISABLED),
+                                        );
+                                    });
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Timestamp offset (-avoid_negative_ts)",
+                                        )
+                                        .color(theme::TEXT_SECONDARY),
+                                    );
+                                    theme::select_dropdown(
+                                        ui,
+                                        theme::DropdownOpts::new(
+                                            "prefs_avoid_neg_ts",
+                                            240.0,
+                                            state.draft.avoid_negative_ts.label(),
+                                        )
+                                        .popup_min_w(240.0),
+                                        |ui| {
+                                            for opt in [
+                                                AvoidNegativeTs::MakeZero,
+                                                AvoidNegativeTs::Auto,
+                                                AvoidNegativeTs::Disabled,
+                                            ] {
+                                                if theme::dropdown_option(
+                                                    ui,
+                                                    opt.label(),
+                                                    state.draft.avoid_negative_ts == opt,
+                                                ) {
+                                                    state.draft.avoid_negative_ts = opt;
+                                                }
+                                            }
+                                        },
+                                    );
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(10.0);
+                            theme::divider_h(ui);
+                            ui.add_space(8.0);
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.mov_faststart,
+                                "Fast-start MP4 for web streaming (-movflags +faststart)",
+                                true,
+                            );
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.preserve_metadata,
+                                "Preserve file metadata tags (-map_metadata 0)",
+                                true,
+                            );
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.preserve_chapters,
+                                "Preserve source chapters (-map_chapters 0)",
+                                true,
+                            );
+                        }
+                        PrefsTab::EditingStorage => {
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.snap_keyframes,
+                                "Snap Lossless Copy trim starts to nearest keyframe (N toggles during editing)",
+                                true,
+                            );
+
+                            ui.add_space(10.0);
+                            theme::divider_h(ui);
+                            ui.add_space(10.0);
+
+                            let cfg_path = settings_path();
+                            let ui_path = ui_state_path();
+                            let mode_lbl = if is_portable_mode() {
+                                "Portable mode"
+                            } else {
+                                "Standard OS config"
+                            };
+
+                            egui::Grid::new("prefs_storage_grid")
+                                .num_columns(2)
+                                .spacing([16.0, 10.0])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Storage mode")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        meta_pill(ui, mode_lbl, true);
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Schema v{SETTINGS_SCHEMA_VERSION} · Atomic JSON"
+                                            ))
+                                            .monospace()
+                                            .small()
+                                            .color(theme::TEXT_SECONDARY),
+                                        );
+                                    });
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("Settings file")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let mut path_str = cfg_path.to_string_lossy().into_owned();
+                                        theme::text_input(
+                                            ui,
+                                            &mut path_str,
+                                            theme::TextInputOpts::new(306.0)
+                                                .height(theme::BTN_H_MD)
+                                                .monospace()
+                                                .enabled(false),
+                                        );
+                                        if theme::tonal_button(ui, "Open folder", theme::BTN_H_MD)
+                                            .clicked()
+                                        {
+                                            let _ = reveal_in_file_manager(&cfg_path);
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label(
+                                        egui::RichText::new("UI session state")
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    let mut ui_path_str = ui_path.to_string_lossy().into_owned();
+                                    theme::text_input(
+                                        ui,
+                                        &mut ui_path_str,
+                                        theme::TextInputOpts::new(306.0)
+                                            .height(theme::BTN_H_MD)
+                                            .monospace()
+                                            .enabled(false),
+                                    );
+                                    ui.end_row();
+                                });
+
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Place a portable_mode file next to vmax-cut.exe (or set VMAX_CUT_PORTABLE=1) to keep settings beside the app. Export tools (FFmpeg, FFprobe, smart-media-cutter) are detected automatically from bin/ or PATH.",
                                 )
-                                .changed()
-                                {
-                                    state.draft.conflict_policy = if overwrite {
-                                        ConflictPolicy::Overwrite
-                                    } else {
-                                        ConflictPolicy::AutoRename
-                                    };
-                                }
-                                ui.label(
-                                    egui::RichText::new(
-                                        "When off, existing files are kept and new files get _1, _2.",
-                                    )
-                                    .small()
-                                    .color(theme::TEXT_DISABLED),
-                                );
-                            }
-                            PrefsTab::Timeline => {
-                                theme::checkbox(
-                                    ui,
-                                    &mut state.draft.snap_keyframes,
-                                    "Snap Lossless Copy starts to nearest keyframe",
-                                    true,
-                                );
-                                ui.add_space(10.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Large videos open instantly from container headers without full-file scans. The timeline follows playback page by page and pauses auto-follow whenever you pan manually.",
-                                    )
-                                    .small()
-                                    .color(theme::TEXT_SECONDARY),
-                                );
-                            }
-                            PrefsTab::ExportTools => {
-                                egui::Grid::new("prefs_export_grid")
-                                    .num_columns(2)
-                                    .spacing([16.0, 10.0])
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new("Default encoder (Re-encode)")
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        theme::select_dropdown(
-                                            ui,
-                                            theme::DropdownOpts::new(
-                                                "prefs_enc",
-                                                240.0,
-                                                state.draft.default_encoder.label(),
-                                            )
-                                            .popup_min_w(240.0),
-                                            |ui| {
-                                                for enc in VideoEncoder::ALL {
-                                                    if theme::dropdown_option(
-                                                        ui,
-                                                        enc.label(),
-                                                        state.draft.default_encoder == enc,
-                                                    ) {
-                                                        state.draft.default_encoder = enc;
-                                                    }
-                                                }
-                                            },
-                                        );
-                                        ui.end_row();
-
-                                        ui.label(
-                                            egui::RichText::new("Default quality (CRF)")
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                        theme::slider_u8(
-                                            ui,
-                                            &mut state.draft.default_crf,
-                                            14..=28,
-                                        );
-                                        ui.end_row();
-                                    });
-                                ui.add_space(10.0);
-                                theme::checkbox(
-                                    ui,
-                                    &mut state.draft.mov_faststart,
-                                    "Optimize MP4 for web streaming (faststart)",
-                                    true,
-                                );
-                                theme::checkbox(
-                                    ui,
-                                    &mut state.draft.preserve_metadata,
-                                    "Preserve source metadata by default",
-                                    true,
-                                );
-                                theme::checkbox(
-                                    ui,
-                                    &mut state.draft.preserve_chapters,
-                                    "Preserve source chapters by default",
-                                    true,
-                                );
-                                ui.add_space(10.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Export tools (FFmpeg, FFprobe, and smart-media-cutter) are detected automatically from bin/ or your system PATH.",
-                                    )
-                                    .small()
-                                    .color(theme::TEXT_DISABLED),
-                                );
-                            }
+                                .small()
+                                .color(theme::TEXT_DISABLED),
+                            );
                         }
                     });
             });
@@ -1797,7 +1956,7 @@ pub fn show_preferences_dialog(
             theme::divider_h(ui);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if theme::tonal_button(ui, "Reset defaults", theme::BTN_H_LG).clicked() {
+                if theme::tonal_button(ui, "Reset to factory defaults", theme::BTN_H_LG).clicked() {
                     state.draft = AppSettings::default();
                     state.lang_csv = state.draft.lang_priority.join(", ");
                 }

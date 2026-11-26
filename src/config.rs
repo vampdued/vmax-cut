@@ -1,128 +1,52 @@
-//! Application paths, portable-mode detection, `bin/` tool resolution, OS cache dirs, and settings.
+//! Application paths, portable-mode detection, OS cache dirs, versioned atomic settings, and UI state.
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::models::{
-    AvoidNegativeTs, ConflictPolicy, ContainerFormat, OutputDirMode, VideoEncoder,
+    AvoidNegativeTs, ConflictPolicy, ContainerFormat, ExportMode, OutputDirMode, VideoEncoder,
 };
 
 pub const APP_NAME: &str = "VMAX Cut";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_SLUG: &str = "vmax-cut";
 pub const PROJECT_SCHEMA_VERSION: u32 = 2;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
-/// Timeline auto-scroll behavior during playback (matches Premiere Pro / DaVinci Resolve / FCP).
+/// Timeline auto-scroll behavior during playback (Paged Follow per GLOSSARY.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TimelineScrollMode {
-    /// Advance to the next page when the playhead nears the right edge (Premiere / Resolve Edit default).
+    /// Advance to the next page when the playhead nears the right edge.
     #[default]
     Page,
-    /// Keep the playhead centered while clips scroll smoothly underneath (FCP / Resolve Cut style).
+    /// Keep the playhead centered while clips scroll smoothly underneath.
     Smooth,
     /// Never auto-scroll during playback.
     Off,
 }
 
-impl TimelineScrollMode {
-    pub const ALL: [Self; 3] = [Self::Page, Self::Smooth, Self::Off];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Page => "Paged",
-            Self::Smooth => "Smooth",
-            Self::Off => "Off",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Page => "Paged",
-            Self::Smooth => "Smooth",
-            Self::Off => "Off",
-        }
-    }
-
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Page => Self::Smooth,
-            Self::Smooth => Self::Off,
-            Self::Off => Self::Page,
-        }
-    }
-}
-
-/// Single-press workspace layout presets cycled via `Tab` or the top workspace bar.
+/// Workspace layout presets used by automation harnesses and panel toggles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WorkspaceLayoutMode {
-    /// Viewport + resizable Segments Panel + full-width bottom timeline.
     #[default]
     Standard,
-    /// Sidebar collapsed -> 100% viewport & full-width timeline.
     Focus,
-    /// Expanded multi-column Segments Panel (~60% width) + compact reference viewer above the timeline.
     Triage,
 }
 
-impl WorkspaceLayoutMode {
-    pub const ALL: [Self; 3] = [Self::Standard, Self::Focus, Self::Triage];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Standard => "Standard",
-            Self::Focus => "Focus",
-            Self::Triage => "Triage",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Standard => "Std",
-            Self::Focus => "Focus",
-            Self::Triage => "Triage",
-        }
-    }
-
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Standard => Self::Focus,
-            Self::Focus => Self::Triage,
-            Self::Triage => Self::Standard,
-        }
-    }
-}
-
-/// Dock side for the Segments Panel in Standard / Triage layouts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SidebarSide {
-    #[default]
-    Right,
-    Left,
-}
-
-impl SidebarSide {
-    pub const fn toggle(self) -> Self {
-        match self {
-            Self::Right => Self::Left,
-            Self::Left => Self::Right,
-        }
-    }
-}
-
-/// Persistent user preferences saved as JSON in the OS config directory (or next to exe in portable mode).
+/// Persistent user preferences saved atomically as schema-versioned JSON in the OS config directory
+/// (or beside the executable in portable mode).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
-    pub hover_scrub: bool,
+    pub schema_version: u32,
     pub snap_keyframes: bool,
-    pub timeline_scroll_mode: TimelineScrollMode,
-    pub workspace_mode: WorkspaceLayoutMode,
-    pub sidebar_side: SidebarSide,
-    pub compact_clip_rows: bool,
-    pub inspector_expanded: bool,
+    pub default_export_mode: ExportMode,
     pub output_dir_mode: OutputDirMode,
     pub default_output_dir: String,
     pub quick_snapshot_dir: String,
@@ -136,19 +60,14 @@ pub struct AppSettings {
     pub lang_priority: Vec<String>,
     pub default_encoder: VideoEncoder,
     pub default_crf: u8,
-    pub cache_max_bytes: u64,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            hover_scrub: false,
+            schema_version: SETTINGS_SCHEMA_VERSION,
             snap_keyframes: true,
-            timeline_scroll_mode: TimelineScrollMode::Page,
-            workspace_mode: WorkspaceLayoutMode::Standard,
-            sidebar_side: SidebarSide::Right,
-            compact_clip_rows: false,
-            inspector_expanded: true,
+            default_export_mode: ExportMode::Copy,
             output_dir_mode: OutputDirMode::SameAsSource,
             default_output_dir: default_output_dir().to_string_lossy().into_owned(),
             quick_snapshot_dir: default_snapshot_dir().to_string_lossy().into_owned(),
@@ -162,12 +81,33 @@ impl Default for AppSettings {
             lang_priority: vec!["eng".to_string(), "jpn".to_string()],
             default_encoder: VideoEncoder::Libx264,
             default_crf: 18,
-            cache_max_bytes: 256 * 1024 * 1024, // 256 MB LRU cap
         }
     }
 }
 
-/// Returns the application root directory (executable folder in release/portable, manifest dir in dev).
+/// Ephemeral workspace UI state stored separately from `settings.json` so panel toggles
+/// never rewrite user preferences.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    pub sidebar_open: bool,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self { sidebar_open: true }
+    }
+}
+
+/// Outcome of loading `settings.json`, carrying a non-blocking warning when a corrupt file
+/// had to be quarantined to `.bak`.
+#[derive(Debug, Clone)]
+pub struct SettingsLoadResult {
+    pub settings: AppSettings,
+    pub warning: Option<String>,
+}
+
+/// Returns the application root directory (executable folder in release/portable, cwd in dev).
 pub fn app_root() -> PathBuf {
     if let Ok(exe) = env::current_exe()
         && let Some(parent) = exe.parent()
@@ -220,6 +160,16 @@ pub fn settings_path() -> PathBuf {
     dir.join("settings.json")
 }
 
+pub fn ui_state_path() -> PathBuf {
+    if is_portable_mode() {
+        return app_root().join("vmax-cut-ui-state.json");
+    }
+    let base = dirs::config_dir().unwrap_or_else(app_root);
+    let dir = base.join(APP_SLUG);
+    let _ = fs::create_dir_all(&dir);
+    dir.join("ui_state.json")
+}
+
 pub fn default_output_dir() -> PathBuf {
     if is_portable_mode() {
         return app_root().join("output");
@@ -238,30 +188,146 @@ pub fn default_snapshot_dir() -> PathBuf {
         .join("VMAX Cut")
 }
 
-pub fn load_settings() -> AppSettings {
-    let path = settings_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
+fn migrate_settings_value(val: &mut serde_json::Value) {
+    if let Some(obj) = val.as_object_mut() {
+        let ver = obj
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if ver < u64::from(SETTINGS_SCHEMA_VERSION) {
+            obj.insert(
+                "schema_version".to_string(),
+                serde_json::Value::from(SETTINGS_SCHEMA_VERSION),
+            );
+        }
+    }
+}
+
+fn clamp_settings(settings: &mut AppSettings) {
+    settings.schema_version = SETTINGS_SCHEMA_VERSION;
+    settings.default_crf = settings.default_crf.clamp(14, 28);
+    if settings.default_output_dir.trim().is_empty() {
+        settings.default_output_dir = default_output_dir().to_string_lossy().into_owned();
+    }
+    if settings.quick_snapshot_dir.trim().is_empty() {
+        settings.quick_snapshot_dir = default_snapshot_dir().to_string_lossy().into_owned();
+    }
+}
+
+fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("settings");
+    let backup = path.with_file_name(format!("{stem}.corrupt-{ts}.json.bak"));
+    fs::rename(path, &backup).ok()?;
+    Some(backup)
+}
+
+/// Atomic temp-file + `sync_all()` + rename write so crashes never leave a truncated JSON file.
+fn atomic_write_string(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("settings.json");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp"));
+    {
+        let mut file = File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temp config file: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write temp config file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush temp config file: {e}"))?;
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to replace config file atomically: {err}"));
+    }
+    Ok(())
+}
+
+fn load_settings_from_path(path: &Path) -> SettingsLoadResult {
+    let Ok(raw) = fs::read_to_string(path) else {
         let defaults = AppSettings::default();
         if is_portable_mode() {
             let _ = fs::create_dir_all(&defaults.default_output_dir);
             let _ = fs::create_dir_all(&defaults.quick_snapshot_dir);
         }
-        return defaults;
+        return SettingsLoadResult {
+            settings: defaults,
+            warning: None,
+        };
+    };
+
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).and_then(|mut val| {
+        migrate_settings_value(&mut val);
+        serde_json::from_value::<AppSettings>(val)
+    });
+
+    match parsed {
+        Ok(mut settings) => {
+            clamp_settings(&mut settings);
+            SettingsLoadResult {
+                settings,
+                warning: None,
+            }
+        }
+        Err(_) => {
+            let warning = match quarantine_corrupt_file(path) {
+                Some(bak) => format!(
+                    "Settings file was unreadable — backed up to {} and reset to defaults.",
+                    bak.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("settings.corrupt.json.bak")
+                ),
+                None => "Settings file was unreadable — reset to defaults.".to_string(),
+            };
+            SettingsLoadResult {
+                settings: AppSettings::default(),
+                warning: Some(warning),
+            }
+        }
+    }
+}
+
+pub fn load_settings_with_status() -> SettingsLoadResult {
+    load_settings_from_path(&settings_path())
+}
+
+pub fn load_settings() -> AppSettings {
+    load_settings_with_status().settings
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let mut normalized = settings.clone();
+    clamp_settings(&mut normalized);
+    let json = serde_json::to_string_pretty(&normalized)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    atomic_write_string(&settings_path(), &json)
+}
+
+pub fn load_ui_state() -> UiState {
+    let path = ui_state_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return UiState::default();
     };
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    let path = settings_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
-    }
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write settings: {e}"))
+pub fn save_ui_state(state: &UiState) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("Failed to serialize UI state: {e}"))?;
+    atomic_write_string(&ui_state_path(), &json)
 }
 
-/// Cross-platform folder reveal (Audit Fix #7: works on Windows, macOS, and Linux).
+/// Cross-platform folder reveal (works on Windows, macOS, and Linux).
 pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     let target = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -272,36 +338,75 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod layout_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn test_workspace_layout_mode_cycle_and_settings_roundtrip() {
-        assert_eq!(
-            WorkspaceLayoutMode::Standard.next(),
-            WorkspaceLayoutMode::Focus
-        );
-        assert_eq!(
-            WorkspaceLayoutMode::Focus.next(),
-            WorkspaceLayoutMode::Triage
-        );
-        assert_eq!(
-            WorkspaceLayoutMode::Triage.next(),
-            WorkspaceLayoutMode::Standard
-        );
-        assert_eq!(SidebarSide::Right.toggle(), SidebarSide::Left);
-        assert_eq!(SidebarSide::Left.toggle(), SidebarSide::Right);
+    fn test_legacy_v0_settings_migration_and_clamping() {
+        let dir = env::temp_dir().join(format!("vmax_cut_cfg_migrate_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
+
+        // Includes pruned ADR-0004 keys + out-of-range CRF + no schema_version
+        let legacy_json = r#"{
+            "hover_scrub": true,
+            "workspace_mode": "Triage",
+            "sidebar_side": "Left",
+            "compact_clip_rows": true,
+            "snap_keyframes": false,
+            "default_crf": 99,
+            "default_separate_export": false
+        }"#;
+        fs::write(&path, legacy_json).unwrap();
+
+        let res = load_settings_from_path(&path);
+        assert!(res.warning.is_none());
+        assert_eq!(res.settings.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(!res.settings.snap_keyframes);
+        assert!(!res.settings.default_separate_export);
+        assert_eq!(res.settings.default_crf, 28);
+        assert_eq!(res.settings.default_export_mode, ExportMode::Copy);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_corrupt_settings_quarantined_to_bak() {
+        let dir = env::temp_dir().join(format!("vmax_cut_cfg_corrupt_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ invalid json !!!").unwrap();
+
+        let res = load_settings_from_path(&path);
+        assert!(res.warning.is_some());
+        assert!(!path.exists(), "corrupt file should be moved aside");
+        let has_bak = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".json.bak"));
+        assert!(has_bak, "backup .json.bak file must be created");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_atomic_write_roundtrip() {
+        let dir = env::temp_dir().join(format!("vmax_cut_cfg_atomic_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("settings.json");
 
         let mut s = AppSettings::default();
-        s.workspace_mode = WorkspaceLayoutMode::Triage;
-        s.sidebar_side = SidebarSide::Left;
-        s.compact_clip_rows = true;
-        s.inspector_expanded = false;
-        let json = serde_json::to_string(&s).unwrap();
-        let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.workspace_mode, WorkspaceLayoutMode::Triage);
-        assert_eq!(parsed.sidebar_side, SidebarSide::Left);
-        assert!(parsed.compact_clip_rows);
-        assert!(!parsed.inspector_expanded);
+        s.default_export_mode = ExportMode::SmartCut;
+        s.default_crf = 20;
+        let json = serde_json::to_string_pretty(&s).unwrap();
+        atomic_write_string(&path, &json).unwrap();
+
+        let res = load_settings_from_path(&path);
+        assert!(res.warning.is_none());
+        assert_eq!(res.settings.default_export_mode, ExportMode::SmartCut);
+        assert_eq!(res.settings.default_crf, 20);
+        assert!(!dir.join("settings.json.tmp").exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

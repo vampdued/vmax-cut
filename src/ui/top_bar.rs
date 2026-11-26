@@ -1,16 +1,19 @@
 //! Standard Desktop Menu Bar (`File · Edit · Segments · View · Tools · Help`) +
-//! Unified Context Strip with Undo/Redo/Save, Tracks popover, probe badge, and grouped Export Context.
+//! Variant C Ultra-Minimal Context Strip:
+//! - Left: Open, Save, Undo/Redo, Tracks N/M popover
+//! - Center: Source filename, technical specs, and Instant open badge
+//! - Right: Primary Export N CTA, Help, Segments Panel toggle, Settings
 
 use std::collections::HashSet;
 
 use egui::{CornerRadius, Stroke, Vec2};
 
-use crate::core::models::{ContainerFormat, ExportMode, MediaInfo, OutputDirMode};
+use crate::core::models::MediaInfo;
 use crate::theme::{self, Icon};
 use crate::ui::shortcuts::ShortcutAction;
 use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
 
-/// Read-only view snapshot required to render the Desktop Menu Bar and Context Strip.
+/// Read-only view snapshot required to render the Desktop Menu Bar and Variant C Context Strip.
 pub struct TopBarView<'a> {
     pub has_media: bool,
     pub can_export: bool,
@@ -23,14 +26,9 @@ pub struct TopBarView<'a> {
     pub source_bytes: Option<u64>,
     pub playback_video_width: u32,
     pub playback_video_height: u32,
-    pub output_dir_mode: OutputDirMode,
-    pub custom_output_dir: &'a str,
-    pub container_format: ContainerFormat,
-    pub export_mode: ExportMode,
-    pub merge: bool,
 }
 
-/// Typed actions emitted by the Menu Bar and Context Strip.
+/// Typed actions emitted by the Menu Bar and Variant C Context Strip.
 #[derive(Debug, Clone)]
 pub enum TopBarAction {
     OpenFileDialog,
@@ -47,24 +45,11 @@ pub enum TopBarAction {
     CheckAll,
     CheckNone,
     CheckInvert,
-    ToggleOutputDirMode,
-    SetContainerFormat(ContainerFormat),
-    SetExportMode(ExportMode),
-    SetMerge(bool),
     ToggleSidebar,
     Shortcut(ShortcutAction),
 }
 
-fn export_tier_short_label(mode: ExportMode) -> &'static str {
-    match mode {
-        ExportMode::Copy => "Lossless Copy",
-        ExportMode::SmartCut => "Smart Cut",
-        ExportMode::ReEncode => "Re-encode",
-        ExportMode::Ffv1 => "Archival intermediate",
-    }
-}
-
-/// Render the standard Desktop Menu Bar and unified Context Strip (with non-blocking Tracks popover).
+/// Render the standard Desktop Menu Bar and Variant C Ultra-Minimal Context Strip.
 pub fn show_top_bar(
     ctx: &egui::Context,
     view: &TopBarView<'_>,
@@ -110,7 +95,7 @@ pub fn show_top_bar(
                         actions.push(TopBarAction::Shortcut(ShortcutAction::SelectAll));
                     }
                     theme::divider_h(ui);
-                    if theme::menu_item(ui, "Settings...", "", true) {
+                    if theme::menu_item(ui, "Settings...", "Ctrl+,", true) {
                         actions.push(TopBarAction::OpenPreferences);
                     }
                 });
@@ -189,7 +174,7 @@ pub fn show_top_bar(
             });
         });
 
-    // 2. Unified Context Strip (uniform 26 px control height, clean spacing, consistent Phosphor icons)
+    // 2. Variant C Ultra-Minimal Context Strip (3 locked zones via theme::split_h)
     egui::TopBottomPanel::top("vmax_context_strip")
         .frame(
             egui::Frame::new()
@@ -198,12 +183,16 @@ pub fn show_top_bar(
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            let strip_w = ui.available_width().max(320.0);
+            let strip_w = ui.available_width().max(360.0);
             let (strip_rect, _) =
                 ui.allocate_exact_size(Vec2::new(strip_w, theme::BTN_H_MD), egui::Sense::hover());
-            let right_w = 720.0_f32.min(strip_w * 0.68);
-            let [left_rect, right_rect] = theme::split_h(strip_rect, [-1.0, right_w], 8.0);
 
+            let left_w = 344.0_f32.min(strip_w * 0.36);
+            let right_w = 244.0_f32.min(strip_w * 0.28);
+            let [left_rect, center_rect, right_rect] =
+                theme::split_h(strip_rect, [left_w, -1.0, right_w], 8.0);
+
+            // LEFT ZONE: Open · Save | Undo · Redo | Tracks N/M
             let mut left_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(left_rect)
@@ -216,175 +205,251 @@ pub fn show_top_bar(
             {
                 let ui = &mut left_ui;
 
-                    // History & Project Actions (uniform 26x26 tonal icon buttons)
-                    if theme::toggle_icon_button(
-                        ui,
-                        Icon::Undo,
-                        Vec2::splat(theme::BTN_H_MD),
-                        false,
-                        view.can_undo,
-                        "Undo (Ctrl+Z)",
-                    )
-                    .clicked()
-                    {
-                        actions.push(TopBarAction::Shortcut(ShortcutAction::Undo));
-                    }
-                    if theme::toggle_icon_button(
-                        ui,
-                        Icon::Redo,
-                        Vec2::splat(theme::BTN_H_MD),
-                        false,
-                        view.can_redo,
-                        "Redo (Ctrl+Y)",
-                    )
-                    .clicked()
-                    {
-                        actions.push(TopBarAction::Shortcut(ShortcutAction::Redo));
-                    }
-                    if theme::toggle_icon_button(
-                        ui,
-                        Icon::Save,
-                        Vec2::splat(theme::BTN_H_MD),
-                        false,
-                        view.has_media,
-                        "Save project (Ctrl+S)",
-                    )
-                    .clicked()
-                    {
-                        actions.push(TopBarAction::SaveProject);
-                    }
+                let open_r = theme::icon_label_button_h(
+                    ui,
+                    Icon::Folder,
+                    "Open",
+                    theme::BTN_H_MD,
+                    false,
+                    false,
+                    true,
+                );
+                if theme::tooltip(open_r, "Open video or project", Some("Ctrl+O")).clicked() {
+                    actions.push(TopBarAction::OpenFileDialog);
+                }
 
-                    theme::divider_v(ui, theme::BTN_H_MD);
-
-                    // Non-blocking Tracks popover
-                    let (sel_tracks, tot_tracks) = if let Some(m) = view.media {
-                        let selectable = m
-                            .tracks
-                            .iter()
-                            .filter(|t| matches!(t.codec_type.as_str(), "audio" | "subtitle"))
-                            .count();
-                        let chosen = m
-                            .tracks
-                            .iter()
-                            .filter(|t| {
-                                matches!(t.codec_type.as_str(), "audio" | "subtitle")
-                                    && selected_track_ids.contains(&t.stream_index)
-                            })
-                            .count();
-                        let vid = usize::from(m.tracks.iter().any(|t| t.codec_type == "video"));
-                        (chosen + vid, selectable + vid)
+                let save_r = theme::icon_label_button_h(
+                    ui,
+                    Icon::Save,
+                    "Save",
+                    theme::BTN_H_MD,
+                    false,
+                    false,
+                    view.has_media,
+                );
+                if theme::tooltip(
+                    save_r,
+                    if view.has_media {
+                        "Save project"
                     } else {
-                        (0, 0)
-                    };
+                        "Open a video first"
+                    },
+                    if view.has_media { Some("Ctrl+S") } else { None },
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::SaveProject);
+                }
 
-                    let tracks_lbl = if view.has_media {
-                        format!("Export tracks: {sel_tracks}/{tot_tracks}")
-                    } else {
-                        "Export tracks: 0/0".to_string()
-                    };
-                    let tracks_tip = if view.has_media {
-                        let track_noun = if tot_tracks == 1 { "track" } else { "tracks" };
-                        format!(
-                            "{sel_tracks} of {tot_tracks} {track_noun} selected for export. Click to change."
-                        )
-                    } else {
-                        "Open a video first".to_string()
-                    };
-                    let tracks_resp = theme::popover_button(
-                        ui,
-                        "vmax_tracks_popover",
-                        &tracks_lbl,
-                        view.media.is_some(),
-                        310.0,
-                        |ui| {
-                            if let Some(m) = view.media {
-                                show_track_selector(
-                                    ui,
-                                    m,
-                                    selected_track_ids,
-                                    lang_order_csv,
-                                    &TrackSelectorOpts {
-                                        heading: "Tracks & streams",
-                                        scroll_id: "top_bar_tracks_scroll",
-                                        max_height: 210.0,
-                                        audio_only: false,
-                                        show_rule_subtext: false,
-                                        compact_lang_input: true,
-                                    },
-                                );
-                            }
-                        },
-                    );
-                    theme::tooltip(tracks_resp, &tracks_tip, None);
+                theme::divider_v(ui, theme::BTN_H_MD);
 
-                    // Source specs + muted plain-language probe status
-                    if let Some(info) = view.media {
-                        let (w, h) =
-                            if view.playback_video_width > 0 && view.playback_video_height > 0 {
-                                (view.playback_video_width, view.playback_video_height)
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Undo,
+                    Vec2::splat(theme::BTN_H_MD),
+                    false,
+                    view.can_undo,
+                    "Undo (Ctrl+Z)",
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::Undo));
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Redo,
+                    Vec2::splat(theme::BTN_H_MD),
+                    false,
+                    view.can_redo,
+                    "Redo (Ctrl+Y)",
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::Shortcut(ShortcutAction::Redo));
+                }
+
+                theme::divider_v(ui, theme::BTN_H_MD);
+
+                let (sel_tracks, tot_tracks) = if let Some(m) = view.media {
+                    let selectable = m
+                        .tracks
+                        .iter()
+                        .filter(|t| matches!(t.codec_type.as_str(), "audio" | "subtitle"))
+                        .count();
+                    let chosen = m
+                        .tracks
+                        .iter()
+                        .filter(|t| {
+                            matches!(t.codec_type.as_str(), "audio" | "subtitle")
+                                && selected_track_ids.contains(&t.stream_index)
+                        })
+                        .count();
+                    let vid = usize::from(m.tracks.iter().any(|t| t.codec_type == "video"));
+                    (chosen + vid, selectable + vid)
+                } else {
+                    (0, 0)
+                };
+
+                let tracks_lbl = format!("Tracks {sel_tracks}/{tot_tracks}");
+                let tracks_tip = if view.has_media {
+                    format!(
+                        "Included streams for export ({sel_tracks} of {tot_tracks}). Click to change."
+                    )
+                } else {
+                    "Open a video first".to_string()
+                };
+                let tracks_resp = theme::popover_button(
+                    ui,
+                    "vmax_tracks_popover",
+                    &tracks_lbl,
+                    view.media.is_some(),
+                    310.0,
+                    |ui| {
+                        if let Some(m) = view.media {
+                            show_track_selector(
+                                ui,
+                                m,
+                                selected_track_ids,
+                                lang_order_csv,
+                                &TrackSelectorOpts {
+                                    heading: "Included streams",
+                                    scroll_id: "top_bar_tracks_scroll",
+                                    max_height: 210.0,
+                                    audio_only: false,
+                                    show_rule_subtext: false,
+                                    compact_lang_input: true,
+                                },
+                            );
+                        }
+                    },
+                );
+                theme::tooltip(tracks_resp, &tracks_tip, None);
+            }
+
+            // CENTER ZONE: Source filename + specs + Instant open pill (mathematically centered)
+            let mut center_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(center_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            center_ui.set_clip_rect(center_rect);
+            center_ui.spacing_mut().item_spacing.x = 8.0;
+            {
+                let ui = &mut center_ui;
+                if let Some(info) = view.media {
+                    let (w, h) =
+                        if view.playback_video_width > 0 && view.playback_video_height > 0 {
+                            (view.playback_video_width, view.playback_video_height)
+                        } else {
+                            (info.width, info.height)
+                        };
+                    let size_str = view
+                        .source_bytes
+                        .map(|len| {
+                            let b = len as f64;
+                            if b >= 1e9 {
+                                format!(" · {:.1} GB", b / 1e9)
                             } else {
-                                (info.width, info.height)
-                            };
-                        let size_str = view
-                            .source_bytes
-                            .map(|len| {
-                                let b = len as f64;
-                                if b >= 1e9 {
-                                    format!(" · {:.1} GB", b / 1e9)
-                                } else {
-                                    format!(" · {:.0} MB", b / 1e6)
-                                }
-                            })
-                            .unwrap_or_default();
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{w}×{h} · {} · {:.2} fps{size_str}",
-                                info.video_codec.to_ascii_uppercase(),
-                                info.avg_fps
-                            ))
+                                format!(" · {:.0} MB", b / 1e6)
+                            }
+                        })
+                        .unwrap_or_default();
+                    let raw_name = info
+                        .path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Source video");
+                    let name_text = theme::truncate_middle(raw_name, 34);
+                    let specs_text = format!(
+                        "{w}×{h} · {} · {:.2} fps{size_str}",
+                        info.video_codec.to_ascii_uppercase(),
+                        info.avg_fps
+                    );
+
+                    let name_font = egui::FontId::proportional(12.5);
+                    let specs_font = egui::FontId::monospace(11.5);
+                    let pill_w = 88.0_f32;
+                    let name_w = ui.fonts(|f| {
+                        f.layout_no_wrap(name_text.clone(), name_font, theme::TEXT_PRIMARY)
+                            .size()
+                            .x
+                    });
+                    let specs_w = ui.fonts(|f| {
+                        f.layout_no_wrap(specs_text.clone(), specs_font, theme::TEXT_SECONDARY)
+                            .size()
+                            .x
+                    });
+                    let total_w = name_w + specs_w + pill_w + 16.0;
+                    let left_pad = ((center_rect.width() - total_w) * 0.5).max(0.0);
+                    if left_pad > 0.0 {
+                        ui.add_space(left_pad);
+                    }
+
+                    let name_resp = ui.label(
+                        egui::RichText::new(&name_text)
+                            .strong()
+                            .size(12.5)
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    if raw_name != name_text {
+                        theme::tooltip(name_resp, raw_name, None);
+                    }
+
+                    ui.label(
+                        egui::RichText::new(&specs_text)
                             .monospace()
                             .small()
                             .color(theme::TEXT_SECONDARY),
-                        );
-                        let (pill_rect, pill_resp) = ui.allocate_exact_size(
-                            Vec2::new(92.0, theme::BTN_H_MD),
-                            egui::Sense::hover(),
-                        );
-                        let p = ui.painter();
-                        p.rect_filled(
-                            pill_rect,
-                            CornerRadius::same(theme::RADIUS_SM),
-                            theme::STATUS_TEAL_BG,
-                        );
-                        p.rect_stroke(
-                            pill_rect,
-                            CornerRadius::same(theme::RADIUS_SM),
-                            Stroke::new(1.0_f32, theme::STATUS_TEAL_BORDER),
-                            egui::StrokeKind::Inside,
-                        );
-                        p.text(
-                            pill_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "Instant open",
-                            egui::FontId::proportional(11.0),
-                            theme::STATUS_TEAL_TEXT,
-                        );
-                        theme::tooltip(
-                            pill_resp,
-                            "Opened from the file header without scanning the full file. All editing features are ready.",
-                            None,
-                        );
-                    } else {
-                        ui.label(
-                            egui::RichText::new("Drop a video here, or choose File → Open video / project...")
-                                .small()
-                                .color(theme::TEXT_SECONDARY),
-                        );
-                    }
+                    );
 
+                    let (pill_rect, pill_resp) = ui.allocate_exact_size(
+                        Vec2::new(pill_w, theme::BTN_H_MD - 2.0),
+                        egui::Sense::hover(),
+                    );
+                    let p = ui.painter();
+                    p.rect_filled(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_SM),
+                        theme::STATUS_TEAL_BG,
+                    );
+                    p.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(theme::RADIUS_SM),
+                        Stroke::new(1.0_f32, theme::STATUS_TEAL_BORDER),
+                        egui::StrokeKind::Inside,
+                    );
+                    p.text(
+                        pill_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Instant open",
+                        egui::FontId::proportional(11.0),
+                        theme::STATUS_TEAL_TEXT,
+                    );
+                    theme::tooltip(
+                        pill_resp,
+                        "Zero-Full-Scan: opened from container headers without scanning the full file.",
+                        None,
+                    );
+                } else {
+                    let hint = "Drop a video here, or click Open (Ctrl+O)";
+                    let hint_w = ui.fonts(|f| {
+                        f.layout_no_wrap(
+                            hint.to_string(),
+                            egui::FontId::proportional(12.0),
+                            theme::TEXT_SECONDARY,
+                        )
+                        .size()
+                        .x
+                    });
+                    let left_pad = ((center_rect.width() - hint_w) * 0.5).max(0.0);
+                    if left_pad > 0.0 {
+                        ui.add_space(left_pad);
+                    }
+                    ui.label(egui::RichText::new(hint).small().color(theme::TEXT_SECONDARY));
+                }
             }
 
-            // Right-aligned grouped Export Context + Utility Icons (exact clipped right_rect)
+            // RIGHT ZONE: Primary Export N CTA | Help · Toggle Segments Panel · Settings
             let mut right_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(right_rect)
@@ -397,202 +462,72 @@ pub fn show_top_bar(
             {
                 let ui = &mut right_ui;
 
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Settings,
-                            Vec2::splat(theme::BTN_H_MD),
-                            false,
-                            true,
-                            "Settings",
-                        )
-                        .clicked()
-                        {
-                            actions.push(TopBarAction::OpenPreferences);
-                        }
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Sidebar,
-                            Vec2::splat(theme::BTN_H_MD),
-                            view.sidebar_open,
-                            true,
-                            "Toggle Segments Panel (Ctrl+B)",
-                        )
-                        .clicked()
-                        {
-                            actions.push(TopBarAction::ToggleSidebar);
-                        }
-                        if theme::toggle_icon_button(
-                            ui,
-                            Icon::Help,
-                            Vec2::splat(theme::BTN_H_MD),
-                            false,
-                            true,
-                            "About VMAX Cut & keyboard shortcuts",
-                        )
-                        .clicked()
-                        {
-                            actions.push(TopBarAction::OpenAbout);
-                        }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Settings,
+                    Vec2::splat(theme::BTN_H_MD),
+                    false,
+                    true,
+                    "Settings (Ctrl+,)",
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::OpenPreferences);
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Sidebar,
+                    Vec2::splat(theme::BTN_H_MD),
+                    view.sidebar_open,
+                    true,
+                    "Toggle Segments Panel (Ctrl+B)",
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::ToggleSidebar);
+                }
+                if theme::toggle_icon_button(
+                    ui,
+                    Icon::Help,
+                    Vec2::splat(theme::BTN_H_MD),
+                    false,
+                    true,
+                    "About VMAX Cut & keyboard shortcuts (F1)",
+                )
+                .clicked()
+                {
+                    actions.push(TopBarAction::OpenAbout);
+                }
 
-                        theme::divider_v(ui, theme::BTN_H_MD);
+                theme::divider_v(ui, theme::BTN_H_MD);
 
-                        // Primary Export CTA — always reachable on Top Context Strip even when sidebar is collapsed
-                        let export_lbl = if view.checked_export_count > 0 {
-                            format!("Export {}", view.checked_export_count)
-                        } else {
-                            "Export".to_string()
-                        };
-                        let exp_tip = if view.can_export {
-                            "Export checked segments"
-                        } else {
-                            "Select at least one segment to export"
-                        };
-                        let exp_r = theme::icon_label_button_h(
-                            ui,
-                            Icon::Export,
-                            &export_lbl,
-                            theme::BTN_H_MD,
-                            false,
-                            true,
-                            view.can_export,
-                        );
-                        let exp_sc = if view.can_export { Some("Ctrl+E") } else { None };
-                        if theme::tooltip(exp_r, exp_tip, exp_sc).clicked() {
-                            actions.push(TopBarAction::OpenExportModal);
-                        }
-
-                        {
-                            let merge_val = view.merge;
-                            let shape_resp = theme::select_dropdown(
-                                ui,
-                                theme::DropdownOpts::new(
-                                    "top_export_shape",
-                                    114.0,
-                                    if merge_val {
-                                        "Merged file"
-                                    } else {
-                                        "Separate files"
-                                    },
-                                )
-                                .popup_min_w(210.0)
-                                .enabled(view.has_media),
-                                |ui| {
-                                    if theme::dropdown_option(
-                                        ui,
-                                        "Separate files (1 per segment)",
-                                        !merge_val,
-                                    ) {
-                                        actions.push(TopBarAction::SetMerge(false));
-                                    }
-                                    if theme::dropdown_option(ui, "Merged file (single output)", merge_val) {
-                                        actions.push(TopBarAction::SetMerge(true));
-                                    }
-                                },
-                            );
-                            theme::tooltip(
-                                shape_resp,
-                                if view.has_media {
-                                    "Output file layout"
-                                } else {
-                                    "Open a video first"
-                                },
-                                None,
-                            );
-
-                            let mode_val = view.export_mode;
-                            let tier_resp = theme::select_dropdown(
-                                ui,
-                                theme::DropdownOpts::new(
-                                    "top_export_tier",
-                                    114.0,
-                                    export_tier_short_label(mode_val),
-                                )
-                                .popup_min_w(160.0)
-                                .enabled(view.has_media),
-                                |ui| {
-                                    for (m, lbl) in [
-                                        (ExportMode::Copy, "Lossless Copy"),
-                                        (ExportMode::SmartCut, "Smart Cut"),
-                                        (ExportMode::ReEncode, "Re-encode"),
-                                        (ExportMode::Ffv1, "Archival intermediate"),
-                                    ] {
-                                        if theme::dropdown_option(ui, lbl, mode_val == m) {
-                                            actions.push(TopBarAction::SetExportMode(m));
-                                        }
-                                    }
-                                },
-                            );
-                            theme::tooltip(
-                                tier_resp,
-                                if view.has_media {
-                                    "Export tier (synced with Export dialog)"
-                                } else {
-                                    "Open a video first"
-                                },
-                                None,
-                            );
-
-                            theme::divider_v(ui, theme::BTN_H_MD);
-
-                            let cont_val = view.container_format;
-                            let cont_resp = theme::select_dropdown(
-                                ui,
-                                theme::DropdownOpts::new(
-                                    "top_container_fmt",
-                                    114.0,
-                                    cont_val.label(),
-                                )
-                                .popup_min_w(156.0)
-                                .enabled(view.has_media),
-                                |ui| {
-                                    for c in ContainerFormat::ALL {
-                                        if theme::dropdown_option(ui, c.label(), cont_val == c) {
-                                            actions.push(TopBarAction::SetContainerFormat(c));
-                                        }
-                                    }
-                                },
-                            );
-                            theme::tooltip(
-                                cont_resp,
-                                if view.has_media {
-                                    "Output container format"
-                                } else {
-                                    "Open a video first"
-                                },
-                                None,
-                            );
-
-                            let out_lbl = match view.output_dir_mode {
-                                OutputDirMode::SameAsSource => "Output: source".to_string(),
-                                OutputDirMode::Custom => {
-                                    if view.custom_output_dir.trim().is_empty() {
-                                        "Output: custom".to_string()
-                                    } else {
-                                        format!(
-                                            "Output: {}",
-                                            theme::truncate_middle(view.custom_output_dir, 14)
-                                        )
-                                    }
-                                }
-                            };
-                            let out_resp = theme::icon_label_button_h(
-                                ui,
-                                Icon::Folder,
-                                &out_lbl,
-                                theme::BTN_H_MD,
-                                view.output_dir_mode == OutputDirMode::Custom,
-                                false,
-                                view.has_media,
-                            );
-                            let out_tip = if view.has_media {
-                                "Output folder: click to toggle Source folder vs. Custom folder"
-                            } else {
-                                "Open a video first"
-                            };
-                            if theme::tooltip(out_resp, out_tip, None).clicked() {
-                                actions.push(TopBarAction::ToggleOutputDirMode);
-                            }
-                        }
+                let export_lbl = if view.checked_export_count > 0 {
+                    format!("Export {}", view.checked_export_count)
+                } else {
+                    "Export".to_string()
+                };
+                let exp_tip = if view.can_export {
+                    "Export checked segments"
+                } else {
+                    "Select at least one segment to export"
+                };
+                let exp_r = theme::icon_label_button_h(
+                    ui,
+                    Icon::Export,
+                    &export_lbl,
+                    theme::BTN_H_MD,
+                    false,
+                    true,
+                    view.can_export,
+                );
+                let exp_sc = if view.can_export {
+                    Some("Ctrl+E")
+                } else {
+                    None
+                };
+                if theme::tooltip(exp_r, exp_tip, exp_sc).clicked() {
+                    actions.push(TopBarAction::OpenExportModal);
+                }
             }
         });
 

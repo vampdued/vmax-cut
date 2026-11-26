@@ -80,12 +80,12 @@ impl VideoEncoder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Libx264 => "H.264 — CPU",
-            Self::H264Nvenc => "H.264 — NVIDIA NVENC",
-            Self::H264Qsv => "H.264 — Intel QuickSync",
-            Self::H264Vaapi => "H.264 — Linux VA-API",
-            Self::H264VideoToolbox => "H.264 — Apple VideoToolbox",
-            Self::ProRes422Hq => "Apple ProRes 422 HQ",
+            Self::Libx264 => "H.264 — CPU (libx264)",
+            Self::H264Nvenc => "H.264 — NVIDIA NVENC (h264_nvenc)",
+            Self::H264Qsv => "H.264 — Intel QuickSync (h264_qsv)",
+            Self::H264Vaapi => "H.264 — Linux VA-API (h264_vaapi)",
+            Self::H264VideoToolbox => "H.264 — Apple VideoToolbox (h264_videotoolbox)",
+            Self::ProRes422Hq => "Apple ProRes 422 HQ (prores_ks)",
         }
     }
 }
@@ -140,9 +140,9 @@ impl AvoidNegativeTs {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::MakeZero => "Start at zero (default)",
-            Self::Auto => "Automatic",
-            Self::Disabled => "Off",
+            Self::MakeZero => "Start at zero (make_zero)",
+            Self::Auto => "Automatic (auto)",
+            Self::Disabled => "Off (disabled)",
         }
     }
 }
@@ -152,6 +152,17 @@ pub enum ConflictPolicy {
     #[default]
     AutoRename,
     Overwrite,
+}
+
+impl ConflictPolicy {
+    pub const ALL: [Self; 2] = [Self::AutoRename, Self::Overwrite];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AutoRename => "Auto-rename (_1, _2)",
+            Self::Overwrite => "Overwrite existing file",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

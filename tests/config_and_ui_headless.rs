@@ -5,36 +5,26 @@ mod common;
 
 use std::path::PathBuf;
 
-use vmax_cut::config::{AppSettings, TimelineScrollMode};
+use vmax_cut::config::AppSettings;
 use vmax_cut::core::models::{MediaInfo, TrackInfo};
 use vmax_cut::ui::dialogs::ExportModalState;
 use vmax_cut::ui::shortcuts::poll_shortcuts;
 
 #[test]
-fn test_app_settings_json_roundtrip_and_scroll_mode_cycle() {
-    let mut mode = TimelineScrollMode::Page;
-    assert_eq!(mode.label(), "Paged");
-    mode = mode.next();
-    assert_eq!(mode, TimelineScrollMode::Smooth);
-    assert_eq!(mode.label(), "Smooth");
-    mode = mode.next();
-    assert_eq!(mode, TimelineScrollMode::Off);
-    assert_eq!(mode.label(), "Off");
-    assert_eq!(mode.next(), TimelineScrollMode::Page);
-
+fn test_app_settings_json_roundtrip() {
     let settings = AppSettings {
-        hover_scrub: true,
         snap_keyframes: true,
-        timeline_scroll_mode: TimelineScrollMode::Smooth,
         default_crf: 21,
         ..AppSettings::default()
     };
     let json = serde_json::to_string(&settings).expect("serialize AppSettings");
     let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize AppSettings");
-    assert!(decoded.hover_scrub);
     assert!(decoded.snap_keyframes);
-    assert_eq!(decoded.timeline_scroll_mode, TimelineScrollMode::Smooth);
     assert_eq!(decoded.default_crf, 21);
+    assert_eq!(
+        decoded.schema_version,
+        vmax_cut::config::SETTINGS_SCHEMA_VERSION
+    );
 }
 
 #[test]
