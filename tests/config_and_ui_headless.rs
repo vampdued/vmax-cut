@@ -3,12 +3,11 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use vmax_cut::config::AppSettings;
-use vmax_cut::core::models::{MediaInfo, TrackInfo};
-use std::collections::HashSet;
-use vmax_cut::core::models::{CutMode, Segment};
+use vmax_cut::core::models::{CutMode, MediaInfo, Segment, TrackInfo};
 use vmax_cut::engine::export_plan::{DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE};
 use vmax_cut::player::mpv_engine::PlaybackSnapshot;
 use vmax_cut::ui::dialogs::ExportModalState;
@@ -246,7 +245,7 @@ fn test_export_modal_apply_settings_syncs_merge_and_template() {
 
 #[test]
 fn test_timeline_state_zoom_and_visible_range_math() {
-    let mut tl = TimelineState::new();
+    let mut tl = TimelineState::default();
     let dur = 600.0;
     assert!(TimelineState::max_zoom_for(dur) >= 1.0);
 
@@ -268,7 +267,6 @@ fn test_timeline_state_zoom_and_visible_range_math() {
 #[test]
 fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
     let ctx = egui::Context::default();
-    vmax_cut::theme::install_fonts(&ctx);
     vmax_cut::theme::apply_theme(&ctx);
 
     let mut selected_tracks = HashSet::from([1usize]);

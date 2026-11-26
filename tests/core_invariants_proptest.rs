@@ -9,8 +9,8 @@ use vmax_cut::core::models::{CutMode, ExportMode, Segment, SegmentRecord};
 use vmax_cut::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 use vmax_cut::core::session::EditingSession;
 use vmax_cut::core::timecode::{
-    KeyframeIndex, clamp_time, format_timecode, parse_timecode, snap_to_nearest_keyframe,
-    SnapDirection,
+    KeyframeIndex, SnapDirection, clamp_time, format_timecode, parse_timecode,
+    snap_to_nearest_keyframe,
 };
 use vmax_cut::core::undo::{UndoCommand, UndoStack};
 
