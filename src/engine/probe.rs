@@ -630,7 +630,7 @@ pub fn decode_gop_frames_cancellable(
     let count = max_frames.clamp(1, 64);
     let t = start_sec.max(0.0);
     let (tw, th) = if src_w > 0 && src_h > 0 {
-        let target_w = src_w.min(480).max(160);
+        let target_w = src_w.clamp(160, 480);
         let scaled_h = ((u64::from(src_h) * u64::from(target_w)) / u64::from(src_w)) as u32;
         let even_w = (target_w & !1).max(2);
         let even_h = (scaled_h.clamp(90, 480) & !1).max(2);
