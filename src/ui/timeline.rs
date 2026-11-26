@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
-use crate::config::TimelineScrollMode;
 use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::core::segment_store::MIN_SEGMENT_DURATION;
 use crate::core::timecode::{SnapDirection, clamp_time, format_timecode, snap_to_nearest_keyframe};
@@ -175,13 +174,7 @@ impl TimelineState {
 
     /// Paged Follow: keeps the timeline rock-steady while playing and flips
     /// forward one page when the playhead nears ~92% of the right edge.
-    pub fn follow_time(
-        &mut self,
-        time_sec: f64,
-        _prev_sec: f64,
-        duration: f64,
-        _mode: TimelineScrollMode,
-    ) {
+    pub fn follow_time(&mut self, time_sec: f64, _prev_sec: f64, duration: f64) {
         if self.manual_pan_hold || self.zoom <= 1.01 || duration <= 0.0 {
             return;
         }
@@ -193,7 +186,7 @@ impl TimelineState {
         }
     }
 
-    pub fn ensure_time_visible(&mut self, time_sec: f64, duration: f64, _mode: TimelineScrollMode) {
+    pub fn ensure_time_visible(&mut self, time_sec: f64, duration: f64) {
         self.manual_pan_hold = false;
         if self.zoom <= 1.01 || duration <= 0.0 {
             self.scroll_x = 0.0;

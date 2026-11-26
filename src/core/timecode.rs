@@ -3,6 +3,28 @@
 #[allow(dead_code)]
 use crate::core::models::ExportMode;
 
+/// Step down playback speed on the J/K/L shuttle ladder.
+pub fn shuttle_slower_speed(current: f64) -> f64 {
+    match current {
+        s if s > 2.5 => 2.0,
+        s if s > 1.75 => 1.5,
+        s if s > 1.25 => 1.0,
+        s if s > 0.75 => 0.5,
+        _ => 0.25,
+    }
+}
+
+/// Step up playback speed on the J/K/L shuttle ladder.
+pub fn shuttle_faster_speed(current: f64) -> f64 {
+    match current {
+        s if s < 0.75 => 1.0,
+        s if s < 1.25 => 1.5,
+        s if s < 1.75 => 2.0,
+        s if s < 2.5 => 3.0,
+        _ => 4.0,
+    }
+}
+
 /// Tolerance (seconds) for considering the playhead aligned on a keyframe.
 pub const KEYFRAME_HIT_TOLERANCE_SEC: f64 = 0.025;
 
@@ -218,6 +240,16 @@ pub fn snap_to_nearest_keyframe(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_shuttle_speed_ladders() {
+        assert!((shuttle_slower_speed(3.0) - 2.0).abs() < 1e-6);
+        assert!((shuttle_slower_speed(1.0) - 0.5).abs() < 1e-6);
+        assert!((shuttle_slower_speed(0.25) - 0.25).abs() < 1e-6);
+        assert!((shuttle_faster_speed(1.0) - 1.5).abs() < 1e-6);
+        assert!((shuttle_faster_speed(2.0) - 3.0).abs() < 1e-6);
+        assert!((shuttle_faster_speed(4.0) - 4.0).abs() < 1e-6);
+    }
+
     #[test]
     fn test_keyframe_index_snap_policy_and_hit_detection() {
         let mut idx = KeyframeIndex::new();
