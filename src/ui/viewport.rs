@@ -178,7 +178,8 @@ fn show_trim_focus_2up(
     let pill_h = 24.0_f32;
     let strip_h = 48.0_f32;
     let gap_v = 10.0_f32;
-
+    let header_h = 30.0_f32;
+    let footer_h = 54.0_f32;
     let seam_gap = 42.0_f32;
     let pane_w = ((available.width() - pad * 2.0 - seam_gap) * 0.5).max(160.0);
     let max_panes_h = (available.height() - pad * 2.0 - pill_h - strip_h - gap_v * 2.0).max(140.0);
@@ -259,8 +260,7 @@ fn show_trim_focus_2up(
         left_border,
         egui::StrokeKind::Inside,
     );
-    let header_h = 30.0_f32;
-    let footer_h = 54.0_f32;
+
     let left_vid = Rect::from_min_max(
         Pos2::new(left_pane.left() + 8.0, left_pane.top() + header_h),
         Pos2::new(
