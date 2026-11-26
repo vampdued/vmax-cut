@@ -16,6 +16,11 @@ pub enum ShortcutAction {
     ToggleMute,
     StepBackward,
     StepForward,
+    StepBackward5,
+    StepForward5,
+    ToggleTrimFocus,
+    FlipTrimSide,
+    PlayAroundCut,
     SeekRelative(i32),
     JumpStart,
     JumpEnd,
@@ -152,6 +157,15 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         if shift && i.key_pressed(Key::O) {
             return Some(ShortcutAction::PinOutToPlayhead);
         }
+        if shift && i.key_pressed(Key::K) {
+            return Some(ShortcutAction::PlayAroundCut);
+        }
+        if shift && i.key_pressed(Key::Comma) {
+            return Some(ShortcutAction::StepBackward5);
+        }
+        if shift && i.key_pressed(Key::Period) {
+            return Some(ShortcutAction::StepForward5);
+        }
         if shift && i.key_pressed(Key::ArrowLeft) {
             return Some(ShortcutAction::SeekRelative(-1));
         }
@@ -246,6 +260,12 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
         }
         if i.key_pressed(Key::C) {
             return Some(ShortcutAction::ToggleCutMode);
+        }
+        if i.key_pressed(Key::T) {
+            return Some(ShortcutAction::ToggleTrimFocus);
+        }
+        if i.key_pressed(Key::U) {
+            return Some(ShortcutAction::FlipTrimSide);
         }
         if i.key_pressed(Key::X) {
             return Some(ShortcutAction::ToggleSelectedExport);

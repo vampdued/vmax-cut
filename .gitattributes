@@ -1,0 +1,13 @@
+# Enforce consistent LF line endings across Linux and Windows 11
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.otf binary
+*.ttf binary
+*.zip binary

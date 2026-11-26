@@ -391,6 +391,8 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
                     can_split: true,
                     can_merge: true,
                     join_has_gap: true,
+                    trim_focus_active: false,
+                    current_frame_type: vmax_cut::engine::probe::FrameType::I,
                 },
             );
         });
@@ -546,4 +548,80 @@ fn test_plan_export_jobs_deduplicates_intra_batch_filename_collisions() {
         jobs[0].output_path, jobs[1].output_path,
         "intra-batch duplicate filenames must be deduplicated even under Overwrite policy"
     );
+}
+
+#[test]
+fn test_parse_frame_window_csv_extracts_i_p_b_types_and_sorts() {
+    let csv = "1.083333,0,B\n1.000000,1,I\n1.041667,0,P\n1.000000,1,I\nbad,line\n";
+    let frames = vmax_cut::engine::probe::parse_frame_window_csv(csv);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].pict_type, vmax_cut::engine::probe::FrameType::I);
+    assert!(frames[0].is_keyframe);
+    assert_eq!(frames[1].pict_type, vmax_cut::engine::probe::FrameType::P);
+    assert!(!frames[1].is_keyframe);
+    assert_eq!(frames[2].pict_type, vmax_cut::engine::probe::FrameType::B);
+}
+
+#[test]
+fn test_trim_focus_shortcuts_dispatch_cleanly() {
+    let none = egui::Modifiers::NONE;
+    let shift = egui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        send_key(egui::Key::T, none),
+        Some(ShortcutAction::ToggleTrimFocus)
+    );
+    assert_eq!(
+        send_key(egui::Key::U, none),
+        Some(ShortcutAction::FlipTrimSide)
+    );
+    assert_eq!(
+        send_key(egui::Key::K, shift),
+        Some(ShortcutAction::PlayAroundCut)
+    );
+    assert_eq!(
+        send_key(egui::Key::Comma, shift),
+        Some(ShortcutAction::StepBackward5)
+    );
+    assert_eq!(
+        send_key(egui::Key::Period, shift),
+        Some(ShortcutAction::StepForward5)
+    );
+}
+
+#[test]
+fn test_headless_egui_render_2up_trim_focus_viewport_no_panic() {
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let tf = vmax_cut::ui::viewport::TrimFocusView {
+        active_side: vmax_cut::ui::viewport::TrimFocusSide::Outgoing,
+        context_label: "2-UP TRIM FOCUS · TEST",
+        outgoing_sec: 10.0,
+        incoming_sec: 10.041667,
+        fps: 24.0,
+        delta_frames: -3,
+        outgoing_type: vmax_cut::engine::probe::FrameType::I,
+        incoming_type: vmax_cut::engine::probe::FrameType::P,
+        is_lossless_copy: true,
+        snap_enabled: true,
+        play_around_active: false,
+        anchor_texture: None,
+        next_keyframe_sec: Some(12.0),
+    };
+    let _ = ctx.run(egui::RawInput::default(), |c| {
+        egui::CentralPanel::default().show(c, |ui| {
+            let _ = vmax_cut::ui::viewport::show_viewport(
+                ui,
+                true,
+                None,
+                None,
+                None,
+                None,
+                false,
+                Some(&tf),
+            );
+        });
+    });
 }

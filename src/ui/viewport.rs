@@ -1,18 +1,554 @@
 //! Video viewport: VMAX Brand Kit dropzone, optional synthetic demo preview (for `vmax-cut-shots`),
-//! or full-viewport zero-copy `libmpv2` OpenGL FBO.
+//! full-viewport zero-copy `libmpv2` OpenGL FBO, or Layout A Contextual 2-Up Trim & Split Viewer.
 
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
-use crate::core::timecode::format_timecode;
+use crate::core::timecode::{format_timecode, seconds_to_frame};
+use crate::engine::probe::FrameType;
 use crate::player::gl_renderer::MpvGlRenderer;
 use crate::theme::{self, Icon};
+
+/// Which side of the 2-Up Trim & Split viewer is currently driven live by `libmpv2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrimFocusSide {
+    #[default]
+    Outgoing,
+    Incoming,
+}
+
+/// Read-only view model for Layout A Contextual 2-Up Trim & Split Viewer.
+pub struct TrimFocusView<'a> {
+    pub active_side: TrimFocusSide,
+    pub context_label: &'a str,
+    pub outgoing_sec: f64,
+    pub incoming_sec: f64,
+    pub fps: f64,
+    pub delta_frames: i64,
+    pub outgoing_type: FrameType,
+    pub incoming_type: FrameType,
+    pub is_lossless_copy: bool,
+    pub snap_enabled: bool,
+    pub play_around_active: bool,
+    pub anchor_texture: Option<&'a egui::TextureHandle>,
+    pub next_keyframe_sec: Option<f64>,
+}
 
 pub enum ViewportAction {
     None,
     OpenVideoDialog,
     TogglePlay,
+    TrimNudge(i32),
+    PlayAroundCut,
+    SnapToKeyframe,
+    FlipTrimSide,
+    ExitTrimFocus,
+}
+
+fn paint_video_in_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    gl_renderer: Option<&Arc<Mutex<MpvGlRenderer>>>,
+    demo_frame: Option<&egui::TextureHandle>,
+) {
+    if let Some(demo_tex) = demo_frame {
+        let aspect = 16.0_f32 / 9.0_f32;
+        let avail_w = rect.width().max(16.0);
+        let avail_h = rect.height().max(16.0);
+        let (draw_w, draw_h) = if avail_w / avail_h > aspect {
+            (avail_h * aspect, avail_h)
+        } else {
+            (avail_w, avail_w / aspect)
+        };
+        let draw_rect = Rect::from_center_size(rect.center(), Vec2::new(draw_w, draw_h));
+        painter.image(
+            demo_tex.id(),
+            draw_rect,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else if let Some(renderer) = gl_renderer {
+        let renderer_cb = Arc::clone(renderer);
+        let cb = egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
+                if let Ok(mut guard) = renderer_cb.lock() {
+                    let vp = info.viewport_in_pixels();
+                    guard.render_and_blit(
+                        painter.gl(),
+                        vp.left_px,
+                        vp.from_bottom_px,
+                        vp.width_px,
+                        vp.height_px,
+                        false,
+                    );
+                }
+            })),
+        };
+        painter.add(cb);
+    }
+}
+
+fn paint_anchor_in_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    anchor: Option<&egui::TextureHandle>,
+    placeholder: &str,
+) {
+    painter.rect_filled(rect, 0.0, theme::BG_CANVAS);
+    if let Some(tex) = anchor {
+        let sz = tex.size_vec2();
+        let aspect = if sz.y > 0.0 { sz.x / sz.y } else { 16.0 / 9.0 };
+        let avail_w = rect.width().max(16.0);
+        let avail_h = rect.height().max(16.0);
+        let (draw_w, draw_h) = if avail_w / avail_h > aspect {
+            (avail_h * aspect, avail_h)
+        } else {
+            (avail_w, avail_w / aspect)
+        };
+        let draw_rect = Rect::from_center_size(rect.center(), Vec2::new(draw_w, draw_h));
+        painter.image(
+            tex.id(),
+            draw_rect,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            placeholder,
+            egui::FontId::monospace(12.0),
+            theme::TEXT_DISABLED,
+        );
+    }
+}
+
+fn frame_type_style(ft: FrameType) -> (&'static str, Color32) {
+    match ft {
+        FrameType::I => ("I-FRM (KF)", theme::KEYFRAME),
+        FrameType::P => ("P-FRM", theme::CHAPTER_AMBER),
+        FrameType::B => ("B-FRM", theme::TEXT_SECONDARY),
+        FrameType::Unknown => ("FRM", theme::TEXT_DISABLED),
+    }
+}
+
+fn paint_frame_badge(painter: &egui::Painter, right_x: f32, center_y: f32, ft: FrameType) {
+    let (label, color) = frame_type_style(ft);
+    let badge_w = if ft == FrameType::I { 82.0 } else { 58.0 };
+    let rect = Rect::from_min_size(
+        Pos2::new(right_x - badge_w, center_y - 10.0),
+        Vec2::new(badge_w, 20.0),
+    );
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::RADIUS_SM),
+        Stroke::new(1.0_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::monospace(11.0),
+        color,
+    );
+}
+
+fn show_trim_focus_2up(
+    ui: &mut egui::Ui,
+    available: Rect,
+    gl_renderer: Option<&Arc<Mutex<MpvGlRenderer>>>,
+    demo_frame: Option<&egui::TextureHandle>,
+    tf: &TrimFocusView<'_>,
+) -> ViewportAction {
+    let mut action = ViewportAction::None;
+    let painter = ui.painter_at(available);
+
+    // Top mode pill (26 px)
+    let pill_w = (available.width() - 32.0).clamp(260.0, 440.0);
+    let pill_rect = Rect::from_center_size(
+        Pos2::new(available.center().x, available.top() + 20.0),
+        Vec2::new(pill_w, 24.0),
+    );
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        theme::INFO_BANNER_BG,
+    );
+    painter.rect_stroke(
+        pill_rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        Stroke::new(1.0_f32, theme::ACCENT),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        pill_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        tf.context_label,
+        egui::FontId::monospace(11.5),
+        theme::INFO_BANNER_TEXT,
+    );
+
+    // Bottom 52 px Cut Control Strip anchored inside viewport
+    let strip_h = 48.0_f32;
+    let pad = 12.0_f32;
+    let strip_rect = Rect::from_min_max(
+        Pos2::new(available.left() + pad, available.bottom() - strip_h - pad),
+        Pos2::new(available.right() - pad, available.bottom() - pad),
+    );
+    painter.rect_filled(
+        strip_rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::BG_PANEL,
+    );
+    painter.rect_stroke(
+        strip_rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+
+    // Dual-pane geometry between pill and Cut Control Strip
+    let panes_top = pill_rect.bottom() + 10.0;
+    let panes_bottom = (strip_rect.top() - 10.0).max(panes_top + 140.0);
+    let seam_gap = 18.0_f32;
+    let pane_w = ((available.width() - pad * 2.0 - seam_gap) * 0.5).max(160.0);
+    let left_pane = Rect::from_min_max(
+        Pos2::new(available.left() + pad, panes_top),
+        Pos2::new(available.left() + pad + pane_w, panes_bottom),
+    );
+    let right_pane = Rect::from_min_max(
+        Pos2::new(left_pane.right() + seam_gap, panes_top),
+        Pos2::new(available.right() - pad, panes_bottom),
+    );
+
+    // Paint Left Pane (LAST KEPT FRAME [In..Out))
+    let left_active = tf.active_side == TrimFocusSide::Outgoing;
+    let left_border = if left_active {
+        Stroke::new(2.0_f32, theme::ACCENT)
+    } else {
+        Stroke::new(1.0_f32, theme::BORDER_STRONG)
+    };
+    painter.rect_filled(
+        left_pane,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::BG_TIMELINE_RULER,
+    );
+    painter.rect_stroke(
+        left_pane,
+        CornerRadius::same(theme::RADIUS_MD),
+        left_border,
+        egui::StrokeKind::Inside,
+    );
+    let header_h = 30.0_f32;
+    let footer_h = 54.0_f32;
+    let left_vid = Rect::from_min_max(
+        Pos2::new(left_pane.left() + 8.0, left_pane.top() + header_h),
+        Pos2::new(
+            left_pane.right() - 8.0,
+            (left_pane.bottom() - footer_h).max(left_pane.top() + header_h + 40.0),
+        ),
+    );
+    painter.text(
+        Pos2::new(left_pane.left() + 10.0, left_pane.top() + 15.0),
+        egui::Align2::LEFT_CENTER,
+        if left_active {
+            "LAST KEPT FRAME [In..Out) · LIVE"
+        } else {
+            "LAST KEPT FRAME [In..Out)"
+        },
+        egui::FontId::proportional(12.0),
+        theme::TEXT_PRIMARY,
+    );
+    paint_frame_badge(
+        &painter,
+        left_pane.right() - 10.0,
+        left_pane.top() + 15.0,
+        tf.outgoing_type,
+    );
+    if left_active {
+        paint_video_in_rect(&painter, left_vid, gl_renderer, demo_frame);
+    } else {
+        paint_anchor_in_rect(
+            &painter,
+            left_vid,
+            tf.anchor_texture,
+            "Decoding outgoing frame...",
+        );
+    }
+    let out_frame = seconds_to_frame(tf.outgoing_sec, tf.fps);
+    let delta_str = if tf.delta_frames >= 0 {
+        format!("DELTA +{}f", tf.delta_frames)
+    } else {
+        format!("DELTA {}f", tf.delta_frames)
+    };
+    painter.text(
+        Pos2::new(left_pane.left() + 10.0, left_vid.bottom() + 16.0),
+        egui::Align2::LEFT_CENTER,
+        format!(
+            "{}   ·   Frame {}",
+            format_timecode(tf.outgoing_sec, true),
+            out_frame
+        ),
+        egui::FontId::monospace(12.5),
+        theme::TEXT_PRIMARY,
+    );
+    painter.text(
+        Pos2::new(left_pane.right() - 10.0, left_vid.bottom() + 16.0),
+        egui::Align2::RIGHT_CENTER,
+        delta_str,
+        egui::FontId::monospace(11.5),
+        theme::STATUS_TEAL_TEXT,
+    );
+    let left_status = if tf.outgoing_type == FrameType::I {
+        "Lossless Copy safe — exact keyframe boundary"
+    } else if tf.is_lossless_copy {
+        "Non-keyframe — Lossless Copy snaps start to preceding I-FRM"
+    } else {
+        "Smart Cut / Re-encode — frame-exact boundary"
+    };
+    painter.text(
+        Pos2::new(left_pane.left() + 10.0, left_vid.bottom() + 38.0),
+        egui::Align2::LEFT_CENTER,
+        left_status,
+        egui::FontId::proportional(11.5),
+        if tf.outgoing_type == FrameType::I {
+            theme::STATUS_TEAL_TEXT
+        } else {
+            theme::TEXT_SECONDARY
+        },
+    );
+
+    // Center red CUT divider seam
+    let seam_x = (left_pane.right() + right_pane.left()) * 0.5;
+    painter.line_segment(
+        [
+            Pos2::new(seam_x, panes_top),
+            Pos2::new(seam_x, panes_bottom),
+        ],
+        Stroke::new(2.0_f32, theme::PLAYHEAD),
+    );
+    let cut_badge = Rect::from_center_size(
+        Pos2::new(seam_x, (panes_top + panes_bottom) * 0.5),
+        Vec2::new(34.0, 20.0),
+    );
+    painter.rect_filled(
+        cut_badge,
+        CornerRadius::same(theme::RADIUS_SM),
+        theme::CUT_DANGER_FILL,
+    );
+    painter.text(
+        cut_badge.center(),
+        egui::Align2::CENTER_CENTER,
+        "CUT",
+        egui::FontId::monospace(10.5),
+        theme::TEXT_PRIMARY,
+    );
+
+    // Paint Right Pane (FIRST EXCLUDED / NEXT FRAME +1f)
+    let right_active = tf.active_side == TrimFocusSide::Incoming;
+    let right_border = if right_active {
+        Stroke::new(2.0_f32, theme::PLAYHEAD)
+    } else {
+        Stroke::new(1.0_f32, theme::CUT_DANGER)
+    };
+    painter.rect_filled(
+        right_pane,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::BG_TIMELINE_RULER,
+    );
+    painter.rect_stroke(
+        right_pane,
+        CornerRadius::same(theme::RADIUS_MD),
+        right_border,
+        egui::StrokeKind::Inside,
+    );
+    let right_vid = Rect::from_min_max(
+        Pos2::new(right_pane.left() + 8.0, right_pane.top() + header_h),
+        Pos2::new(
+            right_pane.right() - 8.0,
+            (right_pane.bottom() - footer_h).max(right_pane.top() + header_h + 40.0),
+        ),
+    );
+    painter.text(
+        Pos2::new(right_pane.left() + 10.0, right_pane.top() + 15.0),
+        egui::Align2::LEFT_CENTER,
+        if right_active {
+            "FIRST EXCLUDED / NEXT FRAME (+1f) · LIVE"
+        } else {
+            "FIRST EXCLUDED / NEXT FRAME (+1f)"
+        },
+        egui::FontId::proportional(12.0),
+        Color32::from_rgb(255, 138, 128),
+    );
+    paint_frame_badge(
+        &painter,
+        right_pane.right() - 10.0,
+        right_pane.top() + 15.0,
+        tf.incoming_type,
+    );
+    if right_active {
+        paint_video_in_rect(&painter, right_vid, gl_renderer, demo_frame);
+    } else {
+        paint_anchor_in_rect(
+            &painter,
+            right_vid,
+            tf.anchor_texture,
+            "Decoding next frame (+1f)...",
+        );
+    }
+    let in_frame = seconds_to_frame(tf.incoming_sec, tf.fps);
+    let dt_ms = ((tf.incoming_sec - tf.outgoing_sec).max(0.0) * 1000.0).round();
+    painter.text(
+        Pos2::new(right_pane.left() + 10.0, right_vid.bottom() + 16.0),
+        egui::Align2::LEFT_CENTER,
+        format!(
+            "{}   ·   Frame {}",
+            format_timecode(tf.incoming_sec, true),
+            in_frame
+        ),
+        egui::FontId::monospace(12.5),
+        theme::TEXT_PRIMARY,
+    );
+    painter.text(
+        Pos2::new(right_pane.right() - 10.0, right_vid.bottom() + 16.0),
+        egui::Align2::RIGHT_CENTER,
+        format!("+{dt_ms:.0} ms"),
+        egui::FontId::monospace(11.5),
+        theme::TEXT_SECONDARY,
+    );
+    let right_status = if let Some(next_kf) = tf.next_keyframe_sec {
+        let delta_kf = (next_kf - tf.outgoing_sec).max(0.0);
+        format!("Excluded bound [In, Out) · Next I-FRM in +{delta_kf:.2}s")
+    } else {
+        "Excluded bound [In, Out) · First frame after cut".to_string()
+    };
+    painter.text(
+        Pos2::new(right_pane.left() + 10.0, right_vid.bottom() + 38.0),
+        egui::Align2::LEFT_CENTER,
+        right_status,
+        egui::FontId::proportional(11.5),
+        theme::TEXT_SECONDARY,
+    );
+
+    // Interactive Cut Control Strip controls
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(strip_rect.shrink2(Vec2::new(10.0, 8.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let btn_h = theme::BTN_H_LG;
+
+            if theme::tooltip(
+                theme::tonal_button(ui, "-5f", btn_h),
+                "Step back 5 frames",
+                Some("Shift+,"),
+            )
+            .clicked()
+            {
+                action = ViewportAction::TrimNudge(-5);
+            }
+            if theme::tooltip(
+                theme::tonal_button(ui, "-1f", btn_h),
+                "Step back 1 frame",
+                Some(","),
+            )
+            .clicked()
+            {
+                action = ViewportAction::TrimNudge(-1);
+            }
+
+            let play_lbl = if tf.play_around_active {
+                "Stop Loop"
+            } else {
+                "Play Around (2s · Loop)"
+            };
+            if theme::tooltip(
+                theme::icon_label_button_h(
+                    ui,
+                    if tf.play_around_active {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    },
+                    play_lbl,
+                    btn_h,
+                    tf.play_around_active,
+                    true,
+                    true,
+                ),
+                "Loop 2s before and 2s after the cut with 0.4s intermission",
+                Some("Shift+K / Space"),
+            )
+            .clicked()
+            {
+                action = ViewportAction::PlayAroundCut;
+            }
+
+            if theme::tooltip(
+                theme::tonal_button(ui, "+1f", btn_h),
+                "Step forward 1 frame",
+                Some("."),
+            )
+            .clicked()
+            {
+                action = ViewportAction::TrimNudge(1);
+            }
+            if theme::tooltip(
+                theme::tonal_button(ui, "+5f", btn_h),
+                "Step forward 5 frames",
+                Some("Shift+."),
+            )
+            .clicked()
+            {
+                action = ViewportAction::TrimNudge(5);
+            }
+
+            theme::divider_v(ui, btn_h);
+
+            if theme::tooltip(
+                theme::segmented_pill_button(ui, "Snap to I-FRM", tf.snap_enabled, btn_h),
+                "Jump to nearest keyframe (I-FRM)",
+                Some("Alt+Left/Right"),
+            )
+            .clicked()
+            {
+                action = ViewportAction::SnapToKeyframe;
+            }
+
+            if theme::tooltip(
+                theme::tonal_button(ui, "Flip Side", btn_h),
+                "Switch live playback between Outgoing and Incoming frame",
+                Some("U"),
+            )
+            .clicked()
+            {
+                action = ViewportAction::FlipTrimSide;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::tooltip(
+                    theme::tonal_button(ui, "Done", btn_h),
+                    "Exit 2-Up Trim Focus",
+                    Some("T / Esc"),
+                )
+                .clicked()
+                {
+                    action = ViewportAction::ExitTrimFocus;
+                }
+            });
+        },
+    );
+
+    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -24,6 +560,7 @@ pub fn show_viewport(
     demo_frame: Option<&egui::TextureHandle>,
     pending_in: Option<f64>,
     is_dragging_file: bool,
+    trim_focus: Option<&TrimFocusView<'_>>,
 ) -> ViewportAction {
     let available = ui.available_rect_before_wrap();
     let painter = ui.painter_at(available);
@@ -127,43 +664,12 @@ pub fn show_viewport(
         return action;
     }
 
-    // If running in synthetic demo mode (`vmax-cut-shots`), render the deterministic 16:9 preview texture.
-    if let Some(demo_tex) = demo_frame {
-        let aspect = 16.0_f32 / 9.0_f32;
-        let avail_w = available.width().max(16.0);
-        let avail_h = available.height().max(16.0);
-        let (draw_w, draw_h) = if avail_w / avail_h > aspect {
-            (avail_h * aspect, avail_h)
-        } else {
-            (avail_w, avail_w / aspect)
-        };
-        let draw_rect = Rect::from_center_size(available.center(), Vec2::new(draw_w, draw_h));
-        painter.image(
-            demo_tex.id(),
-            draw_rect,
-            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    } else if let Some(renderer) = gl_renderer {
-        let renderer_cb = Arc::clone(renderer);
-        let cb = egui::PaintCallback {
-            rect: available,
-            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                if let Ok(mut guard) = renderer_cb.lock() {
-                    let vp = info.viewport_in_pixels();
-                    guard.render_and_blit(
-                        painter.gl(),
-                        vp.left_px,
-                        vp.from_bottom_px,
-                        vp.width_px,
-                        vp.height_px,
-                        false,
-                    );
-                }
-            })),
-        };
-        painter.add(cb);
+    // Layout A: Contextual 2-Up Trim & Split Viewer when Trim Focus is active
+    if let Some(tf) = trim_focus {
+        return show_trim_focus_2up(ui, available, gl_renderer, demo_frame, tf);
     }
+
+    paint_video_in_rect(&painter, available, gl_renderer, demo_frame);
 
     // Floating zero-shift Marking HUD overlay anchored inside bottom-center of video frame
     if let Some(in_sec) = pending_in {

@@ -27,6 +27,17 @@ pub enum WorkerMessage {
     KeyframeWindowLoaded {
         generation: MediaGenerationId,
     },
+    FrameWindowLoaded {
+        generation: MediaGenerationId,
+        frames: Vec<probe::FrameMeta>,
+    },
+    AnchorFrameLoaded {
+        generation: MediaGenerationId,
+        pts_sec: f64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     ExportProgress {
         fraction: f32,
         status: String,

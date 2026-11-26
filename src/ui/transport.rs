@@ -12,6 +12,7 @@ use egui::{Pos2, Rect, Vec2};
 
 use crate::core::models::{CutMode, MediaInfo};
 use crate::core::timecode::{format_timecode, seconds_to_frame};
+use crate::engine::probe::FrameType;
 use crate::player::mpv_engine::PlaybackSnapshot;
 use crate::theme::{self, Icon};
 use crate::ui::shortcuts::ShortcutAction;
@@ -37,6 +38,8 @@ pub struct TransportView<'a> {
     pub can_split: bool,
     pub can_merge: bool,
     pub join_has_gap: bool,
+    pub trim_focus_active: bool,
+    pub current_frame_type: FrameType,
 }
 
 /// Typed actions emitted by the Viewport Player Strip and Lean Edit Dock.
@@ -121,44 +124,64 @@ pub fn show_viewport_player_strip(
                     frame_w,
                     row_h,
                 );
-                if view.has_media && view.on_keyframe {
+                if view.has_media
+                    && (view.on_keyframe || view.current_frame_type != FrameType::Unknown)
+                {
+                    let (badge_txt, badge_col, badge_w, badge_tip) = match view.current_frame_type {
+                        FrameType::I => (
+                            "I-FRM",
+                            theme::KEYFRAME,
+                            46.0_f32,
+                            "Intra keyframe (I-FRM) — exact Lossless Copy cut boundary",
+                        ),
+                        FrameType::P => (
+                            "P-FRM",
+                            theme::CHAPTER_AMBER,
+                            46.0_f32,
+                            "Predicted frame (P-FRM) — Lossless Copy snaps to preceding I-FRM; Smart Cut re-encodes edge GOP",
+                        ),
+                        FrameType::B => (
+                            "B-FRM",
+                            theme::TEXT_SECONDARY,
+                            46.0_f32,
+                            "Bi-directional frame (B-FRM) — Lossless Copy snaps to preceding I-FRM; Smart Cut re-encodes edge GOP",
+                        ),
+                        FrameType::Unknown => (
+                            "KF",
+                            theme::KEYFRAME,
+                            26.0_f32,
+                            "Playhead is on a keyframe (ideal start for Lossless Copy)",
+                        ),
+                    };
                     let (kf_rect, kf_resp) =
-                        ui.allocate_exact_size(Vec2::new(26.0, row_h), egui::Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(badge_w, row_h), egui::Sense::hover());
                     ui.painter().rect_filled(
                         kf_rect,
                         egui::CornerRadius::same(theme::RADIUS_SM),
                         egui::Color32::from_rgba_unmultiplied(
-                            theme::KEYFRAME.r(),
-                            theme::KEYFRAME.g(),
-                            theme::KEYFRAME.b(),
+                            badge_col.r(),
+                            badge_col.g(),
+                            badge_col.b(),
                             36,
                         ),
                     );
                     ui.painter().rect_stroke(
                         kf_rect,
                         egui::CornerRadius::same(theme::RADIUS_SM),
-                        egui::Stroke::new(1.0_f32, theme::KEYFRAME),
+                        egui::Stroke::new(1.0_f32, badge_col),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().text(
                         kf_rect.center(),
                         egui::Align2::CENTER_CENTER,
-                        "KF",
+                        badge_txt,
                         egui::FontId::monospace(10.0),
-                        theme::KEYFRAME,
+                        badge_col,
                     );
                     kf_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Label,
-                            true,
-                            "Playhead is on a keyframe",
-                        )
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, badge_tip)
                     });
-                    theme::tooltip(
-                        kf_resp,
-                        "Playhead is on a keyframe (ideal start for Lossless Copy)",
-                        None,
-                    );
+                    theme::tooltip(kf_resp, badge_tip, None);
                 }
             }
         },
@@ -481,7 +504,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
     let row_h = theme::BTN_H_LG; // 28 px flush Option B controls
 
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
-    let center_cluster_w = 268.0_f32;
+    let center_cluster_w = 358.0_f32;
     let wing_w = ((total_w - center_cluster_w) * 0.5).max(160.0);
 
     let left_rect = Rect::from_min_size(bar_rect.min, Vec2::new(wing_w, row_h));
@@ -594,6 +617,25 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             }
 
             theme::divider_v(ui, row_h);
+
+            let trim_r = theme::icon_label_button_h(
+                ui,
+                Icon::Split,
+                "Trim Focus",
+                row_h,
+                view.trim_focus_active,
+                false,
+                has_media,
+            );
+            if theme::tooltip(
+                trim_r,
+                "Toggle 2-Up Outgoing/Incoming Trim Focus viewer",
+                Some("T"),
+            )
+            .clicked()
+            {
+                actions.push(TransportAction::Shortcut(ShortcutAction::ToggleTrimFocus));
+            }
 
             let preview_lbl = if view.preview_active {
                 "Previewing"

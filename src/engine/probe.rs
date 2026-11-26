@@ -404,3 +404,146 @@ pub fn detect_black_bars_cancellable(
         .max_by_key(|(_, c)| *c)
         .map(|(rect, _)| rect))
 }
+
+/// Decoded video picture type (`I` keyframe, `P` predicted, `B` bi-directional).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameType {
+    I,
+    P,
+    B,
+    #[default]
+    Unknown,
+}
+
+impl FrameType {
+    pub fn from_pict_str(s: &str) -> Self {
+        match s.trim().chars().next().map(|c| c.to_ascii_uppercase()) {
+            Some('I') => Self::I,
+            Some('P') => Self::P,
+            Some('B') => Self::B,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::I => "I-FRM",
+            Self::P => "P-FRM",
+            Self::B => "B-FRM",
+            Self::Unknown => "FRM",
+        }
+    }
+}
+
+/// Exact per-frame metadata decoded from a narrow ADR-0004 local GOP window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameMeta {
+    pub pts_sec: f64,
+    pub is_keyframe: bool,
+    pub pict_type: FrameType,
+}
+
+/// Parse `ffprobe -show_entries frame=pts_time,key_frame,pict_type -of csv=p=0` output.
+pub fn parse_frame_window_csv(csv: &str) -> Vec<FrameMeta> {
+    let mut frames = Vec::new();
+    for line in csv.lines() {
+        let mut parts = line.split(',');
+        let pts_str = parts.next().unwrap_or("").trim();
+        let kf_str = parts.next().unwrap_or("").trim();
+        let pict_str = parts.next().unwrap_or("").trim();
+        let Ok(pts_sec) = pts_str.parse::<f64>() else {
+            continue;
+        };
+        if !pts_sec.is_finite() || pts_sec < 0.0 {
+            continue;
+        }
+        let pict_type = FrameType::from_pict_str(pict_str);
+        let is_keyframe = kf_str == "1" || pict_type == FrameType::I;
+        frames.push(FrameMeta {
+            pts_sec,
+            is_keyframe,
+            pict_type,
+        });
+    }
+    frames.sort_by(|a, b| a.pts_sec.total_cmp(&b.pts_sec));
+    frames.dedup_by(|a, b| (a.pts_sec - b.pts_sec).abs() < 1e-4);
+    frames
+}
+
+/// On-demand local GOP frame-type query around `center_sec` (max ~48 frames, ADR-0004 compliant).
+pub fn query_local_frame_window_cancellable(
+    path: &Path,
+    center_sec: f64,
+    cancel: &AtomicBool,
+) -> Result<Vec<FrameMeta>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Frame metadata query canceled.".to_string());
+    }
+    let ffprobe = resolve_ffprobe();
+    let start = (center_sec - 0.5).max(0.0);
+    let interval = format!("{start:.3}%+#48");
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-read_intervals".to_string(),
+        interval,
+        "-select_streams".to_string(),
+        "v:0".to_string(),
+        "-show_entries".to_string(),
+        "frame=pts_time,key_frame,pict_type".to_string(),
+        "-of".to_string(),
+        "csv=p=0".to_string(),
+        path.to_string_lossy().into_owned(),
+    ];
+    let out = run_cancellable_command(&ffprobe, &args, cancel, "Frame metadata query canceled.")?;
+    if !out.status.success() {
+        return Err("Could not read local frame metadata.".to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(parse_frame_window_csv(&text))
+}
+
+/// Decode a single aspect-preserving RGBA preview frame at `pts_sec` via `ffmpeg` for the
+/// stationary side of the 2-Up Trim & Split viewer.
+pub fn extract_single_frame_rgba_cancellable(
+    path: &Path,
+    pts_sec: f64,
+    max_width: u32,
+    cancel: &AtomicBool,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Anchor frame decode canceled.".to_string());
+    }
+    let ffmpeg = resolve_ffmpeg();
+    let t = pts_sec.max(0.0);
+    let w = max_width.clamp(160, 960);
+    let scale_filter = format!("scale='min({w},iw)':-2");
+    let args = vec![
+        "-v".to_string(),
+        "error".to_string(),
+        "-ss".to_string(),
+        format!("{t:.6}"),
+        "-i".to_string(),
+        path.to_string_lossy().into_owned(),
+        "-frames:v".to_string(),
+        "1".to_string(),
+        "-vf".to_string(),
+        scale_filter,
+        "-an".to_string(),
+        "-sn".to_string(),
+        "-f".to_string(),
+        "image2pipe".to_string(),
+        "-vcodec".to_string(),
+        "png".to_string(),
+        "pipe:1".to_string(),
+    ];
+    let out = run_cancellable_command(&ffmpeg, &args, cancel, "Anchor frame decode canceled.")?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("Could not decode adjacent preview frame.".to_string());
+    }
+    let img = image::load_from_memory(&out.stdout)
+        .map_err(|e| format!("Failed to decode preview frame PNG: {e}"))?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Ok((width, height, img.into_raw()))
+}

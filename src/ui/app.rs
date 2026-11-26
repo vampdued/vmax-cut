@@ -19,6 +19,7 @@ use crate::core::timecode::{
     KeyframeIndex, clamp_time, format_timecode, shuttle_faster_speed, shuttle_slower_speed,
 };
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
+use crate::engine::probe::{FrameMeta, FrameType};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
 };
@@ -38,7 +39,16 @@ use crate::ui::top_bar::{TopBarAction, TopBarView, show_top_bar};
 use crate::ui::transport::{
     TransportAction, TransportView, show_lean_edit_dock, show_viewport_player_strip,
 };
-use crate::ui::viewport::{ViewportAction, show_viewport};
+use crate::ui::viewport::{TrimFocusSide, TrimFocusView, ViewportAction, show_viewport};
+
+/// Avid/Premiere-style Play-Around loop: plays `[cut - pre .. cut + post]` with a brief
+/// intermission pause between loops so the eye and ear reset across the splice.
+struct PlayAroundLoop {
+    cut_sec: f64,
+    pre_sec: f64,
+    post_sec: f64,
+    intermission_until: Option<Instant>,
+}
 
 pub struct VmaxCutApp {
     settings: AppSettings,
@@ -78,6 +88,14 @@ pub struct VmaxCutApp {
     status_toast_at: Option<Instant>,
     engine_error: Option<String>,
     initial_path: Option<PathBuf>,
+    trim_focus_active: bool,
+    trim_focus_side: TrimFocusSide,
+    trim_focus_origin_sec: f64,
+    local_frames: Vec<FrameMeta>,
+    last_frame_window_sec: Option<f64>,
+    anchor_texture: Option<egui::TextureHandle>,
+    last_anchor_req_sec: Option<f64>,
+    play_around: Option<PlayAroundLoop>,
 }
 
 impl VmaxCutApp {
@@ -159,6 +177,14 @@ impl VmaxCutApp {
             status_toast_at: initial_toast_at,
             engine_error,
             initial_path,
+            trim_focus_active: false,
+            trim_focus_side: TrimFocusSide::Outgoing,
+            trim_focus_origin_sec: 0.0,
+            local_frames: Vec::new(),
+            last_frame_window_sec: None,
+            anchor_texture: None,
+            last_anchor_req_sec: None,
+            play_around: None,
         }
     }
 
@@ -262,6 +288,128 @@ impl VmaxCutApp {
             .request_keyframe_window(path, req_start, req_end, ctx.clone());
     }
 
+    fn active_fps(&self) -> f64 {
+        self.media
+            .as_ref()
+            .map(|m| m.avg_fps)
+            .filter(|&f| f.is_finite() && f > 0.0)
+            .unwrap_or_else(|| self.playback.fps.max(24.0))
+    }
+
+    fn lookup_frame_type(&self, sec: f64, fps: f64) -> FrameType {
+        let tol = (0.65 / fps.max(1.0)).max(0.025);
+        if let Some(meta) = self
+            .local_frames
+            .iter()
+            .min_by(|a, b| (a.pts_sec - sec).abs().total_cmp(&(b.pts_sec - sec).abs()))
+            && (meta.pts_sec - sec).abs() <= tol
+        {
+            return meta.pict_type;
+        }
+        if self
+            .keyframe_index
+            .is_on_keyframe(sec, self.media_keyframes_fallback())
+        {
+            return FrameType::I;
+        }
+        FrameType::Unknown
+    }
+
+    fn maybe_refresh_precision_data(&mut self, ctx: &egui::Context, effective_t: f64, fps: f64) {
+        let Some(path) = self.current_video_path.clone() else {
+            return;
+        };
+        if !self.trim_focus_active && !self.playback.paused {
+            return;
+        }
+        let need_window = self
+            .last_frame_window_sec
+            .is_none_or(|prev| (prev - effective_t).abs() > 0.35);
+        if need_window {
+            self.last_frame_window_sec = Some(effective_t);
+            self.coordinator
+                .request_local_frame_window(path.clone(), effective_t, ctx.clone());
+        }
+        if self.trim_focus_active {
+            let frame_step = 1.0 / fps.max(1.0);
+            let dur = self.duration();
+            let anchor_pts = match self.trim_focus_side {
+                TrimFocusSide::Outgoing => (effective_t + frame_step).min(dur.max(effective_t)),
+                TrimFocusSide::Incoming => (effective_t - frame_step).max(0.0),
+            };
+            let need_anchor = self
+                .last_anchor_req_sec
+                .is_none_or(|prev| (prev - anchor_pts).abs() > 0.004);
+            if need_anchor {
+                self.last_anchor_req_sec = Some(anchor_pts);
+                self.coordinator
+                    .request_anchor_frame(path, anchor_pts, 640, ctx.clone());
+            }
+        }
+    }
+
+    fn toggle_play_around(&mut self, cut_sec: f64) {
+        if self.play_around.is_some() {
+            self.play_around = None;
+            if let Some(mpv) = self.mpv.as_mut() {
+                mpv.set_paused(true);
+            }
+            self.set_status_toast("Play Around stopped");
+            return;
+        }
+        self.session.clear_playback_queue();
+        let pre = 2.0;
+        let start = (cut_sec - pre).max(0.0);
+        self.play_around = Some(PlayAroundLoop {
+            cut_sec,
+            pre_sec: pre,
+            post_sec: 2.0,
+            intermission_until: None,
+        });
+        if let Some(mpv) = self.mpv.as_mut() {
+            mpv.seek_exact(start);
+            mpv.set_paused(false);
+        }
+        self.set_status_toast("Play Around loop (2s pre/post · 0.4s pause)");
+    }
+
+    fn tick_play_around(&mut self, ctx: &egui::Context) {
+        let dur = self.duration();
+        let Some(loop_state) = self.play_around.as_mut() else {
+            return;
+        };
+        if let Some(until) = loop_state.intermission_until {
+            if Instant::now() >= until {
+                let start = (loop_state.cut_sec - loop_state.pre_sec).max(0.0);
+                loop_state.intermission_until = None;
+                if let Some(mpv) = self.mpv.as_mut() {
+                    mpv.seek_exact(start);
+                    mpv.set_paused(false);
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
+            return;
+        }
+        let end = (loop_state.cut_sec + loop_state.post_sec).min(dur.max(loop_state.cut_sec));
+        if self.playback.time_pos >= end - 0.02 || (dur > 0.0 && self.playback.time_pos >= dur - 0.05) {
+            loop_state.intermission_until = Some(Instant::now() + Duration::from_millis(400));
+            if let Some(mpv) = self.mpv.as_mut() {
+                mpv.set_paused(true);
+            }
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+    }
+
+    fn nudge_frames(&mut self, delta_frames: i32) {
+        self.play_around = None;
+        let fps = self.active_fps();
+        let dur = self.duration();
+        let effective_t = self.timeline.effective_time(self.playback.time_pos);
+        let target = clamp_time(effective_t + f64::from(delta_frames) / fps, dur);
+        self.seek_manual_exact(target, true);
+    }
+
     fn build_transport_view(
         &self,
         has_media: bool,
@@ -295,6 +443,8 @@ impl VmaxCutApp {
             can_split: has_media && self.session.can_split_at(effective_t, duration),
             can_merge: self.session.selected_count() >= 2,
             join_has_gap: self.session.selected_join_has_gap(),
+            trim_focus_active: self.trim_focus_active,
+            current_frame_type: self.lookup_frame_type(effective_t, fps),
         }
     }
 
@@ -344,6 +494,12 @@ impl VmaxCutApp {
         self.media = None;
         self.keyframe_index.clear();
         self.last_kf_window_req = None;
+        self.trim_focus_active = false;
+        self.local_frames.clear();
+        self.last_frame_window_sec = None;
+        self.anchor_texture = None;
+        self.last_anchor_req_sec = None;
+        self.play_around = None;
         self.playback = PlaybackSnapshot::default();
         self.selected_audio_track = None;
         self.selected_sub_track = None;
@@ -430,7 +586,7 @@ impl VmaxCutApp {
         }
     }
 
-    fn drain_coordinator_events(&mut self) {
+    fn drain_coordinator_events(&mut self, ctx: &egui::Context) {
         for event in self.coordinator.poll() {
             match event {
                 CoordinatorEvent::ProbeLoaded(info) => {
@@ -471,6 +627,30 @@ impl VmaxCutApp {
                 CoordinatorEvent::KeyframeWindowLoaded => {
                     self.keyframe_index
                         .replace(self.coordinator.cached_keyframes_snapshot());
+                }
+                CoordinatorEvent::FrameWindowLoaded(frames) => {
+                    self.local_frames = frames;
+                }
+                CoordinatorEvent::AnchorFrameLoaded {
+                    pts_sec: _,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if width > 0
+                        && height > 0
+                        && rgba.len() == (width as usize) * (height as usize) * 4
+                    {
+                        let ci = ColorImage::from_rgba_unmultiplied(
+                            [width as usize, height as usize],
+                            &rgba,
+                        );
+                        self.anchor_texture = Some(ctx.load_texture(
+                            "vmax_trim_anchor",
+                            ci,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
                 }
                 CoordinatorEvent::ExportProgress { fraction, status } => {
                     self.progress_modal.fraction = fraction;
@@ -565,6 +745,12 @@ impl VmaxCutApp {
         let dur = self.duration();
         match action {
             ShortcutAction::TogglePlay => {
+                if self.trim_focus_active {
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    self.toggle_play_around(effective_t);
+                    return;
+                }
+                self.play_around = None;
                 self.session.clear_playback_queue();
                 if let Some(mpv) = self.mpv.as_mut() {
                     let was_paused = self.playback.paused;
@@ -576,7 +762,47 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::StepBackward => self.step_manual_frame(false),
-            ShortcutAction::StepForward => self.step_manual_frame(true),
+            ShortcutAction::StepForward => {
+                self.play_around = None;
+                self.step_manual_frame(true);
+            }
+            ShortcutAction::StepBackward5 => self.nudge_frames(-5),
+            ShortcutAction::StepForward5 => self.nudge_frames(5),
+            ShortcutAction::ToggleTrimFocus => {
+                if self.media.is_some() {
+                    self.trim_focus_active = !self.trim_focus_active;
+                    self.play_around = None;
+                    if self.trim_focus_active {
+                        let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                        self.trim_focus_origin_sec = effective_t;
+                        self.trim_focus_side = TrimFocusSide::Outgoing;
+                        self.last_anchor_req_sec = None;
+                        if let Some(mpv) = self.mpv.as_mut() {
+                            mpv.set_paused(true);
+                        }
+                        self.set_status_toast(
+                            "2-Up Trim Focus active (U flip, Shift+K / Space Play Around, Esc exit)",
+                        );
+                    } else {
+                        self.set_status_toast("Exited Trim Focus");
+                    }
+                }
+            }
+            ShortcutAction::FlipTrimSide => {
+                if self.trim_focus_active {
+                    self.trim_focus_side = match self.trim_focus_side {
+                        TrimFocusSide::Outgoing => TrimFocusSide::Incoming,
+                        TrimFocusSide::Incoming => TrimFocusSide::Outgoing,
+                    };
+                    self.last_anchor_req_sec = None;
+                }
+            }
+            ShortcutAction::PlayAroundCut => {
+                if self.media.is_some() {
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    self.toggle_play_around(effective_t);
+                }
+            }
             ShortcutAction::SeekRelative(delta) => self.seek_manual_relative(f64::from(delta)),
             ShortcutAction::JumpStart => self.seek_manual_exact(0.0, true),
             ShortcutAction::JumpEnd => self.seek_manual_exact(dur, true),
@@ -619,7 +845,15 @@ impl VmaxCutApp {
                     self.set_status_toast(err);
                 }
             }
-            ShortcutAction::CancelIn => self.session.cancel_pending_in(),
+            ShortcutAction::CancelIn => {
+                if self.session.pending_in().is_some() {
+                    self.session.cancel_pending_in();
+                } else if self.trim_focus_active {
+                    self.trim_focus_active = false;
+                    self.play_around = None;
+                    self.set_status_toast("Exited Trim Focus");
+                }
+            }
             ShortcutAction::SplitAtPlayhead => self.split_selected(),
             ShortcutAction::MergeSelected => self.merge_selected(),
             ShortcutAction::DeleteSelected => self.delete_selected(),
@@ -1228,7 +1462,7 @@ impl eframe::App for VmaxCutApp {
             self.open_path(ctx, p);
         }
 
-        self.drain_coordinator_events();
+        self.drain_coordinator_events(ctx);
 
         if self.demo_frame.is_none()
             && let Some(mpv) = self.mpv.as_mut()
@@ -1240,6 +1474,10 @@ impl eframe::App for VmaxCutApp {
             }
         }
         self.tick_playback_queue();
+        self.tick_play_around(ctx);
+        let cur_fps = self.active_fps();
+        let cur_eff = self.timeline.effective_time(self.playback.time_pos);
+        self.maybe_refresh_precision_data(ctx, cur_eff, cur_fps);
 
         // Drag-and-drop source video or project JSON
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -1553,6 +1791,47 @@ impl eframe::App for VmaxCutApp {
                 }
 
                 let is_hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+                let frame_step = 1.0 / fps.max(1.0);
+                let (outgoing_sec, incoming_sec) = match self.trim_focus_side {
+                    TrimFocusSide::Outgoing => (
+                        effective_t,
+                        (effective_t + frame_step).min(dur.max(effective_t)),
+                    ),
+                    TrimFocusSide::Incoming => ((effective_t - frame_step).max(0.0), effective_t),
+                };
+                let delta_frames = ((effective_t - self.trim_focus_origin_sec) * fps).round() as i64;
+                let trim_context_label = if let Some(uid) = self.session.first_selected_uid()
+                    && let Some(seg) = self.session.get_segment(uid)
+                {
+                    format!("2-UP TRIM FOCUS · {}", seg.name)
+                } else {
+                    "2-UP TRIM FOCUS · PLAYHEAD CUT".to_string()
+                };
+                let next_kf_sec = self
+                    .local_frames
+                    .iter()
+                    .find(|f| f.is_keyframe && f.pts_sec > outgoing_sec + 0.005)
+                    .map(|f| f.pts_sec);
+                let trim_view = if self.trim_focus_active && has_media {
+                    Some(TrimFocusView {
+                        active_side: self.trim_focus_side,
+                        context_label: &trim_context_label,
+                        outgoing_sec,
+                        incoming_sec,
+                        fps,
+                        delta_frames,
+                        outgoing_type: self.lookup_frame_type(outgoing_sec, fps),
+                        incoming_type: self.lookup_frame_type(incoming_sec, fps),
+                        is_lossless_copy: self.export_modal.video_mode
+                            == crate::core::models::ExportMode::Copy,
+                        snap_enabled: self.settings.snap_keyframes,
+                        play_around_active: self.play_around.is_some(),
+                        anchor_texture: self.anchor_texture.as_ref(),
+                        next_keyframe_sec: next_kf_sec,
+                    })
+                } else {
+                    None
+                };
                 match show_viewport(
                     ui,
                     has_media,
@@ -1561,14 +1840,29 @@ impl eframe::App for VmaxCutApp {
                     self.demo_frame.as_ref(),
                     self.session.pending_in(),
                     is_hovering_files,
+                    trim_view.as_ref(),
                 ) {
                     ViewportAction::OpenVideoDialog => {
                         if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            self.open_path(ctx, path);
+                            self.request_open_path(ctx, path);
                         }
                     }
                     ViewportAction::TogglePlay => {
                         self.handle_shortcut(ctx, ShortcutAction::TogglePlay);
+                    }
+                    ViewportAction::TrimNudge(n) => self.nudge_frames(n),
+                    ViewportAction::PlayAroundCut => {
+                        self.handle_shortcut(ctx, ShortcutAction::PlayAroundCut);
+                    }
+                    ViewportAction::SnapToKeyframe => {
+                        self.handle_shortcut(ctx, ShortcutAction::PrevKeyframe);
+                    }
+                    ViewportAction::FlipTrimSide => {
+                        self.handle_shortcut(ctx, ShortcutAction::FlipTrimSide);
+                    }
+                    ViewportAction::ExitTrimFocus => {
+                        self.trim_focus_active = false;
+                        self.play_around = None;
                     }
                     ViewportAction::None => {}
                 }

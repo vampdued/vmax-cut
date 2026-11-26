@@ -11,7 +11,10 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use crate::core::models::{ExportJobConfig, MediaGenerationId, MediaInfo};
 use crate::engine::WorkerMessage;
 use crate::engine::export_runner::spawn_export_worker;
-use crate::engine::probe::{query_keyframes_near_cancellable, spawn_probe_worker};
+use crate::engine::probe::{
+    FrameMeta, extract_single_frame_rgba_cancellable, query_keyframes_near_cancellable,
+    query_local_frame_window_cancellable, spawn_probe_worker,
+};
 
 /// Generation-verified events delivered from `MediaCoordinator::poll` to the UI shell.
 #[derive(Debug)]
@@ -20,6 +23,13 @@ pub enum CoordinatorEvent {
     ProbeFailed(String),
     KeyframeStepped(f64),
     KeyframeWindowLoaded,
+    FrameWindowLoaded(Vec<FrameMeta>),
+    AnchorFrameLoaded {
+        pts_sec: f64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     ExportProgress { fraction: f32, status: String },
     ExportFinished(Result<Vec<PathBuf>, String>),
 }
@@ -76,6 +86,8 @@ pub struct MediaCoordinator {
     media_cancel: Arc<AtomicBool>,
     keyframe_cancel: Mutex<Arc<AtomicBool>>,
     window_cancel: Mutex<Arc<AtomicBool>>,
+    frame_window_cancel: Mutex<Arc<AtomicBool>>,
+    anchor_frame_cancel: Mutex<Arc<AtomicBool>>,
     keyframe_cache: Arc<Mutex<KeyframeWindowCache>>,
     export_cancel: Arc<AtomicBool>,
     worker_tx: Sender<WorkerMessage>,
@@ -96,6 +108,8 @@ impl MediaCoordinator {
             media_cancel: Arc::new(AtomicBool::new(false)),
             keyframe_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             window_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            frame_window_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            anchor_frame_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             keyframe_cache: Arc::new(Mutex::new(KeyframeWindowCache::default())),
             export_cancel: Arc::new(AtomicBool::new(false)),
             worker_tx,
@@ -117,6 +131,14 @@ impl MediaCoordinator {
         if let Ok(mut win_cancel) = self.window_cancel.lock() {
             win_cancel.store(true, Ordering::Release);
             *win_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut fw_cancel) = self.frame_window_cancel.lock() {
+            fw_cancel.store(true, Ordering::Release);
+            *fw_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut af_cancel) = self.anchor_frame_cancel.lock() {
+            af_cancel.store(true, Ordering::Release);
+            *af_cancel = Arc::new(AtomicBool::new(false));
         }
         if let Ok(mut cache) = self.keyframe_cache.lock() {
             cache.clear();
@@ -263,6 +285,72 @@ impl MediaCoordinator {
         });
     }
 
+    /// Spawn a cancellable local GOP `I/P/B` frame metadata query around `center_sec`.
+    pub fn request_local_frame_window(
+        &self,
+        path: PathBuf,
+        center_sec: f64,
+        ctx: egui::Context,
+    ) {
+        let generation = self.generation;
+        let cancel = if let Ok(mut guard) = self.frame_window_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            let next = Arc::new(AtomicBool::new(false));
+            *guard = Arc::clone(&next);
+            next
+        } else {
+            Arc::clone(&self.media_cancel)
+        };
+        let media_cancel = Arc::clone(&self.media_cancel);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            if let Ok(frames) = query_local_frame_window_cancellable(&path, center_sec, &cancel)
+                && !cancel.load(Ordering::Acquire)
+                && !media_cancel.load(Ordering::Acquire)
+            {
+                let _ = tx.send(WorkerMessage::FrameWindowLoaded { generation, frames });
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Spawn a cancellable single-frame RGBA decode for the stationary side of the 2-Up viewer.
+    pub fn request_anchor_frame(
+        &self,
+        path: PathBuf,
+        pts_sec: f64,
+        max_width: u32,
+        ctx: egui::Context,
+    ) {
+        let generation = self.generation;
+        let cancel = if let Ok(mut guard) = self.anchor_frame_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            let next = Arc::new(AtomicBool::new(false));
+            *guard = Arc::clone(&next);
+            next
+        } else {
+            Arc::clone(&self.media_cancel)
+        };
+        let media_cancel = Arc::clone(&self.media_cancel);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            if let Ok((width, height, rgba)) =
+                extract_single_frame_rgba_cancellable(&path, pts_sec, max_width, &cancel)
+                && !cancel.load(Ordering::Acquire)
+                && !media_cancel.load(Ordering::Acquire)
+            {
+                let _ = tx.send(WorkerMessage::AnchorFrameLoaded {
+                    generation,
+                    pts_sec,
+                    width,
+                    height,
+                    rgba,
+                });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     /// Start a new background export job with a fresh cancellation token.
     pub fn start_export(&mut self, cfg: ExportJobConfig, ctx: egui::Context) {
         self.export_cancel = Arc::new(AtomicBool::new(false));
@@ -287,6 +375,12 @@ impl MediaCoordinator {
         }
         if let Ok(win_cancel) = self.window_cancel.lock() {
             win_cancel.store(true, Ordering::Release);
+        }
+        if let Ok(fw_cancel) = self.frame_window_cancel.lock() {
+            fw_cancel.store(true, Ordering::Release);
+        }
+        if let Ok(af_cancel) = self.anchor_frame_cancel.lock() {
+            af_cancel.store(true, Ordering::Release);
         }
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -319,6 +413,29 @@ impl MediaCoordinator {
                         continue;
                     }
                     events.push(CoordinatorEvent::KeyframeWindowLoaded);
+                }
+                WorkerMessage::FrameWindowLoaded { generation, frames } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::FrameWindowLoaded(frames));
+                }
+                WorkerMessage::AnchorFrameLoaded {
+                    generation,
+                    pts_sec,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::AnchorFrameLoaded {
+                        pts_sec,
+                        width,
+                        height,
+                        rgba,
+                    });
                 }
                 WorkerMessage::ExportProgress { fraction, status } => {
                     events.push(CoordinatorEvent::ExportProgress { fraction, status });
