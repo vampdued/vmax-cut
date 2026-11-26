@@ -498,6 +498,7 @@ pub fn show_export_dialog(
                 estimated_bytes,
                 24,
             );
+            let preview_ext = preview.extension;
             let preview_files = preview.files;
             let sample_out_name = preview_files
                 .first()

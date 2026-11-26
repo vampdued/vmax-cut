@@ -132,7 +132,7 @@ pub fn run_export_job_headless(
                 &job_progress,
             ),
             ExportMode::SmartCut => run_smart_cut_job(
-                smart_cut_bin.as_deref().expect("validated smart cut binary"),
+                smart_cut_bin.as_ref().expect("validated smart cut binary"),
                 cfg,
                 &job.output_path,
                 &job.ranges,

@@ -35,7 +35,7 @@ pub fn validate_smart_cut(cfg: &ExportJobConfig) -> Result<PathBuf, String> {
 /// or merged segment chapters are requested.
 #[allow(clippy::too_many_arguments)]
 pub fn run_smart_cut_job(
-    binary: &Path,
+    binary: &PathBuf,
     cfg: &ExportJobConfig,
     output_path: &Path,
     ranges: &[(f64, f64)],

@@ -1307,7 +1307,12 @@ impl eframe::App for VmaxCutApp {
                     .unwrap_or(&[]);
 
                 let snap_active = self.is_lossless_snap_active();
-                let kfs = self.effective_keyframes();
+                let media_kfs = self
+                    .media
+                    .as_ref()
+                    .map(|m| m.keyframes.as_slice())
+                    .unwrap_or(&[]);
+                let kfs = self.keyframe_index.effective(media_kfs);
                 let tl_actions = self.timeline.show(
                     ui,
                     dur,
