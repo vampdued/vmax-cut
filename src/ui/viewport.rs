@@ -33,6 +33,7 @@ pub struct TrimFocusView<'a> {
     pub play_around_active: bool,
     pub live_texture: Option<&'a egui::TextureHandle>,
     pub anchor_texture: Option<&'a egui::TextureHandle>,
+    pub anchor_gl_renderer: Option<&'a Arc<Mutex<MpvGlRenderer>>>,
     pub next_keyframe_sec: Option<f64>,
 }
 
@@ -280,6 +281,8 @@ fn show_trim_focus_2up(
         } else {
             paint_video_in_rect(&painter, left_vid, gl_renderer, demo_frame);
         }
+    } else if tf.anchor_gl_renderer.is_some() || demo_frame.is_some() {
+        paint_video_in_rect(&painter, left_vid, tf.anchor_gl_renderer, demo_frame);
     } else {
         paint_anchor_in_rect(
             &painter,
@@ -405,6 +408,8 @@ fn show_trim_focus_2up(
         } else {
             paint_video_in_rect(&painter, right_vid, gl_renderer, demo_frame);
         }
+    } else if tf.anchor_gl_renderer.is_some() || demo_frame.is_some() {
+        paint_video_in_rect(&painter, right_vid, tf.anchor_gl_renderer, demo_frame);
     } else {
         paint_anchor_in_rect(
             &painter,

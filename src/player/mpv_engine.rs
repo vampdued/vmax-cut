@@ -65,6 +65,7 @@ pub struct MpvEngine {
     awaiting_seek_restart: bool,
     seek_generation: u64,
     last_seek_sent: Instant,
+    hr_seek_framedrop: bool,
     last_error: Option<String>,
     cached_time_pos: f64,
     cached_dwidth: u32,
@@ -80,24 +81,50 @@ pub struct MpvEngine {
 
 impl MpvEngine {
     pub fn new() -> Result<Self, String> {
+        Self::init_with_mode(false)
+    }
+
+    /// Lightweight muted secondary decoder for lockstep 2-Up Trim Focus (zero audio/subtitle
+    /// overhead, shared GPU hardware decode via `hwdec=auto-copy`).
+    pub fn new_preview_only() -> Result<Self, String> {
+        Self::init_with_mode(true)
+    }
+
+    fn init_with_mode(preview_only: bool) -> Result<Self, String> {
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("vo", "libmpv")?;
-            let _ = init.set_option("hwdec", "auto-safe");
+            // `auto-copy` reliably engages NVDEC / D3D11VA inside embedded Windows OpenGL
+            // without failing WGL_NV_DX_interop2 and silently dropping to CPU decode.
+            let _ = init.set_option("hwdec", "auto-copy");
             let _ = init.set_option("vd-lavc-threads", "0");
             let _ = init.set_option("keepaspect", "yes");
             let _ = init.set_option("input-default-bindings", "no");
             let _ = init.set_option("osc", "no");
             let _ = init.set_option("keep-open", "yes");
-            // Accuracy-first exact seeks (never drop target frames) + 96 MiB RAM cache
             let _ = init.set_option("hr-seek", "yes");
-            let _ = init.set_option("hr-seek-framedrop", "no");
+            let _ = init.set_option(
+                "hr-seek-framedrop",
+                if preview_only { "yes" } else { "no" },
+            );
             let _ = init.set_option("cache", "yes");
-            let _ = init.set_option("demuxer-readahead-secs", "5");
-            let _ = init.set_option("demuxer-max-bytes", "48MiB");
-            let _ = init.set_option("demuxer-max-back-bytes", "48MiB");
-            // Standard 200 ms audio buffer & smooth VO pacing for A/V clock stability
-            let _ = init.set_option("audio-buffer", "0.2");
-            let _ = init.set_option("audio-pitch-correction", "yes");
+            let _ = init.set_option("demuxer-readahead-secs", if preview_only { "2" } else { "5" });
+            let _ = init.set_option(
+                "demuxer-max-bytes",
+                if preview_only { "24MiB" } else { "48MiB" },
+            );
+            let _ = init.set_option(
+                "demuxer-max-back-bytes",
+                if preview_only { "24MiB" } else { "48MiB" },
+            );
+            if preview_only {
+                let _ = init.set_option("aid", "no");
+                let _ = init.set_option("sid", "no");
+                let _ = init.set_option("ao", "null");
+            } else {
+                // Standard 200 ms audio buffer & smooth VO pacing for A/V clock stability
+                let _ = init.set_option("audio-buffer", "0.2");
+                let _ = init.set_option("audio-pitch-correction", "yes");
+            }
             let _ = init.set_option("video-latency-hacks", "no");
             let _ = init.set_option("config", "no");
             let shader_cache = crate::config::mpv_shader_cache_dir();
@@ -195,6 +222,7 @@ impl MpvEngine {
             awaiting_seek_restart: false,
             seek_generation: 0,
             last_seek_sent: Instant::now(),
+            hr_seek_framedrop: preview_only,
             last_error: None,
             cached_time_pos: 0.0,
             cached_dwidth: 0,
@@ -553,6 +581,7 @@ impl MpvEngine {
     }
 
     fn dispatch_back_step(&mut self) {
+        self.set_hr_seek_framedrop(false);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
         self.seek_generation = self.seek_generation.wrapping_add(1);
@@ -586,8 +615,16 @@ impl MpvEngine {
         }
     }
 
+    fn set_hr_seek_framedrop(&mut self, allow_drop: bool) {
+        if self.hr_seek_framedrop != allow_drop {
+            self.hr_seek_framedrop = allow_drop;
+            self.set_flag_async(c"hr-seek-framedrop", allow_drop);
+        }
+    }
+
     fn dispatch_scrub_seek(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        self.set_hr_seek_framedrop(true);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
         self.seek_generation = self.seek_generation.wrapping_add(1);
@@ -600,6 +637,7 @@ impl MpvEngine {
 
     fn dispatch_exact_seek_scrub(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        self.set_hr_seek_framedrop(true);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
         self.seek_generation = self.seek_generation.wrapping_add(1);
@@ -612,6 +650,7 @@ impl MpvEngine {
 
     fn dispatch_exact_seek(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        self.set_hr_seek_framedrop(false);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
         self.seek_generation = self.seek_generation.wrapping_add(1);
@@ -645,7 +684,7 @@ impl MpvEngine {
 
     /// Flush any pending scrub or exact seek when in-flight seek clears or hits safety timeout.
     pub fn flush_pending_scrub(&mut self) {
-        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(400) {
+        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(180) {
             self.seek_in_flight = false;
             self.awaiting_seek_restart = false;
         }

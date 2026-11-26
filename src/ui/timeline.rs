@@ -72,6 +72,8 @@ pub struct TimelineState {
     trim_origin_edge_sec: f64,
     trim_snapped_kf: Option<f64>,
     trim_hit_limit: bool,
+    last_drag_sample: Option<(f32, Instant)>,
+    drag_speed_fps: f64,
     saved_toggle_zoom: Option<f32>,
 }
 
@@ -93,6 +95,8 @@ impl Default for TimelineState {
             trim_origin_edge_sec: 0.0,
             trim_snapped_kf: None,
             trim_hit_limit: false,
+            last_drag_sample: None,
+            drag_speed_fps: 0.0,
             saved_toggle_zoom: None,
         }
     }
@@ -152,6 +156,10 @@ impl TimelineState {
             .clamp(0.0, max_scroll)
             .round();
         self.manual_pan_hold = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        !matches!(self.drag_mode, DragMode::None)
     }
 
     pub fn reset_zoom(&mut self) {
@@ -576,9 +584,9 @@ impl TimelineState {
                 0.05
             };
             let frames_per_px = if fps > 0.0 { sec_per_px * fps } else { 1.0 };
-            let zoomed_exact = frames_per_px <= 4.0;
+            let zoomed_tight = frames_per_px <= 0.5;
             let frame_min_dt = if fps > 0.0 { 0.45 / fps } else { 0.01 };
-            let detail_min_dt = if zoomed_exact {
+            let detail_min_dt = if zoomed_tight {
                 frame_min_dt
             } else {
                 sec_per_px.clamp(0.01, 0.05)
@@ -606,6 +614,8 @@ impl TimelineState {
                 self.scrub_dragged = false;
                 self.trim_snapped_kf = None;
                 self.trim_hit_limit = false;
+                self.last_drag_sample = Some((pos.x, Instant::now()));
+                self.drag_speed_fps = 0.0;
                 let hit_edge = match find_nearest_segment_edge(
                     pos,
                     lane_rect,
@@ -668,6 +678,17 @@ impl TimelineState {
             } else if resp.dragged()
                 && let Some(pos) = resp.interact_pointer_pos()
             {
+                let now = Instant::now();
+                if let Some((prev_x, prev_t)) = self.last_drag_sample {
+                    let dt = now.duration_since(prev_t).as_secs_f64().max(0.004);
+                    let dx = (pos.x - prev_x).abs();
+                    let inst_fps = (f64::from(dx) * sec_per_px * fps.max(1.0)) / dt;
+                    self.drag_speed_fps = self.drag_speed_fps * 0.6 + inst_fps * 0.4;
+                }
+                self.last_drag_sample = Some((pos.x, now));
+                // Velocity-adaptive seeking: fast drags use keyframe seeks (30-60 fps GPU);
+                // slow precision drags when zoomed tight (>= 2 px/frame) use exact seeks.
+                let exact_scrub = zoomed_tight && self.drag_speed_fps <= 35.0;
                 let t = clamp_time(pre_x_to_time(pos.x), duration);
                 match self.drag_mode.clone() {
                     DragMode::RulerPan => {
@@ -681,7 +702,7 @@ impl TimelineState {
                         if (pos.x - self.drag_start_x).abs() >= 3.0 {
                             self.scrub_dragged = true;
                         }
-                        let qt = if zoomed_exact {
+                        let qt = if exact_scrub {
                             quantize_to_frame(t, duration, fps)
                         } else {
                             t
@@ -689,7 +710,12 @@ impl TimelineState {
                         self.scrub_preview_sec = Some(qt);
                         self.settle_target = None;
                         if self.scrub_dragged {
-                            self.emit_scrub_if_changed(qt, detail_min_dt, zoomed_exact, &mut actions);
+                            self.emit_scrub_if_changed(
+                                qt,
+                                detail_min_dt,
+                                exact_scrub,
+                                &mut actions,
+                            );
                         }
                         ui.ctx().request_repaint();
                     }
@@ -739,7 +765,12 @@ impl TimelineState {
                             self.trim_preview = Some((uid, s_clamped, seg.end_sec));
                             self.scrub_preview_sec = Some(s_clamped);
                             self.settle_target = None;
-                            self.emit_scrub_if_changed(s_clamped, detail_min_dt, true, &mut actions);
+                            self.emit_scrub_if_changed(
+                                s_clamped,
+                                detail_min_dt,
+                                exact_scrub,
+                                &mut actions,
+                            );
                             ui.ctx().request_repaint();
                         }
                     }
@@ -771,7 +802,12 @@ impl TimelineState {
                             self.trim_preview = Some((uid, seg.start_sec, e_clamped));
                             self.scrub_preview_sec = Some(e_clamped);
                             self.settle_target = None;
-                            self.emit_scrub_if_changed(e_clamped, detail_min_dt, true, &mut actions);
+                            self.emit_scrub_if_changed(
+                                e_clamped,
+                                detail_min_dt,
+                                exact_scrub,
+                                &mut actions,
+                            );
                             ui.ctx().request_repaint();
                         }
                     }
@@ -814,6 +850,8 @@ impl TimelineState {
                 self.drag_mode = DragMode::None;
                 self.trim_snapped_kf = None;
                 self.trim_hit_limit = false;
+                self.last_drag_sample = None;
+                self.drag_speed_fps = 0.0;
             } else if resp.clicked()
                 && let Some(pos) = resp.interact_pointer_pos()
             {

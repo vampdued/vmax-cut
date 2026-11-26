@@ -618,6 +618,7 @@ fn test_headless_egui_render_2up_trim_focus_viewport_no_panic() {
         play_around_active: false,
         live_texture: None,
         anchor_texture: None,
+        anchor_gl_renderer: None,
         next_keyframe_sec: Some(12.0),
     };
     let _ = ctx.run(egui::RawInput::default(), |c| {
