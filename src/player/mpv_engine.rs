@@ -102,12 +102,12 @@ impl MpvEngine {
             let _ = init.set_option("osc", "no");
             let _ = init.set_option("keep-open", "yes");
             let _ = init.set_option("hr-seek", "yes");
-            let _ = init.set_option(
-                "hr-seek-framedrop",
-                if preview_only { "yes" } else { "no" },
-            );
+            let _ = init.set_option("hr-seek-framedrop", if preview_only { "yes" } else { "no" });
             let _ = init.set_option("cache", "yes");
-            let _ = init.set_option("demuxer-readahead-secs", if preview_only { "2" } else { "5" });
+            let _ = init.set_option(
+                "demuxer-readahead-secs",
+                if preview_only { "2" } else { "5" },
+            );
             let _ = init.set_option(
                 "demuxer-max-bytes",
                 if preview_only { "24MiB" } else { "48MiB" },
@@ -242,7 +242,11 @@ impl MpvEngine {
     pub fn set_wakeup_ctx(&mut self, ctx: egui::Context) {
         if let Some(old) = self.wakeup_ptr.take() {
             unsafe {
-                libmpv2_sys::mpv_set_wakeup_callback(self.mpv.ctx.as_ptr(), None, std::ptr::null_mut());
+                libmpv2_sys::mpv_set_wakeup_callback(
+                    self.mpv.ctx.as_ptr(),
+                    None,
+                    std::ptr::null_mut(),
+                );
                 drop(Box::from_raw(old));
             }
         }
@@ -765,7 +769,6 @@ impl MpvEngine {
         }
     }
 }
-
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {

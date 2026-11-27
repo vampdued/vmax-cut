@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use egui::{Color32, CornerRadius, Stroke, Vec2};
 
 use crate::config::{
-    AppSettings, StorageMode, default_output_dir, default_snapshot_dir,
-    reveal_in_file_manager, settings_path, storage_mode, ui_state_path,
+    AppSettings, StorageMode, default_output_dir, default_snapshot_dir, reveal_in_file_manager,
+    settings_path, storage_mode, ui_state_path,
 };
 use crate::core::models::{
     AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportMode, MediaInfo,
@@ -1327,7 +1327,9 @@ pub fn show_export_dialog(
                                                 String::new()
                                             } else {
                                                 match state.video_mode {
-                                                    ExportMode::Ffv1 => " · Size varies".to_string(),
+                                                    ExportMode::Ffv1 => {
+                                                        " · Size varies".to_string()
+                                                    }
                                                     ExportMode::ReEncode
                                                         if state.video_encoder
                                                             == VideoEncoder::ProRes422Hq =>

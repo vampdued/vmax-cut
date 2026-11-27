@@ -163,10 +163,7 @@ impl TimelineState {
     }
 
     /// Configure a deterministic active endpoint trim drag for `vmax-cut-shots` captures.
-    pub fn set_demo_trim_drag(
-        &mut self,
-        active: Option<(String, bool, f64, f64, f64, bool)>,
-    ) {
+    pub fn set_demo_trim_drag(&mut self, active: Option<(String, bool, f64, f64, f64, bool)>) {
         match active {
             Some((uid, is_start, seg_start, seg_end, origin_sec, hit_limit)) => {
                 let live_sec = if is_start { seg_start } else { seg_end };
@@ -645,16 +642,12 @@ impl TimelineState {
                 self.trim_hit_limit = false;
                 self.last_drag_sample = Some((pos.x, Instant::now()));
                 self.drag_speed_fps = 0.0;
-                let hit_edge = match find_nearest_segment_edge(
-                    pos,
-                    lane_rect,
-                    segments,
-                    pre_time_to_x,
-                ) {
-                    Some((uid, true)) => DragMode::TrimStart(uid),
-                    Some((uid, false)) => DragMode::TrimEnd(uid),
-                    None => DragMode::None,
-                };
+                let hit_edge =
+                    match find_nearest_segment_edge(pos, lane_rect, segments, pre_time_to_x) {
+                        Some((uid, true)) => DragMode::TrimStart(uid),
+                        Some((uid, false)) => DragMode::TrimEnd(uid),
+                        None => DragMode::None,
+                    };
                 if hit_edge != DragMode::None {
                     if is_playing {
                         actions.push(TimelineAction::PausePlayback);
@@ -957,14 +950,14 @@ impl TimelineState {
             } else {
                 None
             };
-            let pressed_edge = if self.drag_mode == DragMode::None && resp.is_pointer_button_down_on()
-            {
-                ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
-                    find_nearest_segment_edge(pos, lane_rect, segments, |t| time_to_x(t, rect))
-                })
-            } else {
-                None
-            };
+            let pressed_edge =
+                if self.drag_mode == DragMode::None && resp.is_pointer_button_down_on() {
+                    ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
+                        find_nearest_segment_edge(pos, lane_rect, segments, |t| time_to_x(t, rect))
+                    })
+                } else {
+                    None
+                };
             let active_trim_edge: Option<(&str, bool)> = match &self.drag_mode {
                 DragMode::TrimStart(uid) => Some((uid.as_str(), true)),
                 DragMode::TrimEnd(uid) => Some((uid.as_str(), false)),

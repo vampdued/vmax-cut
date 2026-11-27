@@ -20,10 +20,10 @@ use crate::core::timecode::{
     shuttle_slower_speed,
 };
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
-use crate::engine::probe::{FrameMeta, FrameType};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
 };
+use crate::engine::probe::{FrameMeta, FrameType};
 use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
@@ -521,7 +521,9 @@ impl VmaxCutApp {
             return;
         }
         let end = (loop_state.cut_sec + loop_state.post_sec).min(dur.max(loop_state.cut_sec));
-        if self.playback.time_pos >= end - 0.02 || (dur > 0.0 && self.playback.time_pos >= dur - 0.05) {
+        if self.playback.time_pos >= end - 0.02
+            || (dur > 0.0 && self.playback.time_pos >= dur - 0.05)
+        {
             loop_state.intermission_until = Some(Instant::now() + Duration::from_millis(400));
             if let Some(mpv) = self.mpv.as_mut() {
                 mpv.set_paused(true);
@@ -804,11 +806,8 @@ impl VmaxCutApp {
                             [width as usize, height as usize],
                             &rgba,
                         );
-                        self.anchor_texture = Some(ctx.load_texture(
-                            "vmax_trim_anchor",
-                            ci,
-                            TextureOptions::LINEAR,
-                        ));
+                        self.anchor_texture =
+                            Some(ctx.load_texture("vmax_trim_anchor", ci, TextureOptions::LINEAR));
                     }
                 }
                 CoordinatorEvent::GopBatchLoaded(_) => {}
@@ -1577,14 +1576,8 @@ impl VmaxCutApp {
             TrimFocusSide::Outgoing
         };
         self.active_trim_target = Some((seg.uid.clone(), is_start));
-        self.timeline.set_demo_trim_drag(Some((
-            seg.uid,
-            is_start,
-            s,
-            e,
-            origin_sec,
-            hit_limit,
-        )));
+        self.timeline
+            .set_demo_trim_drag(Some((seg.uid, is_start, s, e, origin_sec, hit_limit)));
     }
 
     pub fn open_preferences_modal(&mut self) {
@@ -2087,7 +2080,8 @@ impl eframe::App for VmaxCutApp {
                     ),
                     TrimFocusSide::Incoming => ((effective_t - frame_step).max(0.0), effective_t),
                 };
-                let delta_frames = ((effective_t - self.trim_focus_origin_sec) * fps).round() as i64;
+                let delta_frames =
+                    ((effective_t - self.trim_focus_origin_sec) * fps).round() as i64;
                 let trim_context_label = if let Some(uid) = self.session.first_selected_uid()
                     && let Some(seg) = self.session.get_segment(uid)
                 {

@@ -602,8 +602,8 @@ pub fn show_sidebar(
         fixed_row(ui, 26.0, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_query = !view.filter_query.is_empty();
-            let all_visible_checked = !visible_indices.is_empty()
-                && visible_indices.iter().all(|&i| segments[i].enabled);
+            let all_visible_checked =
+                !visible_indices.is_empty() && visible_indices.iter().all(|&i| segments[i].enabled);
             let toggle_lbl = if all_visible_checked {
                 "Uncheck shown"
             } else {
@@ -693,7 +693,11 @@ pub fn show_sidebar(
     // 3. EXACT VERTICAL RECT PARTITION: [list_rect (flex) | footer_rect (fixed)]
     // -----------------------------------------------------------------------
     let two_row_trim = ui.available_width() < 332.0;
-    let clip_ctx_h = if single_selected.is_some() { 20.0_f32 } else { 0.0_f32 };
+    let clip_ctx_h = if single_selected.is_some() {
+        20.0_f32
+    } else {
+        0.0_f32
+    };
     let footer_h = if two_row_trim {
         104.0_f32 + clip_ctx_h
     } else {
@@ -1118,8 +1122,7 @@ pub fn show_sidebar(
                     false,
                     true,
                 );
-                if theme::tooltip(inc_r, "Check or uncheck selected segments", Some("X"))
-                    .clicked()
+                if theme::tooltip(inc_r, "Check or uncheck selected segments", Some("X")).clicked()
                 {
                     actions.push(SidebarAction::ToggleSelectedEnabled);
                 }

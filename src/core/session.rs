@@ -11,7 +11,9 @@ use crate::core::models::{ChapterInfo, CutMode, Segment, SegmentRecord};
 use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
 
 const DURATION_EPSILON: f64 = 1e-6;
-use crate::core::timecode::{SnapDirection, clamp_time, min_frame_duration, quantize_to_frame, snap_to_nearest_keyframe};
+use crate::core::timecode::{
+    SnapDirection, clamp_time, min_frame_duration, quantize_to_frame, snap_to_nearest_keyframe,
+};
 use crate::core::undo::{UndoCommand, UndoStack};
 
 /// Playback action requested by `EditingSession::tick_playback_queue`.
@@ -58,7 +60,11 @@ impl EditingSession {
     }
 
     pub fn set_media_fps(&mut self, fps: f64) {
-        self.media_fps = if fps.is_finite() && fps > 0.0 { fps } else { 0.0 };
+        self.media_fps = if fps.is_finite() && fps > 0.0 {
+            fps
+        } else {
+            0.0
+        };
     }
 
     pub fn quantize_for_media(&self, sec: f64, duration: f64) -> f64 {

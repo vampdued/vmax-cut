@@ -32,7 +32,10 @@ pub enum CoordinatorEvent {
         rgba: Vec<u8>,
     },
     GopBatchLoaded(Vec<DecodedGopFrame>),
-    ExportProgress { fraction: f32, status: String },
+    ExportProgress {
+        fraction: f32,
+        status: String,
+    },
     ExportFinished(Result<Vec<PathBuf>, String>),
 }
 
@@ -294,12 +297,7 @@ impl MediaCoordinator {
     }
 
     /// Spawn a cancellable local GOP `I/P/B` frame metadata query around `center_sec`.
-    pub fn request_local_frame_window(
-        &self,
-        path: PathBuf,
-        center_sec: f64,
-        ctx: egui::Context,
-    ) {
+    pub fn request_local_frame_window(&self, path: PathBuf, center_sec: f64, ctx: egui::Context) {
         let generation = self.generation;
         let cancel = if let Ok(mut guard) = self.frame_window_cancel.lock() {
             guard.store(true, Ordering::Release);

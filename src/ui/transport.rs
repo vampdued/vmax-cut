@@ -275,8 +275,7 @@ pub fn show_viewport_player_strip(
                 has_media,
                 "",
             );
-            if theme::tooltip(end_r, "Jump to end", Some("End")).clicked()
-            {
+            if theme::tooltip(end_r, "Jump to end", Some("End")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpEnd));
             }
 
@@ -335,8 +334,7 @@ pub fn show_viewport_player_strip(
                 has_media,
                 "",
             );
-            if theme::tooltip(snap_btn, "Save frame snapshot", Some("F12")).clicked()
-            {
+            if theme::tooltip(snap_btn, "Save frame snapshot", Some("F12")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::QuickSnapshot));
             }
 
@@ -481,8 +479,7 @@ pub fn show_viewport_player_strip(
                 has_media,
                 "",
             );
-            if theme::tooltip(mute_r, "Mute / unmute", Some("Shift+M")).clicked()
-            {
+            if theme::tooltip(mute_r, "Mute / unmute", Some("Shift+M")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::ToggleMute));
             }
         },
@@ -608,8 +605,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 has_media && view.has_selection,
                 "",
             );
-            if theme::tooltip(del_r, "Delete selected segments", Some("Del")).clicked()
-            {
+            if theme::tooltip(del_r, "Delete selected segments", Some("Del")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::DeleteSelected));
             }
 
@@ -711,8 +707,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 has_media,
                 "",
             );
-            if theme::tooltip(zout_r, "Zoom out", Some("-")).clicked()
-            {
+            if theme::tooltip(zout_r, "Zoom out", Some("-")).clicked() {
                 actions.push(TransportAction::ZoomBy(0.75));
             }
         },

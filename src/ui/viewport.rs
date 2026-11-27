@@ -310,12 +310,7 @@ fn show_trim_focus_2up(
     } else if demo_frame.is_some() {
         paint_video_in_rect(&painter, left_vid, None, demo_frame);
     } else {
-        paint_anchor_in_rect(
-            &painter,
-            left_vid,
-            None,
-            "Decoding outgoing frame...",
-        );
+        paint_anchor_in_rect(&painter, left_vid, None, "Decoding outgoing frame...");
     }
     let out_frame = seconds_to_frame(tf.outgoing_sec, tf.fps);
     let delta_str = if tf.delta_frames >= 0 {
@@ -453,12 +448,7 @@ fn show_trim_focus_2up(
     } else if demo_frame.is_some() {
         paint_video_in_rect(&painter, right_vid, None, demo_frame);
     } else {
-        paint_anchor_in_rect(
-            &painter,
-            right_vid,
-            None,
-            "Decoding next frame (+1f)...",
-        );
+        paint_anchor_in_rect(&painter, right_vid, None, "Decoding next frame (+1f)...");
     }
     let in_frame = seconds_to_frame(tf.incoming_sec, tf.fps);
     let dt_ms = ((tf.incoming_sec - tf.outgoing_sec).max(0.0) * 1000.0).round();
