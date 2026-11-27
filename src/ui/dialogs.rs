@@ -306,22 +306,12 @@ fn build_ffmpeg_preview_cmd(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("input.mkv");
-    let ext_lower = if state.video_mode == ExportMode::Ffv1 && !state.audio_only {
-        "mkv".to_string()
-    } else {
-        match state.container_format {
-            ContainerFormat::KeepSource => media
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("mkv")
-                .to_ascii_lowercase(),
-            ContainerFormat::Mkv => "mkv".to_string(),
-            ContainerFormat::Mp4 => "mp4".to_string(),
-            ContainerFormat::Mov => "mov".to_string(),
-        }
-    };
-    let is_mp4_mov = matches!(ext_lower.as_str(), "mp4" | "mov" | "m4v" | "m4a");
+    let out_ext = std::path::Path::new(sample_out_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_mp4_mov = matches!(out_ext.as_str(), "mp4" | "mov" | "m4v" | "m4a");
     let mut parts = if state.merge && ranges.len() > 1 {
         vec![
             format!("# Cut {} segments from \"{in_name}\" &&", ranges.len()),
