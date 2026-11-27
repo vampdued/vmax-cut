@@ -411,7 +411,7 @@ pub fn show_top_bar(
                         None,
                     );
                 } else {
-                    let hint = "Drop a video here, or click Open (Ctrl+O)";
+                    let hint = "Ctrl+O · MP4, MKV, MOV, WebM or .json project";
                     let hint_w = ui.fonts(|f| {
                         f.layout_no_wrap(
                             hint.to_string(),

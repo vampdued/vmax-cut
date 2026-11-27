@@ -27,6 +27,7 @@ pub enum SidebarAction {
     DisableAll,
     InvertEnabled,
     CheckVisible(Vec<String>),
+    UncheckVisible(Vec<String>),
     ImportChapters,
     JumpTo(f64),
     PlaySegment(String),
@@ -601,14 +602,34 @@ pub fn show_sidebar(
         fixed_row(ui, 26.0, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let has_query = !view.filter_query.is_empty();
+            let all_visible_checked = !visible_indices.is_empty()
+                && visible_indices.iter().all(|&i| segments[i].enabled);
+            let toggle_lbl = if all_visible_checked {
+                "Uncheck shown"
+            } else {
+                "Check shown"
+            };
+            let toggle_btn_w = if all_visible_checked { 96.0 } else { 86.0 };
+            let count_txt = if q_lower.is_empty() {
+                String::new()
+            } else {
+                format!("{} of {}", visible_indices.len(), segments.len())
+            };
+            let count_w = if q_lower.is_empty() { 0.0 } else { 48.0 };
             let row_w = ui.available_width();
-            let check_btn_w = if q_lower.is_empty() { 0.0 } else { 92.0 };
+            let check_btn_w = if q_lower.is_empty() {
+                0.0
+            } else {
+                toggle_btn_w + 6.0
+            };
             let clear_btn_w = if has_query {
                 theme::BTN_H_SM + 6.0
             } else {
                 0.0
             };
-            let input_w = (row_w - check_btn_w - clear_btn_w - 4.0).floor().max(96.0);
+            let input_w = (row_w - count_w - check_btn_w - clear_btn_w - 4.0)
+                .floor()
+                .max(84.0);
             theme::text_input(
                 ui,
                 view.filter_query,
@@ -630,15 +651,36 @@ pub fn show_sidebar(
                 view.filter_query.clear();
             }
 
-            if !q_lower.is_empty()
-                && theme::tonal_button_fixed(ui, "Check shown", 86.0, theme::BTN_H_SM, true)
-                    .clicked()
-            {
-                let uids = visible_indices
-                    .iter()
-                    .map(|&i| segments[i].uid.clone())
-                    .collect();
-                actions.push(SidebarAction::CheckVisible(uids));
+            if !q_lower.is_empty() {
+                ui.add_sized(
+                    Vec2::new(42.0, theme::BTN_H_SM),
+                    egui::Label::new(
+                        egui::RichText::new(&count_txt)
+                            .monospace()
+                            .size(10.5)
+                            .color(theme::TEXT_SECONDARY),
+                    ),
+                );
+                let btn_enabled = !visible_indices.is_empty();
+                if theme::tonal_button_fixed(
+                    ui,
+                    toggle_lbl,
+                    toggle_btn_w,
+                    theme::BTN_H_SM,
+                    btn_enabled,
+                )
+                .clicked()
+                {
+                    let uids = visible_indices
+                        .iter()
+                        .map(|&i| segments[i].uid.clone())
+                        .collect();
+                    if all_visible_checked {
+                        actions.push(SidebarAction::UncheckVisible(uids));
+                    } else {
+                        actions.push(SidebarAction::CheckVisible(uids));
+                    }
+                }
             }
         });
     });
@@ -651,7 +693,12 @@ pub fn show_sidebar(
     // 3. EXACT VERTICAL RECT PARTITION: [list_rect (flex) | footer_rect (fixed)]
     // -----------------------------------------------------------------------
     let two_row_trim = ui.available_width() < 332.0;
-    let footer_h = if two_row_trim { 104.0_f32 } else { 72.0_f32 };
+    let clip_ctx_h = if single_selected.is_some() { 20.0_f32 } else { 0.0_f32 };
+    let footer_h = if two_row_trim {
+        104.0_f32 + clip_ctx_h
+    } else {
+        72.0_f32 + clip_ctx_h
+    };
     let body_size = Vec2::new(
         ui.available_width().max(200.0),
         ui.available_height().max(footer_h + 80.0),
@@ -821,7 +868,48 @@ pub fn show_sidebar(
             (Ok(s), Ok(e)) => e <= s + 0.01,
             _ => true,
         };
-    if single_selected.is_some() {
+    if let Some(active_seg) = single_selected {
+        let seg_hidden_by_filter = !q_lower.is_empty()
+            && !visible_indices
+                .iter()
+                .any(|&i| segments[i].uid == active_seg.uid);
+        let dot_col = if cut_mode == CutMode::Cut && active_seg.enabled {
+            theme::CUT_DANGER
+        } else {
+            theme::parse_hex_color(&active_seg.color)
+        };
+        let active_name = if active_seg.name.trim().is_empty() {
+            "Untitled segment"
+        } else {
+            active_seg.name.as_str()
+        };
+        fixed_row(ui, 16.0, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (dot_r, _) = ui.allocate_exact_size(Vec2::new(7.0, 16.0), Sense::hover());
+            ui.painter().circle_filled(dot_r.center(), 3.0, dot_col);
+            ui.label(
+                egui::RichText::new("Editing")
+                    .size(10.5)
+                    .color(theme::TEXT_DISABLED),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(active_name)
+                        .size(11.0)
+                        .strong()
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .truncate(),
+            );
+            if seg_hidden_by_filter {
+                ui.label(
+                    egui::RichText::new("· hidden by filter")
+                        .size(10.5)
+                        .color(Color32::from_rgb(0xF5, 0xB0, 0x41)),
+                );
+            }
+        });
+        ui.add_space(4.0);
         ui.add_enabled_ui(true, |ui| {
             let row_h = theme::BTN_H_MD;
             if two_row_trim {

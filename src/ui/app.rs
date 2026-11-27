@@ -2012,6 +2012,9 @@ impl eframe::App for VmaxCutApp {
                             SidebarAction::CheckVisible(uids) => {
                                 let _ = self.session.enable_segments(&uids);
                             }
+                            SidebarAction::UncheckVisible(uids) => {
+                                let _ = self.session.disable_segments(&uids);
+                            }
                             SidebarAction::ImportChapters => self.import_chapters(),
                             SidebarAction::JumpTo(t) => {
                                 self.seek_manual_exact(t, true);

@@ -306,20 +306,49 @@ fn build_ffmpeg_preview_cmd(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("input.mkv");
-    let (s, e) = ranges
-        .first()
-        .copied()
-        .unwrap_or((0.0, media.duration.min(10.0)));
-    let dur = (e - s).max(0.01);
-    let mut parts = vec![
-        "ffmpeg".to_string(),
-        "-ss".to_string(),
-        format!("{s:.2}"),
-        "-i".to_string(),
-        format!("\"{in_name}\""),
-        "-t".to_string(),
-        format!("{dur:.2}"),
-    ];
+    let ext_lower = if state.video_mode == ExportMode::Ffv1 && !state.audio_only {
+        "mkv".to_string()
+    } else {
+        match state.container_format {
+            ContainerFormat::KeepSource => media
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mkv")
+                .to_ascii_lowercase(),
+            ContainerFormat::Mkv => "mkv".to_string(),
+            ContainerFormat::Mp4 => "mp4".to_string(),
+            ContainerFormat::Mov => "mov".to_string(),
+        }
+    };
+    let is_mp4_mov = matches!(ext_lower.as_str(), "mp4" | "mov" | "m4v" | "m4a");
+    let mut parts = if state.merge && ranges.len() > 1 {
+        vec![
+            format!("# Cut {} segments from \"{in_name}\" &&", ranges.len()),
+            "ffmpeg".to_string(),
+            "-f".to_string(),
+            "concat".to_string(),
+            "-safe".to_string(),
+            "0".to_string(),
+            "-i".to_string(),
+            "concat_list.txt".to_string(),
+        ]
+    } else {
+        let (s, e) = ranges
+            .first()
+            .copied()
+            .unwrap_or((0.0, media.duration.min(10.0)));
+        let dur = (e - s).max(0.01);
+        vec![
+            "ffmpeg".to_string(),
+            "-ss".to_string(),
+            format!("{s:.2}"),
+            "-i".to_string(),
+            format!("\"{in_name}\""),
+            "-t".to_string(),
+            format!("{dur:.2}"),
+        ]
+    };
     if state.audio_only {
         parts.push("-vn".to_string());
     } else {
@@ -348,7 +377,7 @@ fn build_ffmpeg_preview_cmd(
             }
         }
     }
-    if state.mov_faststart && !state.audio_only {
+    if state.mov_faststart && !state.audio_only && is_mp4_mov {
         parts.extend(["-movflags".to_string(), "+faststart".to_string()]);
     }
     if state.avoid_negative_ts != AvoidNegativeTs::Disabled {
@@ -831,26 +860,35 @@ pub fn show_export_dialog(
                                                 .color(theme::TEXT_SECONDARY),
                                         );
                                         left_col.add_space(3.0);
-                                        theme::select_dropdown(
-                                            &mut left_col,
-                                            theme::DropdownOpts::new(
-                                                "exp_container_combo",
-                                                c_left.width().max(110.0),
-                                                state.container_format.label(),
-                                            )
-                                            .popup_min_w(160.0),
-                                            |ui| {
-                                                for c in ContainerFormat::ALL {
-                                                    if theme::dropdown_option(
-                                                        ui,
-                                                        c.label(),
-                                                        state.container_format == c,
-                                                    ) {
-                                                        state.container_format = c;
+                                        let is_ffv1 = state.video_mode == ExportMode::Ffv1
+                                            && !state.audio_only;
+                                        let container_lbl = if is_ffv1 {
+                                            ContainerFormat::Mkv.label()
+                                        } else {
+                                            state.container_format.label()
+                                        };
+                                        left_col.add_enabled_ui(!is_ffv1, |ui| {
+                                            theme::select_dropdown(
+                                                ui,
+                                                theme::DropdownOpts::new(
+                                                    "exp_container_combo",
+                                                    c_left.width().max(110.0),
+                                                    container_lbl,
+                                                )
+                                                .popup_min_w(160.0),
+                                                |ui| {
+                                                    for c in ContainerFormat::ALL {
+                                                        if theme::dropdown_option(
+                                                            ui,
+                                                            c.label(),
+                                                            state.container_format == c,
+                                                        ) {
+                                                            state.container_format = c;
+                                                        }
                                                     }
-                                                }
-                                            },
-                                        );
+                                                },
+                                            );
+                                        });
                                         let mut right_col = ui.new_child(
                                             egui::UiBuilder::new()
                                                 .max_rect(c_right)
@@ -1059,11 +1097,26 @@ pub fn show_export_dialog(
                                                 "{start}",
                                                 "{end}",
                                             ] {
-                                                if theme::tonal_button(ui, tok, theme::BTN_H_SM)
-                                                    .clicked()
-                                                {
-                                                    state.output_template.push_str(tok);
-                                                }
+                                                let enabled = !(state.merge && tok != "{filename}");
+                                                ui.add_enabled_ui(enabled, |ui| {
+                                                    let resp = theme::tonal_button(
+                                                        ui,
+                                                        tok,
+                                                        theme::BTN_H_SM,
+                                                    );
+                                                    let resp = if !enabled {
+                                                        theme::tooltip(
+                                                            resp,
+                                                            "Applies to separate-file exports only",
+                                                            None,
+                                                        )
+                                                    } else {
+                                                        resp
+                                                    };
+                                                    if resp.clicked() {
+                                                        state.output_template.push_str(tok);
+                                                    }
+                                                });
                                             }
                                         });
                                     }
@@ -1183,6 +1236,14 @@ pub fn show_export_dialog(
                     let file_word = if files_out == 1 { "file" } else { "files" };
                     let est_part = if state.audio_only {
                         " · Audio only".to_string()
+                    } else if state.video_mode == ExportMode::Ffv1 {
+                        " · Lossless FFV1".to_string()
+                    } else if state.video_mode == ExportMode::ReEncode {
+                        if state.video_encoder == VideoEncoder::ProRes422Hq {
+                            " · ProRes 422 HQ".to_string()
+                        } else {
+                            format!(" · CRF {}", state.crf)
+                        }
                     } else {
                         estimated_bytes
                             .filter(|&b| b > 0 && range_count > 0)
@@ -1255,12 +1316,29 @@ pub fn show_export_dialog(
                                             let b_txt = if state.audio_only {
                                                 String::new()
                                             } else {
-                                                est_b
-                                                    .filter(|&b| b > 0)
-                                                    .map(|b| {
-                                                        format!(" · {}", format_estimated_size(b))
-                                                    })
-                                                    .unwrap_or_default()
+                                                match state.video_mode {
+                                                    ExportMode::Ffv1 => " · Size varies".to_string(),
+                                                    ExportMode::ReEncode
+                                                        if state.video_encoder
+                                                            == VideoEncoder::ProRes422Hq =>
+                                                    {
+                                                        " · Re-encoded".to_string()
+                                                    }
+                                                    ExportMode::ReEncode => {
+                                                        format!(" · CRF {}", state.crf)
+                                                    }
+                                                    ExportMode::Copy | ExportMode::SmartCut => {
+                                                        est_b
+                                                            .filter(|&b| b > 0)
+                                                            .map(|b| {
+                                                                format!(
+                                                                    " · {}",
+                                                                    format_estimated_size(b)
+                                                                )
+                                                            })
+                                                            .unwrap_or_default()
+                                                    }
+                                                }
                                             };
                                             ui.label(
                                                 egui::RichText::new(format!(
@@ -1750,6 +1828,17 @@ pub fn show_preferences_dialog(
                                     ui.end_row();
                                 });
 
+                            if state.draft.conflict_policy == ConflictPolicy::Overwrite {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Overwrite replaces existing files with the same name without prompting.",
+                                    )
+                                    .small()
+                                    .color(Color32::from_rgb(0xF5, 0xB0, 0x41)),
+                                );
+                            }
+
                             ui.add_space(10.0);
                             theme::divider_h(ui);
                             ui.add_space(8.0);
@@ -2027,16 +2116,20 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
     let mut cancel_requested = false;
     let mut keep_open = state.open;
 
+    let show_outputs = !state.running && state.error.is_none() && !state.outputs.is_empty();
+    let modal_h = if show_outputs { 252.0 } else { 224.0 };
+    let panel_h = if show_outputs { 146.0 } else { 118.0 };
+
     theme::modal_window(
         ctx,
         "vmax_export_progress_modal",
         "Export progress",
-        Vec2::new(480.0, 224.0),
+        Vec2::new(480.0, modal_h),
         !state.running,
         &mut keep_open,
         |ui| {
             let (prog_rect, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width().max(320.0), 118.0),
+                Vec2::new(ui.available_width().max(320.0), panel_h),
                 egui::Sense::hover(),
             );
             theme::locked_panel(ui, prog_rect, 12.0, |ui| {
@@ -2093,6 +2186,39 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
                         .color(theme::TEXT_DISABLED),
                     );
                 }
+                if show_outputs {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("Written files")
+                            .small()
+                            .strong()
+                            .color(theme::TEXT_SECONDARY),
+                    );
+                    ui.add_space(3.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("vmax_export_outputs_scroll")
+                        .max_height(56.0)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            for path in &state.outputs {
+                                let name = path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("output");
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("• {name}"))
+                                            .monospace()
+                                            .small()
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                }
                 if let Some(err) = &state.error {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
@@ -2102,7 +2228,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
                             egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                         )
                         .show(ui, |ui| {
-                            ui.colored_label(theme::CUT_DANGER, err);
+                            ui.colored_label(Color32::from_rgb(0xFF, 0x6B, 0x6B), err);
                         });
                 }
             });

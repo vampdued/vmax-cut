@@ -653,6 +653,31 @@ impl EditingSession {
         Ok(n)
     }
 
+    /// Undoably disable export checkboxes for the given UIDs (`Uncheck shown` filter action).
+    pub fn disable_segments(&mut self, uids: &[String]) -> Result<usize, String> {
+        let mut states = Vec::new();
+        for uid in uids {
+            if let Some((_, seg)) = self.store.get_by_uid(uid)
+                && seg.enabled
+            {
+                states.push((uid.clone(), false));
+            }
+        }
+        let n = states.len();
+        if n == 0 {
+            return Ok(0);
+        }
+        self.undo.push(
+            UndoCommand::SetEnabled {
+                label: format!("Uncheck {n} filtered segments"),
+                states,
+                previous: Vec::new(),
+            },
+            &mut self.store,
+        )?;
+        Ok(n)
+    }
+
     pub fn delete_selected(&mut self) -> Result<usize, String> {
         if self.selected_uids.is_empty() {
             return Ok(0);

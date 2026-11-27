@@ -291,6 +291,13 @@ fn show_trim_focus_2up(
         } else {
             paint_video_in_rect(&painter, left_vid, gl_renderer, demo_frame);
         }
+    } else if demo_frame.is_some() && tf.anchor_texture.is_some() {
+        paint_anchor_in_rect(
+            &painter,
+            left_vid,
+            tf.anchor_texture,
+            "Decoding outgoing frame...",
+        );
     } else if tf.anchor_gl_renderer.is_some() {
         paint_video_in_rect(&painter, left_vid, tf.anchor_gl_renderer, demo_frame);
     } else if tf.anchor_texture.is_some() {
@@ -427,6 +434,13 @@ fn show_trim_focus_2up(
         } else {
             paint_video_in_rect(&painter, right_vid, gl_renderer, demo_frame);
         }
+    } else if demo_frame.is_some() && tf.anchor_texture.is_some() {
+        paint_anchor_in_rect(
+            &painter,
+            right_vid,
+            tf.anchor_texture,
+            "Decoding next frame (+1f)...",
+        );
     } else if tf.anchor_gl_renderer.is_some() {
         paint_video_in_rect(&painter, right_vid, tf.anchor_gl_renderer, demo_frame);
     } else if tf.anchor_texture.is_some() {
