@@ -873,7 +873,7 @@ pub fn show_sidebar(
             && !visible_indices
                 .iter()
                 .any(|&i| segments[i].uid == active_seg.uid);
-        let dot_col = if cut_mode == CutMode::Cut && active_seg.enabled {
+        let dot_col = if view.cut_mode == CutMode::Cut && active_seg.enabled {
             theme::CUT_DANGER
         } else {
             theme::parse_hex_color(&active_seg.color)
