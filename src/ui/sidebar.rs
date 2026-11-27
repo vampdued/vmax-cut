@@ -1092,9 +1092,9 @@ pub fn show_sidebar(
             .filter(|s| selected_uids.contains(&s.uid))
             .all(|s| s.enabled);
         let toggle_lbl = if all_selected_enabled {
-            "Exclude"
+            "Uncheck"
         } else {
-            "Include"
+            "Check"
         };
         fixed_row(ui, theme::BTN_H_MD, |ui| {
             ui.label(
@@ -1118,7 +1118,7 @@ pub fn show_sidebar(
                     false,
                     true,
                 );
-                if theme::tooltip(inc_r, "Include or exclude selected segments", Some("X"))
+                if theme::tooltip(inc_r, "Check or uncheck selected segments", Some("X"))
                     .clicked()
                 {
                     actions.push(SidebarAction::ToggleSelectedEnabled);

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use egui::{Color32, CornerRadius, Stroke, Vec2};
 
 use crate::config::{
-    AppSettings, SETTINGS_SCHEMA_VERSION, StorageMode, default_output_dir, default_snapshot_dir,
+    AppSettings, StorageMode, default_output_dir, default_snapshot_dir,
     reveal_in_file_manager, settings_path, storage_mode, ui_state_path,
 };
 use crate::core::models::{
@@ -581,7 +581,7 @@ pub fn show_export_dialog(
                     ui,
                     &mut state.video_mode,
                     ExportMode::Ffv1,
-                    "Archival intermediate",
+                    "Archival FFV1",
                     "FFV1",
                     "FFV1 video and FLAC audio in Matroska (.mkv).",
                     true,
@@ -590,7 +590,7 @@ pub fn show_export_dialog(
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new("Defaults synced")
+                            egui::RichText::new("Matches Settings")
                                 .small()
                                 .color(theme::TEXT_DISABLED),
                         );
@@ -1023,7 +1023,7 @@ pub fn show_export_dialog(
                                             }
                                             ExportMode::Ffv1 => {
                                                 ui.label(
-                                                    egui::RichText::new("Archival options")
+                                                    egui::RichText::new("Archival FFV1 options")
                                                         .small()
                                                         .strong()
                                                         .color(theme::TEXT_PRIMARY),
@@ -1117,7 +1117,7 @@ pub fn show_export_dialog(
                                             &mut state.selected_track_ids,
                                             &mut state.lang_order_csv,
                                             &TrackSelectorOpts {
-                                                heading: "Included streams",
+                                                heading: "Included tracks",
                                                 scroll_id: "exp_tracks_scroll",
                                                 max_height: (body_h - 190.0).max(160.0),
                                                 audio_only: state.audio_only,
@@ -1134,10 +1134,15 @@ pub fn show_export_dialog(
                                                 .color(theme::TEXT_PRIMARY),
                                         );
                                         ui.add_space(6.0);
-                                        ui.label(
-                                            egui::RichText::new("Timestamp offset (-avoid_negative_ts)")
+                                        let ts_lbl = ui.label(
+                                            egui::RichText::new("Timestamp offset")
                                                 .small()
                                                 .color(theme::TEXT_SECONDARY),
+                                        );
+                                        theme::tooltip(
+                                            ts_lbl,
+                                            "FFmpeg flag: -avoid_negative_ts",
+                                            None,
                                         );
                                         ui.add_space(3.0);
                                         theme::select_dropdown(
@@ -1165,11 +1170,16 @@ pub fn show_export_dialog(
                                             },
                                         );
                                         ui.add_space(6.0);
-                                        theme::checkbox(
+                                        let fs_r = theme::checkbox(
                                             ui,
                                             &mut state.mov_faststart,
-                                            "Fast-start MP4 for web streaming (-movflags +faststart)",
+                                            "Optimize MP4 for web streaming (faststart)",
                                             true,
+                                        );
+                                        theme::tooltip(
+                                            fs_r,
+                                            "FFmpeg flag: -movflags +faststart (MP4/MOV only)",
+                                            None,
                                         );
 
                                         ui.add_space(10.0);
@@ -1182,17 +1192,27 @@ pub fn show_export_dialog(
                                                 .color(theme::TEXT_PRIMARY),
                                         );
                                         ui.add_space(4.0);
-                                        theme::checkbox(
+                                        let meta_r = theme::checkbox(
                                             ui,
                                             &mut state.preserve_metadata,
-                                            "Preserve file metadata tags (-map_metadata 0)",
+                                            "Keep file metadata tags",
                                             true,
                                         );
-                                        theme::checkbox(
+                                        theme::tooltip(
+                                            meta_r,
+                                            "FFmpeg flag: -map_metadata 0",
+                                            None,
+                                        );
+                                        let chap_r = theme::checkbox(
                                             ui,
                                             &mut state.preserve_chapters,
-                                            "Preserve source chapters (-map_chapters 0)",
+                                            "Keep source chapters",
                                             true,
+                                        );
+                                        theme::tooltip(
+                                            chap_r,
+                                            "FFmpeg flag: -map_chapters 0",
+                                            None,
                                         );
                                         theme::checkbox(
                                             ui,
@@ -1278,7 +1298,7 @@ pub fn show_export_dialog(
                                     "Audio stream copy"
                                 } else {
                                     match state.video_mode {
-                                        ExportMode::Copy => "Stream copy",
+                                        ExportMode::Copy => "Lossless Copy",
                                         ExportMode::SmartCut => "Smart Cut",
                                         ExportMode::ReEncode => state.video_encoder.ffmpeg_name(),
                                         ExportMode::Ffv1 => "FFV1 + FLAC",
@@ -1385,7 +1405,7 @@ pub fn show_export_dialog(
                             "Video".to_string()
                         };
                         let op = match state.video_mode {
-                            ExportMode::Copy => "Copy",
+                            ExportMode::Copy => "Lossless Copy",
                             ExportMode::SmartCut => "Smart Cut",
                             ExportMode::ReEncode => state.video_encoder.ffmpeg_name(),
                             ExportMode::Ffv1 => "FFV1",
@@ -1740,7 +1760,7 @@ pub fn show_preferences_dialog(
                                     ui.end_row();
 
                                     ui.label(
-                                        egui::RichText::new("Quick snapshot folder")
+                                        egui::RichText::new("Snapshot folder")
                                             .color(theme::TEXT_SECONDARY),
                                     );
                                     ui.horizontal(|ui| {
@@ -1906,12 +1926,11 @@ pub fn show_preferences_dialog(
                                     });
                                     ui.end_row();
 
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Timestamp offset (-avoid_negative_ts)",
-                                        )
-                                        .color(theme::TEXT_SECONDARY),
+                                    let ts_lbl = ui.label(
+                                        egui::RichText::new("Timestamp offset")
+                                            .color(theme::TEXT_SECONDARY),
                                     );
+                                    theme::tooltip(ts_lbl, "FFmpeg flag: -avoid_negative_ts", None);
                                     theme::select_dropdown(
                                         ui,
                                         theme::DropdownOpts::new(
@@ -1942,24 +1961,31 @@ pub fn show_preferences_dialog(
                             ui.add_space(10.0);
                             theme::divider_h(ui);
                             ui.add_space(8.0);
-                            theme::checkbox(
+                            let fs_r = theme::checkbox(
                                 ui,
                                 &mut state.draft.mov_faststart,
-                                "Fast-start MP4 for web streaming (-movflags +faststart)",
+                                "Optimize MP4 for web streaming (faststart)",
                                 true,
                             );
-                            theme::checkbox(
+                            theme::tooltip(
+                                fs_r,
+                                "FFmpeg flag: -movflags +faststart (MP4/MOV only)",
+                                None,
+                            );
+                            let meta_r = theme::checkbox(
                                 ui,
                                 &mut state.draft.preserve_metadata,
-                                "Preserve file metadata tags (-map_metadata 0)",
+                                "Keep file metadata tags",
                                 true,
                             );
-                            theme::checkbox(
+                            theme::tooltip(meta_r, "FFmpeg flag: -map_metadata 0", None);
+                            let chap_r = theme::checkbox(
                                 ui,
                                 &mut state.draft.preserve_chapters,
-                                "Preserve source chapters (-map_chapters 0)",
+                                "Keep source chapters",
                                 true,
                             );
+                            theme::tooltip(chap_r, "FFmpeg flag: -map_chapters 0", None);
                         }
                         PrefsTab::EditingStorage => {
                             theme::checkbox(
@@ -1991,14 +2017,6 @@ pub fn show_preferences_dialog(
                                     );
                                     ui.horizontal(|ui| {
                                         meta_pill(ui, mode_lbl, true);
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Schema v{SETTINGS_SCHEMA_VERSION} · Atomic JSON"
-                                            ))
-                                            .monospace()
-                                            .small()
-                                            .color(theme::TEXT_SECONDARY),
-                                        );
                                     });
                                     ui.end_row();
 
@@ -2047,7 +2065,15 @@ pub fn show_preferences_dialog(
                             ui.add_space(10.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "Create a data/ folder next to vmax-cut.exe (or pass --portable / set VMAX_CUT_PORTABLE=1) to keep settings, caches, and temp files beside the app. Export tools (FFmpeg, FFprobe, smart-media-cutter) are detected automatically from bin/ or PATH.",
+                                    "Portable mode: create a data/ folder next to vmax-cut.exe (or pass --portable / set VMAX_CUT_PORTABLE=1) to keep settings and caches beside the app.",
+                                )
+                                .small()
+                                .color(theme::TEXT_DISABLED),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Export tools (FFmpeg, FFprobe, smart-media-cutter) are detected automatically from bin/ or PATH.",
                                 )
                                 .small()
                                 .color(theme::TEXT_DISABLED),
@@ -2337,9 +2363,9 @@ pub fn show_about_dialog(
                                 for (k, d) in [
                                     (
                                         "Space / J / K / L",
-                                        "Play/pause · shuttle slower / pause / faster",
+                                        "Play / pause · shuttle slower / pause / faster",
                                     ),
-                                    ("[ / ] / \\", "Playback speed slower / faster / 1.0x"),
+                                    ("[ / ] / \\", "Playback speed slower / faster / 1.0×"),
                                     ("Shift+M", "Mute / unmute audio"),
                                     (
                                         ", / . / Shift+, / .",
@@ -2347,35 +2373,35 @@ pub fn show_about_dialog(
                                     ),
                                     (
                                         "T / U / Shift+K",
-                                        "2-Up Trim Focus · flip trim side · play around",
+                                        "2-Up Trim Focus · switch In/Out · play around",
                                     ),
-                                    ("Shift+Left / Right", "Fine seek -1s / +1s"),
+                                    ("Shift+Left / Right", "Fine seek ±1s"),
                                     ("Left / Right / Up / Down", "Seek ±5s / ±60s"),
                                     ("Alt+Left / Alt+Right", "Previous / next keyframe"),
                                     (
                                         "Ctrl+Left / Right / Home / End",
-                                        "Prev/next boundary · start / end",
+                                        "Previous / next boundary · start / end",
                                     ),
                                     (
                                         "= / - / Shift+Z / Ctrl+0",
-                                        "Zoom in / out / toggle fit / reset fit",
+                                        "Zoom in / out · toggle fit / reset fit",
                                     ),
                                     (
                                         "Alt or Ctrl+Wheel / Shift+Wheel",
-                                        "Cursor zoom / fast horizontal pan",
+                                        "Cursor zoom · fast horizontal pan",
                                     ),
                                     (
                                         "I / O / Shift+I / Shift+O",
-                                        "Mark In/Out · pin In/Out to playhead",
+                                        "Mark In / Out · pin In / Out to playhead",
                                     ),
                                     ("S / M / F2 / Del", "Split / join / rename / delete segment"),
                                     (
                                         "C / N / X / Ctrl+A",
-                                        "Keep-Cut / keyframe snap / check / select all",
+                                        "Keep / Cut · keyframe snap · check · select all",
                                     ),
                                     (
                                         "Alt+Up / Down / Enter / F5",
-                                        "Select prev/next · play segment / preview all",
+                                        "Select previous / next · play segment / preview all",
                                     ),
                                     (
                                         "Ctrl+O / S / E / Z / Y",
@@ -2469,7 +2495,7 @@ pub fn show_unsaved_changes_dialog(
             theme::divider_h(ui);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if theme::danger_tonal_button(ui, "Discard", theme::BTN_H_LG).clicked() {
+                if theme::danger_tonal_button(ui, "Discard changes", theme::BTN_H_LG).clicked() {
                     outcome = UnsavedChangesOutcome::DiscardAndClose;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

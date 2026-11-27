@@ -62,7 +62,7 @@ pub fn show_top_bar(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::menu_bar_trigger(ui, "vmax_menu_file", "File", |ui| {
-                    if theme::menu_item(ui, "Open video / project...", "Ctrl+O", true) {
+                    if theme::menu_item(ui, "Open video or project...", "Ctrl+O", true) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::OpenFile));
                     }
                     if theme::menu_item(ui, "Save project", "Ctrl+S", view.has_media) {
@@ -149,7 +149,7 @@ pub fn show_top_bar(
                 });
 
                 theme::menu_bar_trigger(ui, "vmax_menu_tools", "Tools", |ui| {
-                    if theme::menu_item(ui, "Quick snapshot", "F12", view.has_media) {
+                    if theme::menu_item(ui, "Save frame snapshot", "F12", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::QuickSnapshot));
                     }
                     if theme::menu_item(ui, "Audio-only extraction...", "", view.can_export) {

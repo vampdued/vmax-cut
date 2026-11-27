@@ -196,40 +196,37 @@ pub fn show_viewport_player_strip(
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().interact_size.y = row_h;
 
-            if theme::toggle_icon_button(
+            let start_r = theme::toggle_icon_button(
                 ui,
                 Icon::PrevCut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Jump to start (Home)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(start_r, "Jump to start", Some("Home")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpStart));
             }
-            if theme::toggle_icon_button(
+            let back_r = theme::toggle_icon_button(
                 ui,
                 Icon::SkipBack,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Seek -5s (Left)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(back_r, "Seek −5s", Some("Left")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(-5)));
             }
-            if theme::toggle_icon_button(
+            let prev_f_r = theme::toggle_icon_button(
                 ui,
                 Icon::StepBack,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Previous frame (,)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(prev_f_r, "Previous frame", Some(",")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::StepBackward));
             }
             let play_icon = if !has_media || view.playback.paused {
@@ -237,51 +234,48 @@ pub fn show_viewport_player_strip(
             } else {
                 Icon::Pause
             };
-            if theme::icon_button(
+            let play_r = theme::icon_button(
                 ui,
                 play_icon,
                 Vec2::new(34.0, row_h),
                 has_media,
                 has_media,
-                "Play / pause (Space)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(play_r, "Play / pause", Some("Space")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::TogglePlay));
             }
-            if theme::toggle_icon_button(
+            let next_f_r = theme::toggle_icon_button(
                 ui,
                 Icon::StepFwd,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Next frame (.)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(next_f_r, "Next frame", Some(".")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::StepForward));
             }
-            if theme::toggle_icon_button(
+            let fwd_r = theme::toggle_icon_button(
                 ui,
                 Icon::SkipFwd,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Seek +5s (Right)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(fwd_r, "Seek +5s", Some("Right")).clicked() {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(5)));
             }
-            if theme::toggle_icon_button(
+            let end_r = theme::toggle_icon_button(
                 ui,
                 Icon::NextCut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Jump to end (End)",
-            )
-            .clicked()
+                "",
+            );
+            if theme::tooltip(end_r, "Jump to end", Some("End")).clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpEnd));
             }
@@ -332,16 +326,16 @@ pub fn show_viewport_player_strip(
                 actions.push(TransportAction::Shortcut(ShortcutAction::ToggleSnap));
             }
 
-            // Quick Snapshot
-            if theme::toggle_icon_button(
+            // Save frame snapshot
+            let snap_btn = theme::toggle_icon_button(
                 ui,
                 Icon::Camera,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Quick snapshot (F12)",
-            )
-            .clicked()
+                "",
+            );
+            if theme::tooltip(snap_btn, "Save frame snapshot", Some("F12")).clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::QuickSnapshot));
             }
@@ -479,15 +473,15 @@ pub fn show_viewport_player_strip(
             } else {
                 Icon::Speaker
             };
-            if theme::toggle_icon_button(
+            let mute_r = theme::toggle_icon_button(
                 ui,
                 vol_icon,
                 Vec2::splat(row_h),
                 view.playback.muted,
                 has_media,
-                "Mute / unmute (Shift+M)",
-            )
-            .clicked()
+                "",
+            );
+            if theme::tooltip(mute_r, "Mute / unmute", Some("Shift+M")).clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::ToggleMute));
             }
@@ -606,15 +600,15 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 actions.push(TransportAction::Shortcut(ShortcutAction::MergeSelected));
             }
 
-            if theme::toggle_icon_button(
+            let del_r = theme::toggle_icon_button(
                 ui,
                 Icon::Trash,
                 Vec2::splat(row_h),
                 false,
                 has_media && view.has_selection,
-                "Delete selected segments (Del)",
-            )
-            .clicked()
+                "",
+            );
+            if theme::tooltip(del_r, "Delete selected segments", Some("Del")).clicked()
             {
                 actions.push(TransportAction::Shortcut(ShortcutAction::DeleteSelected));
             }
@@ -686,16 +680,15 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 actions.push(TransportAction::Shortcut(ShortcutAction::ZoomReset));
             }
 
-            if theme::toggle_icon_button(
+            let zin_r = theme::toggle_icon_button(
                 ui,
                 Icon::ZoomIn,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Zoom in (= / Ctrl+=)",
-            )
-            .clicked()
-            {
+                "",
+            );
+            if theme::tooltip(zin_r, "Zoom in", Some("=")).clicked() {
                 actions.push(TransportAction::ZoomBy(1.35));
             }
 
@@ -710,15 +703,15 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             );
             theme::tooltip(zoom_lbl, "Timeline zoom level", None);
 
-            if theme::toggle_icon_button(
+            let zout_r = theme::toggle_icon_button(
                 ui,
                 Icon::ZoomOut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "Zoom out (- / Ctrl+-)",
-            )
-            .clicked()
+                "",
+            );
+            if theme::tooltip(zout_r, "Zoom out", Some("-")).clicked()
             {
                 actions.push(TransportAction::ZoomBy(0.75));
             }

@@ -586,7 +586,7 @@ fn show_trim_focus_2up(
             }
 
             if theme::tooltip(
-                theme::tonal_button(ui, "Flip Side", btn_h),
+                theme::tonal_button(ui, "Switch In/Out", btn_h),
                 "Switch live playback between Outgoing and Incoming frame",
                 Some("U"),
             )
