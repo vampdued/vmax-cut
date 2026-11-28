@@ -2,6 +2,7 @@
 //! and Smart Cut) powered by external `ffmpeg`/`ffprobe` in `PATH` and `smart-media-cutter`.
 
 pub mod cli_tools;
+pub mod container_index;
 pub mod coordinator;
 pub mod export_plan;
 pub mod export_runner;

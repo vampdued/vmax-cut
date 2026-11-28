@@ -849,6 +849,9 @@ impl VmaxCutApp {
                         ExportModalState::from_defaults(&self.settings, Some(&info));
                     self.session.resolve_pending_v1_fps(info.avg_fps);
                     self.session.set_media_fps(info.avg_fps);
+                    if !info.keyframes.is_empty() {
+                        self.keyframe_index.replace(info.keyframes.clone());
+                    }
                     self.timeline.init_detail_zoom(info.duration);
                     self.media = Some(info);
                     let ch_noun = if ch_count == 1 { "chapter" } else { "chapters" };

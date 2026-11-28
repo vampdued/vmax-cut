@@ -437,7 +437,14 @@ impl MediaCoordinator {
                         continue;
                     }
                     match result {
-                        Ok(info) => events.push(CoordinatorEvent::ProbeLoaded(info)),
+                        Ok(info) => {
+                            if !info.keyframes.is_empty()
+                                && let Ok(mut cache) = self.keyframe_cache.lock()
+                            {
+                                cache.insert(0.0, info.duration.max(1.0), info.keyframes.clone());
+                            }
+                            events.push(CoordinatorEvent::ProbeLoaded(info));
+                        }
                         Err(e) => events.push(CoordinatorEvent::ProbeFailed(e)),
                     }
                 }

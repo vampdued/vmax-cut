@@ -36,9 +36,23 @@ fn test_probe_zero_full_scan_header_streams_and_empty_keyframes() {
         info.avg_fps
     );
     assert!(
-        info.keyframes.is_empty(),
-        "Zero-Full-Scan probe must not pre-scan keyframes on open"
+        info.keyframes.len() >= 4,
+        "Zero-Full-Scan MP4 container index should populate keyframes on open, got {}",
+        info.keyframes.len()
     );
+    let ffprobe_kfs =
+        query_keyframes_near_cancellable(&path, 0.0, 6.0, &cancel).expect("ffprobe keyframes");
+    assert_eq!(
+        info.keyframes.len(),
+        ffprobe_kfs.len(),
+        "MP4 container index keyframe count must match ffprobe"
+    );
+    for (fast_t, probe_t) in info.keyframes.iter().zip(ffprobe_kfs.iter()) {
+        assert!(
+            (fast_t - probe_t).abs() <= 0.02,
+            "MP4 keyframe mismatch: container={fast_t:.4}s vs ffprobe={probe_t:.4}s"
+        );
+    }
 
     let audio_tracks: Vec<_> = info
         .tracks
@@ -89,7 +103,23 @@ fn test_probe_hevc_mkv_open_gop_header() {
     assert!(info.video_codec.eq_ignore_ascii_case("hevc"));
     assert_eq!(info.width, 320);
     assert_eq!(info.height, 240);
-    assert!(info.keyframes.is_empty());
+    assert!(
+        !info.keyframes.is_empty(),
+        "Zero-Full-Scan MKV Cues index should populate keyframes on open"
+    );
+    let ffprobe_kfs =
+        query_keyframes_near_cancellable(&path, 0.0, 6.0, &cancel).expect("ffprobe mkv keyframes");
+    assert_eq!(
+        info.keyframes.len(),
+        ffprobe_kfs.len(),
+        "MKV Cues keyframe count must match ffprobe"
+    );
+    for (fast_t, probe_t) in info.keyframes.iter().zip(ffprobe_kfs.iter()) {
+        assert!(
+            (fast_t - probe_t).abs() <= 0.02,
+            "MKV keyframe mismatch: cues={fast_t:.4}s vs ffprobe={probe_t:.4}s"
+        );
+    }
 }
 
 #[test]

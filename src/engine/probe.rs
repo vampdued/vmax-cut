@@ -277,7 +277,10 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         video_profile,
         tracks,
         chapters,
-        keyframes: Vec::new(),
+        keyframes: crate::engine::container_index::extract_keyframes_fast(path)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         file_size_bytes: std::fs::metadata(path).ok().map(|md| md.len()),
         avg_fps_num,
         avg_fps_den,
