@@ -1,336 +1,24 @@
-//! DaVinci Resolve Cut Page-Style Dual-Scale Timeline:
-//! - Upper 22 px Full-Movie Overview Ribbon (permanently 100%-fit, never zooms; dimmed outside-viewport
-//!   scrim + bright draggable viewport bracket + free playhead)
-//! - Lower 68 px Detail & Trim Track (24 px ruler + 44 px segment/chapter lane; zero-frame-lag input
-//!   handling before paint, deduplicated scrub transactions, post-release settle hold, pixel-snapped
-//!   panning so scrubbing never jitters the bottom timeline)
-
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::core::models::{ChapterInfo, CutMode, Segment};
-
 use crate::core::timecode::{
     SnapDirection, clamp_time, format_timecode, min_frame_duration, quantize_to_frame,
-    seconds_to_frame, snap_to_nearest_keyframe,
+    snap_to_nearest_keyframe,
 };
 use crate::theme;
 
-const SETTLE_HOLD_MS: u64 = 220;
-
-#[derive(Debug, Clone)]
-pub enum TimelineAction {
-    PausePlayback,
-    SeekScrub {
-        time_sec: f64,
-        exact_intra_gop: bool,
-    },
-    SeekExact(f64),
-    SelectSegment {
-        uid: String,
-        additive: bool,
-        range: bool,
-    },
-    TrimDragStarted {
-        uid: String,
-        is_start: bool,
-        time_sec: f64,
-    },
-    TrimDragEnded,
-    TrimSegment {
-        uid: String,
-        start_sec: f64,
-        end_sec: f64,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DragMode {
-    None,
-    Scrub,
-    RulerPan,
-    OverviewTeleport,
-    TrimStart(String),
-    TrimEnd(String),
-}
-
-pub struct TimelineState {
-    pub zoom: f32,
-    pub scroll_x: f32,
-    last_view_w: f32,
-    manual_pan_hold: bool,
-    drag_mode: DragMode,
-    drag_start_x: f32,
-    drag_start_scroll_x: f32,
-    scrub_dragged: bool,
-    scrub_preview_sec: Option<f64>,
-    settle_target: Option<(f64, Instant)>,
-    last_scrub_dispatched: Option<f64>,
-    trim_preview: Option<(String, f64, f64)>,
-    trim_origin_edge_sec: f64,
-    trim_snapped_kf: Option<f64>,
-    trim_hit_limit: bool,
-    last_drag_sample: Option<(f32, Instant)>,
-    drag_speed_fps: f64,
-    saved_toggle_zoom: Option<f32>,
-}
-
-impl Default for TimelineState {
-    fn default() -> Self {
-        Self {
-            zoom: 1.0,
-            scroll_x: 0.0,
-            last_view_w: 800.0,
-            manual_pan_hold: false,
-            drag_mode: DragMode::None,
-            drag_start_x: 0.0,
-            drag_start_scroll_x: 0.0,
-            scrub_dragged: false,
-            scrub_preview_sec: None,
-            settle_target: None,
-            last_scrub_dispatched: None,
-            trim_preview: None,
-            trim_origin_edge_sec: 0.0,
-            trim_snapped_kf: None,
-            trim_hit_limit: false,
-            last_drag_sample: None,
-            drag_speed_fps: 0.0,
-            saved_toggle_zoom: None,
-        }
-    }
-}
+use super::trim_hud::{paint_trim_hud, trim_hud_avoid_range};
+use super::{DragMode, TimelineAction, TimelineState};
 
 impl TimelineState {
-    pub fn max_zoom_for(duration: f64) -> f32 {
-        if duration <= 0.0 {
-            1.0
-        } else {
-            ((duration / 6.0) as f32).clamp(8.0, 240.0)
-        }
-    }
-
-    /// Initializes the Lower Detail Timeline to a useful magnified working window on media open
-    /// so the Upper Overview and Lower Detail timelines immediately serve distinct scales.
-    pub fn init_detail_zoom(&mut self, duration: f64) {
-        if duration <= 25.0 {
-            self.zoom = 1.0;
-        } else {
-            let target_window_sec = if duration <= 120.0 { 24.0 } else { 30.0 };
-            let max_z = Self::max_zoom_for(duration);
-            self.zoom = ((duration / target_window_sec) as f32).clamp(2.0, max_z);
-        }
-        self.scroll_x = 0.0;
-        self.manual_pan_hold = false;
-        self.settle_target = None;
-        self.last_scrub_dispatched = None;
-    }
-
-    pub fn zoom_by_anchored(&mut self, factor: f32, duration: f64, anchor_time: f64) {
-        let max_z = Self::max_zoom_for(duration);
-        self.set_zoom_anchored(
-            (self.zoom * factor).clamp(1.0, max_z),
-            duration,
-            anchor_time,
-        );
-    }
-
-    pub fn set_zoom_anchored(&mut self, new_zoom: f32, duration: f64, anchor_time: f64) {
-        let max_z = Self::max_zoom_for(duration);
-        let clamped_z = new_zoom.clamp(1.0, max_z);
-        if duration <= 0.0 || self.last_view_w <= 1.0 {
-            self.zoom = clamped_z;
-            self.scroll_x = 0.0;
-            return;
-        }
-        let old_content_w = self.last_view_w * self.zoom;
-        let anchor_frac = (anchor_time / duration).clamp(0.0, 1.0) as f32;
-        let anchor_screen_offset = (anchor_frac * old_content_w - self.scroll_x)
-            .clamp(self.last_view_w * 0.08, self.last_view_w * 0.92);
-
-        self.zoom = clamped_z;
-        let new_content_w = self.last_view_w * self.zoom;
-        let max_scroll = (new_content_w - self.last_view_w).max(0.0);
-        self.scroll_x = (anchor_frac * new_content_w - anchor_screen_offset)
-            .clamp(0.0, max_scroll)
-            .round();
-        self.manual_pan_hold = false;
-    }
-
-    pub fn is_dragging(&self) -> bool {
-        !matches!(self.drag_mode, DragMode::None)
-    }
-
-    /// Configure a deterministic active endpoint trim drag for `vmax-cut-shots` captures.
-    pub fn set_demo_trim_drag(&mut self, active: Option<(String, bool, f64, f64, f64, bool)>) {
-        match active {
-            Some((uid, is_start, seg_start, seg_end, origin_sec, hit_limit)) => {
-                let live_sec = if is_start { seg_start } else { seg_end };
-                self.drag_mode = if is_start {
-                    DragMode::TrimStart(uid.clone())
-                } else {
-                    DragMode::TrimEnd(uid.clone())
-                };
-                self.trim_preview = Some((uid, seg_start, seg_end));
-                self.trim_origin_edge_sec = origin_sec;
-                self.scrub_preview_sec = Some(live_sec);
-                self.trim_hit_limit = hit_limit;
-                self.trim_snapped_kf = None;
-            }
-            None => {
-                self.drag_mode = DragMode::None;
-                self.trim_preview = None;
-                self.scrub_preview_sec = None;
-                self.trim_hit_limit = false;
-                self.trim_snapped_kf = None;
-            }
-        }
-    }
-
-    pub fn reset_zoom(&mut self) {
-        self.zoom = 1.0;
-        self.scroll_x = 0.0;
-        self.manual_pan_hold = false;
-        self.settle_target = None;
-        self.last_scrub_dispatched = None;
-    }
-
-    /// DaVinci Resolve `Shift+Z` zoom toggle: switches between 100% Fit and the prior detail zoom.
-    pub fn toggle_fit_zoom(&mut self, duration: f64, anchor_time: f64) {
-        if self.zoom > 1.01 {
-            self.saved_toggle_zoom = Some(self.zoom);
-            self.reset_zoom();
-        } else {
-            let max_z = Self::max_zoom_for(duration);
-            let default_detail = if duration <= 25.0 {
-                2.0
-            } else {
-                ((duration / 30.0) as f32).clamp(2.0, max_z)
-            };
-            let target_z = self
-                .saved_toggle_zoom
-                .unwrap_or(default_detail)
-                .clamp(1.5, max_z);
-            self.set_zoom_anchored(target_z, duration, anchor_time);
-        }
-    }
-
-    pub fn resume_auto_scroll(&mut self) {
-        self.manual_pan_hold = false;
-    }
-
-    /// Paged Follow: keeps the timeline rock-steady while playing and flips
-    /// forward one page when the playhead nears ~92% of the right edge.
-    pub fn follow_time(&mut self, time_sec: f64, _prev_sec: f64, duration: f64) {
-        if self.manual_pan_hold || self.zoom <= 1.01 || duration <= 0.0 {
-            return;
-        }
-        let content_w = self.last_view_w * self.zoom;
-        let max_scroll = (content_w - self.last_view_w).max(0.0);
-        let x = ((time_sec / duration).clamp(0.0, 1.0) as f32) * content_w;
-        if x < self.scroll_x || x > self.scroll_x + self.last_view_w * 0.92 {
-            self.scroll_x = (x - self.last_view_w * 0.08).clamp(0.0, max_scroll).round();
-        }
-    }
-
-    pub fn ensure_time_visible(&mut self, time_sec: f64, duration: f64) {
-        self.manual_pan_hold = false;
-        if self.zoom <= 1.01 || duration <= 0.0 {
-            self.scroll_x = 0.0;
-            return;
-        }
-        let content_w = self.last_view_w * self.zoom;
-        let max_scroll = (content_w - self.last_view_w).max(0.0);
-        let x = ((time_sec / duration).clamp(0.0, 1.0) as f32) * content_w;
-        if x < self.scroll_x || x > self.scroll_x + self.last_view_w * 0.92 {
-            self.scroll_x = (x - self.last_view_w * 0.2).clamp(0.0, max_scroll).round();
-        }
-    }
-
-    pub fn ensure_range_visible(&mut self, start_sec: f64, end_sec: f64, duration: f64) {
-        self.manual_pan_hold = false;
-        if self.zoom <= 1.01 || duration <= 0.0 {
-            self.scroll_x = 0.0;
-            return;
-        }
-        let content_w = self.last_view_w * self.zoom;
-        let max_scroll = (content_w - self.last_view_w).max(0.0);
-        let mid_x = (((start_sec + end_sec) * 0.5 / duration).clamp(0.0, 1.0) as f32) * content_w;
-        self.scroll_x = (mid_x - self.last_view_w * 0.5)
-            .clamp(0.0, max_scroll)
-            .round();
-    }
-
-    pub fn effective_time(&self, playhead_sec: f64) -> f64 {
-        if let Some(t) = self.scrub_preview_sec {
-            return t;
-        }
-        if let Some((t, started)) = self.settle_target
-            && started.elapsed() < Duration::from_millis(SETTLE_HOLD_MS)
-            && (playhead_sec - t).abs() > 0.05
-        {
-            return t;
-        }
-        playhead_sec
-    }
-
-    /// Returns the currently visible `[start_sec, end_sec]` window on the lower detail timeline.
-    pub fn visible_time_range(&self, duration: f64) -> Option<(f64, f64)> {
-        if duration <= 0.0 || self.last_view_w <= 1.0 {
-            return None;
-        }
-        let content_w = self.last_view_w * self.zoom;
-        if content_w <= 0.0 {
-            return None;
-        }
-        let start = f64::from((self.scroll_x / content_w).clamp(0.0, 1.0)) * duration;
-        let end =
-            f64::from(((self.scroll_x + self.last_view_w) / content_w).clamp(0.0, 1.0)) * duration;
-        Some((start, end))
-    }
-
-    pub fn is_scrubbing(&self) -> bool {
-        matches!(
-            self.drag_mode,
-            DragMode::Scrub
-                | DragMode::OverviewTeleport
-                | DragMode::TrimStart(_)
-                | DragMode::TrimEnd(_)
-        )
-    }
-
-    fn emit_scrub_if_changed(
-        &mut self,
-        t: f64,
-        min_dt: f64,
-        exact_intra_gop: bool,
-        actions: &mut Vec<TimelineAction>,
-    ) {
-        let should_send = match self.last_scrub_dispatched {
-            Some(prev) => (t - prev).abs() >= min_dt,
-            None => true,
-        };
-        if should_send {
-            self.last_scrub_dispatched = Some(t);
-            actions.push(TimelineAction::SeekScrub {
-                time_sec: t,
-                exact_intra_gop,
-            });
-        }
-    }
-
-    fn commit_exact_seek(&mut self, t: f64, actions: &mut Vec<TimelineAction>) {
-        self.scrub_preview_sec = None;
-        self.last_scrub_dispatched = None;
-        self.settle_target = Some((t, Instant::now()));
-        actions.push(TimelineAction::SeekExact(t));
-    }
-
     #[allow(clippy::too_many_arguments)]
-    pub fn show(
+    pub(super) fn show_detail(
         &mut self,
         ui: &mut egui::Ui,
+        avail_w: f32,
         duration: f64,
         playhead_sec: f64,
         is_playing: bool,
@@ -342,219 +30,13 @@ impl TimelineState {
         keyframes: &[f64],
         snap_keyframes_active: bool,
         fps: f64,
-    ) -> Vec<TimelineAction> {
-        let mut actions = Vec::new();
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let avail_w = ui.available_width().max(200.0);
-        self.last_view_w = avail_w;
-
-        // Clear settle hold once mpv actually reaches the target frame (not 50 ms!) or timeout elapses
-        let frame_tol = if fps > 0.0 {
-            (0.25 / fps).min(0.01)
-        } else {
-            0.008
-        };
-        if let Some((t, started)) = self.settle_target
-            && (started.elapsed() >= Duration::from_millis(SETTLE_HOLD_MS)
-                || (playhead_sec - t).abs() <= frame_tol)
-        {
-            self.settle_target = None;
-        }
-
-        let content_w = avail_w * self.zoom;
-        let max_scroll = (content_w - avail_w).max(0.0);
-        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll);
-
-        if is_playing && !self.is_scrubbing() && self.settle_target.is_none() {
-            self.follow_time(playhead_sec, playhead_sec, duration);
-        }
-
-        // Minimum meaningful scrub delta (1 pixel of overview width, clamped to [0.015s, 0.06s])
-        let ov_min_dt = (duration.max(0.0) / f64::from(avail_w)).clamp(0.015, 0.06);
-
-        // ------------------------------------------------------------
-        // 1. UPPER 22px FULL-MOVIE OVERVIEW RIBBON (process input FIRST, then paint)
-        // ------------------------------------------------------------
-        let (ov_rect, ov_resp) =
-            ui.allocate_exact_size(Vec2::new(avail_w, 22.0), Sense::click_and_drag());
-
-        if duration > 0.0 {
-            if (ov_resp.drag_started() || ov_resp.dragged())
-                && let Some(pos) = ov_resp.interact_pointer_pos()
-            {
-                let frac = f64::from((pos.x - ov_rect.left()) / avail_w).clamp(0.0, 1.0);
-                let t = frac * duration;
-                self.manual_pan_hold = false;
-                self.drag_mode = DragMode::OverviewTeleport;
-                self.scroll_x = ((frac as f32) * content_w - avail_w * 0.5)
-                    .clamp(0.0, max_scroll)
-                    .round();
-                self.scrub_preview_sec = Some(t);
-                self.settle_target = None;
-                self.emit_scrub_if_changed(t, ov_min_dt, false, &mut actions);
-                ui.ctx().request_repaint();
-            } else if ov_resp.drag_stopped() && self.drag_mode == DragMode::OverviewTeleport {
-                if let Some(t) = self.scrub_preview_sec.take() {
-                    self.commit_exact_seek(t, &mut actions);
-                }
-                self.drag_mode = DragMode::None;
-                ui.ctx().request_repaint();
-            } else if ov_resp.clicked()
-                && let Some(pos) = ov_resp.interact_pointer_pos()
-            {
-                let frac = f64::from((pos.x - ov_rect.left()) / avail_w).clamp(0.0, 1.0);
-                let t = frac * duration;
-                self.manual_pan_hold = false;
-                self.scroll_x = ((frac as f32) * content_w - avail_w * 0.5)
-                    .clamp(0.0, max_scroll)
-                    .round();
-                self.commit_exact_seek(t, &mut actions);
-                ui.ctx().request_repaint();
-            }
-        }
-
-        // Paint Overview Ribbon using the freshly updated `eff_time` & `self.scroll_x` (zero lag)
-        let ov_eff_time = self.effective_time(playhead_sec);
-        let ov_painter = ui.painter_at(ov_rect);
-        ov_painter.rect_filled(ov_rect, 0.0, theme::BG_TIMELINE_OV);
-        ov_painter.line_segment(
-            [ov_rect.left_top(), ov_rect.right_top()],
-            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-        );
-
-        if duration > 0.0 {
-            for seg in segments {
-                let x1 =
-                    ov_rect.left() + ((seg.start_sec / duration).clamp(0.0, 1.0) as f32) * avail_w;
-                let x2 =
-                    ov_rect.left() + ((seg.end_sec / duration).clamp(0.0, 1.0) as f32) * avail_w;
-                let col = if cut_mode == CutMode::Cut {
-                    theme::CUT_DANGER
-                } else {
-                    theme::parse_hex_color(&seg.color)
-                };
-                let alpha = if seg.enabled { 230 } else { 75 };
-                let bar = Rect::from_min_max(
-                    Pos2::new(x1, ov_rect.top() + 4.0),
-                    Pos2::new(x2.max(x1 + 2.0), ov_rect.bottom() - 4.0),
-                );
-                ov_painter.rect_filled(
-                    bar,
-                    2.0,
-                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha),
-                );
-            }
-
-            // Chapter ticks on overview ribbon (always full-movie 0..duration)
-            let ch_col = Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 165);
-            for ch in chapters {
-                let cx =
-                    ov_rect.left() + ((ch.start_sec / duration).clamp(0.0, 1.0) as f32) * avail_w;
-                ov_painter.line_segment(
-                    [
-                        Pos2::new(cx, ov_rect.top() + 2.0),
-                        Pos2::new(cx, ov_rect.bottom() - 2.0),
-                    ],
-                    Stroke::new(1.0_f32, ch_col),
-                );
-            }
-
-            // Active zoom viewport bracket + dimmed outside-viewport scrim
-            let vp_l = ov_rect.left() + (self.scroll_x / content_w) * avail_w;
-            let vp_w = (avail_w / content_w).clamp(0.018, 1.0) * avail_w;
-            let vp_r = (vp_l + vp_w).min(ov_rect.right());
-            let vp_rect = Rect::from_min_max(
-                Pos2::new(vp_l, ov_rect.top() + 2.0),
-                Pos2::new(vp_r, ov_rect.bottom() - 2.0),
-            );
-            if self.zoom > 1.01 {
-                let scrim = Color32::from_rgba_unmultiplied(5, 6, 9, 168);
-                if vp_l > ov_rect.left() {
-                    ov_painter.rect_filled(
-                        Rect::from_min_max(ov_rect.min, Pos2::new(vp_l, ov_rect.bottom())),
-                        0.0,
-                        scrim,
-                    );
-                }
-                if vp_r < ov_rect.right() {
-                    ov_painter.rect_filled(
-                        Rect::from_min_max(Pos2::new(vp_r, ov_rect.top()), ov_rect.max),
-                        0.0,
-                        scrim,
-                    );
-                }
-                ov_painter.rect_filled(
-                    vp_rect,
-                    2.0,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-                );
-                ov_painter.rect_stroke(
-                    vp_rect,
-                    2.0,
-                    Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 225)),
-                    egui::StrokeKind::Inside,
-                );
-            } else {
-                ov_painter.rect_stroke(
-                    vp_rect,
-                    1.0,
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 65)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-
-            // Overview playhead (always synced with lower detail timeline)
-            let ph_x = ov_rect.left() + ((ov_eff_time / duration).clamp(0.0, 1.0) as f32) * avail_w;
-            ov_painter.line_segment(
-                [
-                    Pos2::new(ph_x, ov_rect.top() + 2.0),
-                    Pos2::new(ph_x, ov_rect.bottom()),
-                ],
-                Stroke::new(1.8_f32, theme::PLAYHEAD),
-            );
-            ov_painter.add(egui::Shape::convex_polygon(
-                vec![
-                    Pos2::new(ph_x - 3.5, ov_rect.top() + 1.0),
-                    Pos2::new(ph_x + 3.5, ov_rect.top() + 1.0),
-                    Pos2::new(ph_x, ov_rect.top() + 5.0),
-                ],
-                theme::PLAYHEAD,
-                Stroke::NONE,
-            ));
-        }
-        ov_painter.line_segment(
-            [ov_rect.left_bottom(), ov_rect.right_bottom()],
-            Stroke::new(1.0_f32, theme::BORDER_STRONG),
-        );
-        if ov_resp.has_focus() {
-            ov_painter.rect_stroke(
-                ov_rect,
-                0.0,
-                Stroke::new(1.5_f32, theme::FOCUS_RING),
-                egui::StrokeKind::Inside,
-            );
-        }
-        ov_resp.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Slider,
-                duration > 0.0,
-                format!("Overview timeline, {}", format_timecode(ov_eff_time, false)),
-            )
-        });
-        theme::tooltip(
-            ov_resp,
-            "Overview Ribbon (100% fit): click or drag anywhere to jump across the full video",
-            None,
-        );
-
-        // ------------------------------------------------------------
-        // 2. LOWER 68px DETAIL & TRIM TIMELINE (process input FIRST, then paint)
-        // ------------------------------------------------------------
-        let detail_h = 68.0_f32;
+        actions: &mut Vec<TimelineAction>,
+    ) {
+        // 2. LOWER DETAIL & TRIM TIMELINE (process input FIRST, then paint)
+        let detail_h = self.track_layout.detail_total_h();
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(avail_w, detail_h), Sense::click_and_drag());
-        let ruler_rect = Rect::from_min_size(rect.min, Vec2::new(avail_w, 24.0));
-        let lane_rect = Rect::from_min_max(Pos2::new(rect.left(), ruler_rect.bottom()), rect.max);
+        let (ruler_rect, lane_rect, _waveform_rect) = self.track_layout.partition_detail(rect);
 
         // Wheel zoom (Ctrl+Wheel, Alt+Wheel, or trackpad pinch — cursor-anchored) & horizontal pan
         if resp.hovered() && duration > 0.0 {
@@ -732,12 +214,7 @@ impl TimelineState {
                         self.scrub_preview_sec = Some(qt);
                         self.settle_target = None;
                         if self.scrub_dragged {
-                            self.emit_scrub_if_changed(
-                                qt,
-                                detail_min_dt,
-                                exact_scrub,
-                                &mut actions,
-                            );
+                            self.emit_scrub_if_changed(qt, detail_min_dt, exact_scrub, actions);
                         }
                         ui.ctx().request_repaint();
                     }
@@ -791,7 +268,7 @@ impl TimelineState {
                                 s_clamped,
                                 detail_min_dt,
                                 exact_scrub,
-                                &mut actions,
+                                actions,
                             );
                             ui.ctx().request_repaint();
                         }
@@ -828,7 +305,7 @@ impl TimelineState {
                                 e_clamped,
                                 detail_min_dt,
                                 exact_scrub,
-                                &mut actions,
+                                actions,
                             );
                             ui.ctx().request_repaint();
                         }
@@ -839,7 +316,7 @@ impl TimelineState {
                 match self.drag_mode.clone() {
                     DragMode::Scrub => {
                         if let Some(t) = self.scrub_preview_sec.take() {
-                            self.commit_exact_seek(t, &mut actions);
+                            self.commit_exact_seek(t, actions);
                         }
                         ui.ctx().request_repaint();
                     }
@@ -850,7 +327,7 @@ impl TimelineState {
                                 start_sec: s,
                                 end_sec: e,
                             });
-                            self.commit_exact_seek(s, &mut actions);
+                            self.commit_exact_seek(s, actions);
                         }
                         actions.push(TimelineAction::TrimDragEnded);
                         ui.ctx().request_repaint();
@@ -862,7 +339,7 @@ impl TimelineState {
                                 start_sec: s,
                                 end_sec: e,
                             });
-                            self.commit_exact_seek(e, &mut actions);
+                            self.commit_exact_seek(e, actions);
                         }
                         actions.push(TimelineAction::TrimDragEnded);
                         ui.ctx().request_repaint();
@@ -882,7 +359,7 @@ impl TimelineState {
                     for ch in chapters {
                         let cx = pre_time_to_x(ch.start_sec);
                         if (pos.x - cx).abs() <= 6.0 && (pos.y - lane_rect.top()) <= 14.0 {
-                            self.commit_exact_seek(ch.start_sec, &mut actions);
+                            self.commit_exact_seek(ch.start_sec, actions);
                             handled = true;
                             break;
                         }
@@ -902,7 +379,7 @@ impl TimelineState {
                             range: shift,
                         });
                     }
-                    self.commit_exact_seek(t, &mut actions);
+                    self.commit_exact_seek(t, actions);
                 }
             }
         }
@@ -980,20 +457,14 @@ impl TimelineState {
             }
 
             // Reserve horizontal clearance around active trim HUD pill so ruler labels never clip
-            let trim_hud_avoid_x = if matches!(
-                self.drag_mode,
-                DragMode::TrimStart(_) | DragMode::TrimEnd(_)
-            ) {
-                let px = time_to_x(eff_time, rect);
-                let est_w = 240.0_f32;
-                let lx = (px - est_w * 0.5).clamp(
-                    rect.left() + 4.0,
-                    (rect.right() - est_w - 4.0).max(rect.left() + 4.0),
-                );
-                Some((lx - 6.0, lx + est_w + 6.0))
-            } else {
-                None
-            };
+            let trim_hud_avoid_x = trim_hud_avoid_range(
+                matches!(
+                    self.drag_mode,
+                    DragMode::TrimStart(_) | DragMode::TrimEnd(_)
+                ),
+                time_to_x(eff_time, rect),
+                rect,
+            );
 
             // Timecode ruler ticks (upper half of 24 px ruler so playhead triangle never overlaps)
             let vis_start = x_to_time(rect.left(), rect);
@@ -1376,88 +847,20 @@ impl TimelineState {
             let px = time_to_x(eff_time, rect);
             if px >= rect.left() && px <= rect.right() {
                 if is_trim_drag {
-                    let guide_col = if self.trim_hit_limit {
-                        theme::CUT_DANGER
-                    } else {
-                        Color32::from_rgb(0xFB, 0xBF, 0x24)
-                    };
-                    painter.line_segment(
-                        [
-                            Pos2::new(px, ruler_rect.bottom() - 1.0),
-                            Pos2::new(px, rect.bottom()),
-                        ],
-                        Stroke::new(2.0_f32, guide_col),
-                    );
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![
-                            Pos2::new(px, ruler_rect.bottom() - 6.0),
-                            Pos2::new(px + 4.5, ruler_rect.bottom() - 1.5),
-                            Pos2::new(px, ruler_rect.bottom() + 3.0),
-                            Pos2::new(px - 4.5, ruler_rect.bottom() - 1.5),
-                        ],
-                        guide_col,
-                        Stroke::NONE,
-                    ));
-
-                    // Live trim HUD badge (IN/OUT tag + timecode + signed frame delta + clip duration)
-                    let edge_tag = if matches!(self.drag_mode, DragMode::TrimStart(_)) {
-                        "IN"
-                    } else {
-                        "OUT"
-                    };
-                    let origin_f = seconds_to_frame(self.trim_origin_edge_sec, fps) as i64;
-                    let cur_f = seconds_to_frame(eff_time, fps) as i64;
-                    let delta_f = cur_f - origin_f;
-                    let sign = if delta_f >= 0 { "+" } else { "-" };
-                    let seg_dur = self
-                        .trim_preview
-                        .as_ref()
-                        .map_or(0.0, |(_, s, e)| (e - s).max(0.0));
-                    let kf_suffix = if self.trim_snapped_kf.is_some() {
-                        " · KF"
-                    } else {
-                        ""
-                    };
-                    let limit_suffix = if self.trim_hit_limit { " · LIMIT" } else { "" };
-                    let hud_txt = format!(
-                        "{edge_tag} {} ({sign}{}f · {:.2}s){kf_suffix}{limit_suffix}",
-                        format_timecode(eff_time, true),
-                        delta_f.unsigned_abs(),
-                        seg_dur,
-                    );
-                    let galley = painter.layout_no_wrap(
-                        hud_txt,
-                        FontId::monospace(10.5),
-                        theme::TEXT_PRIMARY,
-                    );
-                    let pill_w = galley.size().x + 14.0;
-                    let pill_h = 19.0_f32;
-                    let pill_x = (px - pill_w * 0.5).clamp(
-                        rect.left() + 4.0,
-                        (rect.right() - pill_w - 4.0).max(rect.left() + 4.0),
-                    );
-                    let pill_rect = Rect::from_min_size(
-                        Pos2::new(pill_x, ruler_rect.top() + 2.0),
-                        Vec2::new(pill_w, pill_h),
-                    );
-                    painter.rect_filled(
-                        pill_rect,
-                        CornerRadius::same(theme::RADIUS_SM),
-                        Color32::from_rgb(0x0F, 0x17, 0x2A),
-                    );
-                    painter.rect_stroke(
-                        pill_rect,
-                        CornerRadius::same(theme::RADIUS_SM),
-                        Stroke::new(1.5_f32, guide_col),
-                        egui::StrokeKind::Inside,
-                    );
-                    painter.galley(
-                        Pos2::new(
-                            pill_rect.left() + 7.0,
-                            pill_rect.center().y - galley.size().y * 0.5,
-                        ),
-                        galley,
-                        theme::TEXT_PRIMARY,
+                    paint_trim_hud(
+                        &painter,
+                        rect,
+                        ruler_rect,
+                        px,
+                        eff_time,
+                        self.trim_origin_edge_sec,
+                        matches!(self.drag_mode, DragMode::TrimStart(_)),
+                        self.trim_preview
+                            .as_ref()
+                            .map_or(0.0, |(_, s, e)| (e - s).max(0.0)),
+                        self.trim_snapped_kf.is_some(),
+                        self.trim_hit_limit,
+                        fps,
                     );
                 } else {
                     painter.line_segment(
@@ -1527,8 +930,6 @@ impl TimelineState {
                 format!("Detail timeline, {}", format_timecode(eff_time, true)),
             )
         });
-
-        actions
     }
 }
 
