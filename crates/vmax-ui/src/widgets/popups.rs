@@ -104,7 +104,7 @@ pub fn menu_bar_trigger(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }
@@ -177,7 +177,7 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> boo
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }
@@ -198,6 +198,79 @@ pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> boo
             TEXT_DISABLED,
         );
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let triggered = enabled
+        && (resp.clicked()
+            || (resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                })));
+    if triggered {
+        ui.memory_mut(|m| m.close_popup());
+        true
+    } else {
+        false
+    }
+}
+
+/// Checkable VMAX menu item using a Phosphor `Icon::Check` glyph instead of raw Unicode.
+pub fn menu_item_checked(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: &str,
+    checked: bool,
+    enabled: bool,
+) -> bool {
+    let w = ui.max_rect().width().clamp(180.0, 260.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_MD), sense);
+
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_CONTROL_HOVER);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(2.0_f32, FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if enabled { TEXT_PRIMARY } else { TEXT_DISABLED };
+    if checked {
+        ui.painter().text(
+            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            Icon::Check.glyph(),
+            phosphor_font(12.5),
+            if enabled { FOCUS_RING } else { TEXT_DISABLED },
+        );
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::monospace(11.5),
+            TEXT_DISABLED,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, checked, label)
+    });
     let triggered = enabled
         && (resp.clicked()
             || (resp.has_focus()
@@ -285,7 +358,7 @@ fn popover_button_impl(
     let stroke = if !enabled {
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     } else if is_open || resp.has_focus() {
-        Stroke::new(1.5_f32, FOCUS_RING)
+        Stroke::new(2.0_f32, FOCUS_RING)
     } else {
         Stroke::new(1.0_f32, BORDER_STRONG)
     };
@@ -438,7 +511,7 @@ pub fn select_dropdown(
     let stroke = if !opts.enabled {
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     } else if is_open || resp.has_focus() {
-        Stroke::new(1.5_f32, FOCUS_RING)
+        Stroke::new(2.0_f32, FOCUS_RING)
     } else {
         Stroke::new(1.0_f32, BORDER_STRONG)
     };
@@ -519,34 +592,52 @@ pub fn select_dropdown(
     resp
 }
 
-/// Standardized VMAX hover tooltip with optional right-aligned monospace shortcut keycap.
+fn paint_tooltip_contents(ui: &mut Ui, text: &str, shortcut: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(egui::RichText::new(text).size(12.0).color(TEXT_PRIMARY));
+        if let Some(sc) = shortcut {
+            egui::Frame::new()
+                .fill(BG_CONTROL)
+                .corner_radius(CornerRadius::same(RADIUS_SM))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .inner_margin(egui::Margin::symmetric(5, 1))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(sc)
+                            .monospace()
+                            .size(11.0)
+                            .color(TEXT_SECONDARY),
+                    );
+                });
+        }
+    });
+}
+
+/// Standardized VMAX hover & keyboard-focus tooltip with optional right-aligned shortcut keycap.
 pub fn tooltip(resp: Response, text: &str, shortcut: Option<&str>) -> Response {
-    if !resp.hovered() {
+    if !resp.hovered() && !resp.has_focus() {
         return resp;
     }
-    let text = text.to_string();
-    let shortcut = shortcut.map(str::to_string);
-    resp.on_hover_ui(move |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(egui::RichText::new(&text).size(12.0).color(TEXT_PRIMARY));
-            if let Some(sc) = &shortcut {
-                egui::Frame::new()
-                    .fill(BG_CONTROL)
-                    .corner_radius(CornerRadius::same(RADIUS_SM))
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(sc)
-                                .monospace()
-                                .size(11.0)
-                                .color(TEXT_SECONDARY),
-                        );
-                    });
-            }
+    if resp.hovered() {
+        let text = text.to_string();
+        let shortcut = shortcut.map(str::to_string);
+        return resp.on_hover_ui(move |ui| {
+            paint_tooltip_contents(ui, &text, shortcut.as_deref());
         });
-    })
+    }
+    let pos = Pos2::new(resp.rect.left(), resp.rect.bottom() + 4.0);
+    egui::Area::new(resp.id.with("vmax_focus_tip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos)
+        .interactable(false)
+        .constrain(true)
+        .show(&resp.ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                paint_tooltip_contents(ui, text, shortcut);
+            });
+        });
+    resp
 }
 
 /// Compact muted monospace header for right-click context menus (`Shot 60 · 0:06` / `3 segments selected`).
@@ -591,7 +682,7 @@ pub fn menu_item_danger(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool)
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }
@@ -618,6 +709,7 @@ pub fn menu_item_danger(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool)
             if hovered { TEXT_PRIMARY } else { TEXT_DISABLED },
         );
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let triggered = enabled
         && (resp.clicked()
             || (resp.has_focus()
@@ -649,30 +741,45 @@ pub fn menu_color_swatches(
             ui.add_space(8.0);
             ui.label(egui::RichText::new(label).size(12.0).color(TEXT_SECONDARY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for &hex in palette.iter().rev() {
                     let col = parse_hex_color(hex);
                     let is_active = active_hex.is_some_and(|a| a.eq_ignore_ascii_case(hex));
-                    let (sw_rect, sw_resp) =
-                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                    let (hit_rect, sw_resp) =
+                        ui.allocate_exact_size(Vec2::splat(BTN_H_SM), Sense::click());
+                    let sw_rect = Rect::from_center_size(hit_rect.center(), Vec2::splat(14.0));
                     ui.painter()
                         .rect_filled(sw_rect, CornerRadius::same(3), col);
-                    let stroke = if is_active || sw_resp.hovered() {
+                    let stroke = if sw_resp.has_focus() {
+                        Stroke::new(2.0_f32, FOCUS_RING)
+                    } else if is_active || sw_resp.hovered() {
                         Stroke::new(1.5_f32, TEXT_PRIMARY)
                     } else {
                         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 64))
                     };
                     ui.painter().rect_stroke(
-                        sw_rect,
+                        if sw_resp.has_focus() {
+                            hit_rect.shrink(2.0)
+                        } else {
+                            sw_rect
+                        },
                         CornerRadius::same(3),
                         stroke,
                         egui::StrokeKind::Inside,
                     );
+                    sw_resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::Button, true, is_active, hex)
+                    });
                     if sw_resp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    if sw_resp.clicked() {
+                    let triggered = sw_resp.clicked()
+                        || (sw_resp.has_focus()
+                            && ui.input(|i| {
+                                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                            }));
+                    if triggered {
                         picked = Some(hex.to_string());
                         ui.memory_mut(|m| m.close_popup());
                     }

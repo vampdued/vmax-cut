@@ -44,6 +44,14 @@ impl DetectionKind {
         }
     }
 
+    pub fn label_lower(self) -> &'static str {
+        match self {
+            Self::Silence => "silence",
+            Self::BlackFrames => "black frames",
+            Self::SceneCuts => "scene cuts",
+        }
+    }
+
     fn segment_prefix(self) -> &'static str {
         match self {
             Self::Silence => "Segment",

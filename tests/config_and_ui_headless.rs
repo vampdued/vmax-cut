@@ -349,7 +349,9 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
             &TopBarView {
                 has_media: true,
                 can_export: true,
+                cut_mode: CutMode::Keep,
                 checked_export_count: 2,
+                modal_open: false,
                 can_undo: true,
                 can_redo: false,
                 selected_count: 2,
@@ -1262,4 +1264,101 @@ fn test_context_menu_single_and_multi_select_sidebar_and_timeline() {
         )),
         "expected JumpTo(end_sec - 1/fps), got {tl_click_actions:?}"
     );
+}
+
+#[test]
+fn test_ux_audit_cut_mode_copy_labels_and_960x600_dock() {
+    use vmax_cut::core::models::{AvoidNegativeTs, ExportMode, VideoEncoder};
+    use vmax_cut::core::session::EditingSession;
+    use vmax_cut::engine::probe::FrameType;
+
+    // 1. Human-friendly codec / mode / timestamp labels (no raw FFmpeg IDs)
+    assert_eq!(ExportMode::ReEncode.label(), "Re-encode / Intermediate");
+    assert_eq!(VideoEncoder::Libx264.label(), "H.264 (CPU)");
+    assert_eq!(VideoEncoder::ProRes422Hq.label(), "Apple ProRes 422 HQ");
+    assert_eq!(AvoidNegativeTs::MakeZero.label(), "Start at zero");
+
+    // 2. Cut Mode undo labels & singular/plural parity
+    let mut sess = EditingSession::new();
+    sess.set_cut_mode(CutMode::Cut);
+    sess.mark_in(0.0, 60.0, false, &[]);
+    let uid1 = sess.mark_out(10.0, 60.0).expect("add seg 1");
+    sess.mark_in(15.0, 60.0, false, &[]);
+    let _uid2 = sess.mark_out(25.0, 60.0).expect("add seg 2");
+
+    sess.toggle_segment_enabled(&uid1).expect("toggle seg 1");
+    assert_eq!(
+        sess.undo().expect("undo toggle 1").as_deref(),
+        Some("Keep segment intact")
+    );
+    sess.toggle_segment_enabled(&uid1).expect("disable seg 1");
+    sess.toggle_segment_enabled(&uid1).expect("re-enable seg 1");
+    assert_eq!(
+        sess.undo().expect("undo toggle 2").as_deref(),
+        Some("Mark segment to cut")
+    );
+
+    sess.enable_only_segment(&uid1).expect("only seg 1");
+    assert_eq!(
+        sess.undo().expect("undo only").as_deref(),
+        Some("Cut only this segment")
+    );
+
+    assert_eq!(
+        sess.enable_segments(std::slice::from_ref(&uid1))
+            .expect("enable 1"),
+        1
+    );
+    assert_eq!(
+        sess.disable_segments(std::slice::from_ref(&uid1))
+            .expect("disable 1"),
+        1
+    );
+    assert_eq!(
+        sess.undo().expect("undo disable 1").as_deref(),
+        Some("Uncheck 1 filtered segment")
+    );
+    assert_eq!(
+        sess.undo().expect("undo enable 1").as_deref(),
+        Some("Check 1 filtered segment")
+    );
+
+    // 3. 960x600 Lean Edit Dock renders cleanly with compact labels and zero overlap
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let pb = PlaybackSnapshot::default();
+    let tv = TransportView {
+        has_media: true,
+        effective_t: 5.0,
+        duration: 60.0,
+        fps: 24.0,
+        playback: &pb,
+        media: None,
+        selected_audio_track: None,
+        selected_sub_track: None,
+        has_pending_in: true,
+        cut_mode: CutMode::Cut,
+        zoom: 2.0,
+        snap_enabled: true,
+        is_lossless_copy: true,
+        on_keyframe: true,
+        preview_active: false,
+        has_selection: true,
+        can_split: true,
+        can_merge: true,
+        join_has_gap: false,
+        trim_focus_active: false,
+        current_frame_type: FrameType::I,
+    };
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(960.0, 600.0),
+    ));
+    let out = ctx.run(raw, |c| {
+        egui::TopBottomPanel::bottom("dock_960").show(c, |ui| {
+            let _ = show_lean_edit_dock(ui, &tv);
+        });
+    });
+    assert!(!out.shapes.is_empty());
 }

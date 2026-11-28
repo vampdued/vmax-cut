@@ -8,20 +8,35 @@ use crate::tokens::*;
 /// `14 px` thumb with `FOCUS_RING`, keyboard `Left`/`Right` stepping, and tabular
 /// monospace readout).
 pub fn slider_u8(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8>) -> Response {
+    slider_u8_enabled(ui, value, range, true)
+}
+
+/// Custom VMAX horizontal `u8` slider with explicit enabled state (no double-dimming).
+pub fn slider_u8_enabled(
+    ui: &mut Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    enabled: bool,
+) -> Response {
     let min_v = *range.start();
     let max_v = (*range.end()).max(min_v.saturating_add(1));
     let track_w = 148.0_f32;
     let readout_w = 34.0_f32;
     let total_w = track_w + 10.0 + readout_w;
-    let (rect, mut resp) =
-        ui.allocate_exact_size(Vec2::new(total_w, BTN_H_MD), Sense::click_and_drag());
+    let sense = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(total_w, BTN_H_MD), sense);
 
     let rail_left = rect.left() + 7.0;
     let rail_right = rect.left() + track_w - 7.0;
     let rail_len = (rail_right - rail_left).max(1.0);
     let cy = rect.center().y;
 
-    if (resp.dragged() || resp.clicked())
+    if enabled
+        && (resp.dragged() || resp.clicked())
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let t = ((pos.x - rail_left) / rail_len).clamp(0.0, 1.0);
@@ -31,7 +46,7 @@ pub fn slider_u8(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8
             resp.mark_changed();
         }
     }
-    if resp.has_focus() {
+    if enabled && resp.has_focus() {
         if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) && *value > min_v {
             *value -= 1;
             resp.mark_changed();
@@ -65,7 +80,7 @@ pub fn slider_u8(ui: &mut Ui, value: &mut u8, range: std::ops::RangeInclusive<u8
     let thumb_center = Pos2::new(thumb_x, cy);
     if resp.has_focus() || resp.dragged() {
         ui.painter()
-            .circle_stroke(thumb_center, 9.0, Stroke::new(1.5_f32, FOCUS_RING));
+            .circle_stroke(thumb_center, 9.0, Stroke::new(2.0_f32, FOCUS_RING));
     }
     ui.painter().circle_filled(thumb_center, 6.5, TEXT_PRIMARY);
     ui.painter()
@@ -226,7 +241,7 @@ pub fn slider_f64(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }

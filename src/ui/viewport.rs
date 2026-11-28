@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::core::timecode::{format_timecode, seconds_to_frame};
 use crate::engine::probe::FrameType;
@@ -249,7 +249,7 @@ fn show_trim_focus_2up(
     let left_border = if left_active {
         Stroke::new(2.0_f32, theme::ACCENT)
     } else {
-        Stroke::new(1.0_f32, theme::BORDER_STRONG)
+        Stroke::new(1.0_f32, theme::CUT_DANGER)
     };
     painter.rect_filled(
         left_pane,
@@ -279,7 +279,11 @@ fn show_trim_focus_2up(
             "LAST CUT FRAME (-1f)"
         },
         egui::FontId::proportional(12.0),
-        theme::TEXT_PRIMARY,
+        if left_active {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::DANGER_TEXT_SOFT
+        },
     );
     paint_frame_badge(
         &painter,
@@ -341,7 +345,7 @@ fn show_trim_focus_2up(
     let left_status = if tf.outgoing_type == FrameType::I {
         "Lossless Copy safe — exact keyframe boundary"
     } else if tf.is_lossless_copy {
-        "Non-keyframe — Lossless Copy snaps start to preceding I-FRM"
+        "Non-keyframe — Lossless Copy snaps start to preceding keyframe"
     } else {
         "Smart Cut / Re-encode — frame-exact boundary"
     };
@@ -386,7 +390,7 @@ fn show_trim_focus_2up(
     // Paint Right Pane (FIRST EXCLUDED / NEXT FRAME +1f)
     let right_active = tf.active_side == TrimFocusSide::Incoming;
     let right_border = if right_active {
-        Stroke::new(2.0_f32, theme::PLAYHEAD)
+        Stroke::new(2.0_f32, theme::ACCENT)
     } else {
         Stroke::new(1.0_f32, theme::CUT_DANGER)
     };
@@ -417,7 +421,11 @@ fn show_trim_focus_2up(
             "FIRST CUT FRAME (+1f)"
         },
         egui::FontId::proportional(12.0),
-        theme::DANGER_TEXT_SOFT,
+        if right_active {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::DANGER_TEXT_SOFT
+        },
     );
     paint_frame_badge(
         &painter,
@@ -479,7 +487,7 @@ fn show_trim_focus_2up(
     };
     let right_status = if let Some(next_kf) = tf.next_keyframe_sec {
         let delta_kf = (next_kf - tf.outgoing_sec).max(0.0);
-        format!("{right_base} · Next I-FRM in +{delta_kf:.2}s")
+        format!("{right_base} · Next keyframe in +{delta_kf:.2}s")
     } else {
         right_base.to_string()
     };
@@ -491,18 +499,37 @@ fn show_trim_focus_2up(
         theme::TEXT_SECONDARY,
     );
 
+    // Click either inactive pane to flip active trim side
+    let left_resp = ui.interact(left_pane, ui.id().with("tf_left_pane"), Sense::click());
+    if !left_active && left_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !left_active && left_resp.clicked() {
+        action = ViewportAction::FlipTrimSide;
+    }
+    let right_resp = ui.interact(right_pane, ui.id().with("tf_right_pane"), Sense::click());
+    if !right_active && right_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !right_active && right_resp.clicked() {
+        action = ViewportAction::FlipTrimSide;
+    }
+
     // Interactive Cut Control Strip controls
+    let inner_strip = strip_rect.shrink2(Vec2::new(10.0, 8.0));
+    let compact_strip = inner_strip.width() < 680.0;
     ui.scope_builder(
         egui::UiBuilder::new()
-            .max_rect(strip_rect.shrink2(Vec2::new(10.0, 8.0)))
+            .max_rect(inner_strip)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_clip_rect(ui.clip_rect().intersect(inner_strip));
+            ui.spacing_mut().item_spacing.x = if compact_strip { 4.0 } else { 6.0 };
             let btn_h = theme::BTN_H_LG;
 
             if theme::tooltip(
                 theme::tonal_button(ui, "-5f", btn_h),
-                "Step back 5 frames",
+                "Nudge trim back 5 frames",
                 Some("Shift+,"),
             )
             .clicked()
@@ -511,7 +538,7 @@ fn show_trim_focus_2up(
             }
             if theme::tooltip(
                 theme::tonal_button(ui, "-1f", btn_h),
-                "Step back 1 frame",
+                "Nudge trim back 1 frame",
                 Some(","),
             )
             .clicked()
@@ -520,9 +547,11 @@ fn show_trim_focus_2up(
             }
 
             let play_lbl = if tf.play_around_active {
-                "Stop Loop"
+                "Stop loop"
+            } else if compact_strip {
+                "Play around"
             } else {
-                "Play Around (2s · Loop)"
+                "Play around (2s · Loop)"
             };
             if theme::tooltip(
                 theme::icon_label_button_h(
@@ -548,7 +577,7 @@ fn show_trim_focus_2up(
 
             if theme::tooltip(
                 theme::tonal_button(ui, "+1f", btn_h),
-                "Step forward 1 frame",
+                "Nudge trim forward 1 frame",
                 Some("."),
             )
             .clicked()
@@ -557,7 +586,7 @@ fn show_trim_focus_2up(
             }
             if theme::tooltip(
                 theme::tonal_button(ui, "+5f", btn_h),
-                "Step forward 5 frames",
+                "Nudge trim forward 5 frames",
                 Some("Shift+."),
             )
             .clicked()
@@ -567,18 +596,28 @@ fn show_trim_focus_2up(
 
             theme::divider_v(ui, btn_h);
 
+            let kf_lbl = if compact_strip {
+                "Prev KF"
+            } else {
+                "Prev keyframe"
+            };
             if theme::tooltip(
-                theme::tonal_button(ui, "Snap to I-FRM", btn_h),
-                "Jump to nearest keyframe (I-FRM)",
-                Some("Alt+Left/Right"),
+                theme::tonal_button(ui, kf_lbl, btn_h),
+                "Jump to preceding keyframe",
+                Some("Alt+Left"),
             )
             .clicked()
             {
                 action = ViewportAction::SnapToKeyframe;
             }
 
+            let flip_lbl = if compact_strip {
+                "Flip"
+            } else {
+                "Switch In/Out"
+            };
             if theme::tooltip(
-                theme::tonal_button(ui, "Switch In/Out", btn_h),
+                theme::tonal_button(ui, flip_lbl, btn_h),
                 "Switch live playback between Outgoing and Incoming frame",
                 Some("U"),
             )
@@ -589,7 +628,7 @@ fn show_trim_focus_2up(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::tooltip(
-                    theme::tonal_button(ui, "Done (T)", btn_h),
+                    theme::tonal_button(ui, "Done", btn_h),
                     "Exit 2-Up Trim Focus",
                     Some("T / Esc"),
                 )
@@ -657,7 +696,7 @@ fn paint_recent_files_panel(
             ui.painter()
                 .rect_filled(row_rect, CornerRadius::same(theme::RADIUS_SM), fill);
             let stroke = if resp.has_focus() {
-                Stroke::new(1.5_f32, theme::FOCUS_RING)
+                Stroke::new(2.0_f32, theme::FOCUS_RING)
             } else {
                 Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
             };

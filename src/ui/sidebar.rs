@@ -469,7 +469,8 @@ fn show_segment_pill(
         Icon::Close,
         Vec2::splat(theme::BTN_H_SM),
         true,
-        "Remove segment",
+        "Delete segment",
+        Some("Del"),
     )
     .clicked()
     {
@@ -627,91 +628,85 @@ pub fn show_sidebar(
         .collect();
 
     let search_enabled = has_media && !segments.is_empty();
-    ui.add_enabled_ui(search_enabled, |ui| {
-        fixed_row(ui, 26.0, |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let has_query = !view.filter_query.is_empty();
-            let all_visible_checked =
-                !visible_indices.is_empty() && visible_indices.iter().all(|&i| segments[i].enabled);
-            let toggle_lbl = if all_visible_checked {
-                "Uncheck shown"
-            } else {
-                "Check shown"
-            };
-            let toggle_btn_w = if all_visible_checked { 96.0 } else { 86.0 };
-            let count_txt = if q_lower.is_empty() {
-                String::new()
-            } else {
-                format!("{} of {}", visible_indices.len(), segments.len())
-            };
-            let count_w = if q_lower.is_empty() { 0.0 } else { 48.0 };
-            let row_w = ui.available_width();
-            let check_btn_w = if q_lower.is_empty() {
-                0.0
-            } else {
-                toggle_btn_w + 6.0
-            };
-            let clear_btn_w = if has_query {
-                theme::BTN_H_SM + 6.0
-            } else {
-                0.0
-            };
-            let input_w = (row_w - count_w - check_btn_w - clear_btn_w - 4.0)
-                .floor()
-                .max(84.0);
-            theme::text_input(
+    fixed_row(ui, 26.0, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let has_query = !view.filter_query.is_empty();
+        let all_visible_checked =
+            !visible_indices.is_empty() && visible_indices.iter().all(|&i| segments[i].enabled);
+        let toggle_lbl = if all_visible_checked {
+            "Uncheck shown"
+        } else {
+            "Check shown"
+        };
+        let toggle_btn_w = if all_visible_checked { 96.0 } else { 86.0 };
+        let count_txt = if q_lower.is_empty() {
+            String::new()
+        } else {
+            format!("{} of {}", visible_indices.len(), segments.len())
+        };
+        let count_w = if q_lower.is_empty() { 0.0 } else { 48.0 };
+        let row_w = ui.available_width();
+        let check_btn_w = if q_lower.is_empty() {
+            0.0
+        } else {
+            toggle_btn_w + 6.0
+        };
+        let clear_btn_w = if has_query {
+            theme::BTN_H_SM + 6.0
+        } else {
+            0.0
+        };
+        let input_w = (row_w - count_w - check_btn_w - clear_btn_w - 4.0)
+            .floor()
+            .max(84.0);
+        theme::text_input(
+            ui,
+            view.filter_query,
+            theme::TextInputOpts::new(input_w)
+                .height(theme::BTN_H_SM)
+                .enabled(search_enabled)
+                .leading_icon(Icon::Search)
+                .hint("Filter segments..."),
+        );
+        if has_query
+            && theme::danger_icon_button(
                 ui,
-                view.filter_query,
-                theme::TextInputOpts::new(input_w)
-                    .height(theme::BTN_H_SM)
-                    .leading_icon(Icon::Search)
-                    .hint("Filter segments..."),
+                Icon::Close,
+                Vec2::splat(theme::BTN_H_SM),
+                search_enabled,
+                "Clear filter",
+                None,
+            )
+            .clicked()
+        {
+            view.filter_query.clear();
+        }
+
+        if !q_lower.is_empty() {
+            ui.add_sized(
+                Vec2::new(42.0, theme::BTN_H_SM),
+                egui::Label::new(
+                    egui::RichText::new(&count_txt)
+                        .monospace()
+                        .size(10.5)
+                        .color(theme::TEXT_SECONDARY),
+                ),
             );
-            if has_query
-                && theme::danger_icon_button(
-                    ui,
-                    Icon::Close,
-                    Vec2::splat(theme::BTN_H_SM),
-                    true,
-                    "Clear filter",
-                )
+            let btn_enabled = search_enabled && !visible_indices.is_empty();
+            if theme::tonal_button_fixed(ui, toggle_lbl, toggle_btn_w, theme::BTN_H_SM, btn_enabled)
                 .clicked()
             {
-                view.filter_query.clear();
-            }
-
-            if !q_lower.is_empty() {
-                ui.add_sized(
-                    Vec2::new(42.0, theme::BTN_H_SM),
-                    egui::Label::new(
-                        egui::RichText::new(&count_txt)
-                            .monospace()
-                            .size(10.5)
-                            .color(theme::TEXT_SECONDARY),
-                    ),
-                );
-                let btn_enabled = !visible_indices.is_empty();
-                if theme::tonal_button_fixed(
-                    ui,
-                    toggle_lbl,
-                    toggle_btn_w,
-                    theme::BTN_H_SM,
-                    btn_enabled,
-                )
-                .clicked()
-                {
-                    let uids = visible_indices
-                        .iter()
-                        .map(|&i| segments[i].uid.clone())
-                        .collect();
-                    if all_visible_checked {
-                        actions.push(SidebarAction::UncheckVisible(uids));
-                    } else {
-                        actions.push(SidebarAction::CheckVisible(uids));
-                    }
+                let uids = visible_indices
+                    .iter()
+                    .map(|&i| segments[i].uid.clone())
+                    .collect();
+                if all_visible_checked {
+                    actions.push(SidebarAction::UncheckVisible(uids));
+                } else {
+                    actions.push(SidebarAction::CheckVisible(uids));
                 }
             }
-        });
+        }
     });
 
     ui.add_space(6.0);
@@ -722,11 +717,7 @@ pub fn show_sidebar(
     // 3. EXACT VERTICAL RECT PARTITION: [list_rect (flex) | footer_rect (fixed)]
     // -----------------------------------------------------------------------
     let two_row_trim = ui.available_width() < 332.0;
-    let clip_ctx_h = if single_selected.is_some() {
-        20.0_f32
-    } else {
-        0.0_f32
-    };
+    let clip_ctx_h = 20.0_f32;
     let footer_h = if two_row_trim {
         104.0_f32 + clip_ctx_h
     } else {
@@ -947,7 +938,7 @@ pub fn show_sidebar(
             }
         });
         ui.add_space(4.0);
-        ui.add_enabled_ui(true, |ui| {
+        {
             let row_h = theme::BTN_H_MD;
             if two_row_trim {
                 let label_w = 22.0_f32;
@@ -984,7 +975,8 @@ pub fn show_sidebar(
                         Vec2::splat(row_h),
                         false,
                         single_selected.is_some(),
-                        "Set In to playhead",
+                        "Pin In to playhead",
+                        Some("Shift+I"),
                     )
                     .clicked()
                         && let Some(seg) = single_selected
@@ -1023,7 +1015,8 @@ pub fn show_sidebar(
                         Vec2::splat(row_h),
                         false,
                         single_selected.is_some(),
-                        "Set Out to playhead",
+                        "Pin Out to playhead",
+                        Some("Shift+O"),
                     )
                     .clicked()
                         && let Some(seg) = single_selected
@@ -1074,7 +1067,8 @@ pub fn show_sidebar(
                         Vec2::splat(row_h),
                         false,
                         single_selected.is_some(),
-                        "Set In to playhead",
+                        "Pin In to playhead",
+                        Some("Shift+I"),
                     )
                     .clicked()
                         && let Some(seg) = single_selected
@@ -1113,7 +1107,8 @@ pub fn show_sidebar(
                         Vec2::splat(row_h),
                         false,
                         single_selected.is_some(),
-                        "Set Out to playhead",
+                        "Pin Out to playhead",
+                        Some("Shift+O"),
                     )
                     .clicked()
                         && let Some(seg) = single_selected
@@ -1122,7 +1117,7 @@ pub fn show_sidebar(
                     }
                 });
             }
-        });
+        }
     } else if sel_count >= 2 {
         let all_selected_enabled = segments
             .iter()

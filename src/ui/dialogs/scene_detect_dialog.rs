@@ -57,7 +57,7 @@ pub fn show_scene_detect_dialog(
     theme::modal_window(
         ctx,
         "vmax_scene_detect_modal",
-        "Detect Scene Cuts",
+        "Detect scene cuts",
         Vec2::new(MODAL_W, MODAL_H),
         true,
         &mut keep_open,
@@ -67,6 +67,7 @@ pub fn show_scene_detect_dialog(
 
             egui::ScrollArea::vertical()
                 .max_height(body_h)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(body_w);

@@ -7,6 +7,9 @@ Checks enforced without requiring `cargo`:
      and `Command::new(` confined exclusively to `src/engine/cli_tools.rs`.
   3. Portable storage boundary: `env::temp_dir(` and `dirs::` confined exclusively to
      `src/config.rs` in production code (ignores `#[cfg(test)]` sections).
+  4. Design-system hygiene in `src/ui/` and `crates/vmax-ui/src/`: zero `add_enabled_ui`
+     double-dimming wrappers in `src/ui/`, zero `FontId` sizes below `10.5 px`, and zero
+     empty `""` tooltip_text on icon buttons (AccessKit label guarantee).
 """
 
 from __future__ import annotations
@@ -23,6 +26,11 @@ RE_RSMPEG = re.compile(r"\brsmpeg\b")
 RE_UNSAFE = re.compile(r"\bunsafe\b")
 RE_CMD_NEW = re.compile(r"Command::new\(")
 RE_STORAGE_LEAK = re.compile(r"\b(env::temp_dir\(|dirs::)")
+RE_ADD_ENABLED_UI = re.compile(r"\.add_enabled_ui\(")
+RE_FONT_SIZE = re.compile(r"FontId::(?:proportional|monospace)\(([0-9]+(?:\.[0-9]+)?)")
+RE_EMPTY_ICON_TIP = re.compile(
+    r"(?:icon_button|toggle_icon_button|danger_icon_button)\([\s\S]{0,240}?\n\s*\"\",\s*\n"
+)
 
 
 def strip_test_section(lines: list[str]) -> list[tuple[int, str]]:
@@ -74,12 +82,42 @@ def main() -> int:
                         f"[storage-boundary] {rel}:{line_no}: route temp/OS dirs through src/config.rs ({trimmed})"
                     )
 
+    # Design-system hygiene checks across src/ui/ and crates/vmax-ui/src/
+    ui_dirs = [SRC_DIR / "ui", REPO_ROOT / "crates" / "vmax-ui" / "src"]
+    for base in ui_dirs:
+        if not base.is_dir():
+            continue
+        for rs_file in sorted(base.rglob("*.rs")):
+            rel = rs_file.relative_to(REPO_ROOT).as_posix()
+            raw = rs_file.read_text(encoding="utf-8")
+            lines = raw.splitlines()
+            prod_lines = strip_test_section(lines)
+            for line_no, line in prod_lines:
+                trimmed = line.strip()
+                if trimmed.startswith("//"):
+                    continue
+                if rel.startswith("src/ui/") and RE_ADD_ENABLED_UI.search(trimmed):
+                    violations.append(
+                        f"[design-no-double-dim] {rel}:{line_no}: avoid add_enabled_ui; pass enabled directly"
+                    )
+                for m in RE_FONT_SIZE.finditer(trimmed):
+                    if float(m.group(1)) < 10.5:
+                        violations.append(
+                            f"[design-font-floor] {rel}:{line_no}: FontId size {m.group(1)} < 10.5 px"
+                        )
+            if rel.startswith("src/ui/") and RE_EMPTY_ICON_TIP.search(raw):
+                violations.append(
+                    f"[a11y-icon-label] {rel}: empty tooltip_text on icon button drops AccessKit label"
+                )
+
     if violations:
         for v in violations:
             print(f"ERROR: {v}", file=sys.stderr)
         return 1
 
-    print("Static guardrails passed (core purity, engine safety/seam, portable storage boundary).")
+    print(
+        "Static guardrails passed (core purity, engine safety/seam, portable storage boundary, design-system & a11y hygiene)."
+    )
     return 0
 
 

@@ -449,7 +449,8 @@ impl GalleryApp {
                         Vec2::splat(theme::BTN_H_LG),
                         true,
                         enabled,
-                        "Play / Pause (Space)",
+                        "Play / pause",
+                        Some("Space"),
                     )
                     .clicked()
                     {
@@ -462,6 +463,7 @@ impl GalleryApp {
                         self.icon_toggled,
                         enabled,
                         "Toggle Segments Panel",
+                        Some("Ctrl+B"),
                     )
                     .clicked()
                     {
@@ -474,6 +476,7 @@ impl GalleryApp {
                         Vec2::splat(theme::BTN_H_LG),
                         enabled,
                         "Delete selected",
+                        Some("Del"),
                     )
                     .clicked()
                     {

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use egui::{CornerRadius, Stroke, Vec2};
 
-use crate::core::models::MediaInfo;
+use crate::core::models::{CutMode, MediaInfo};
 use crate::engine::content_detect::DetectionKind;
 use crate::theme::{self, Icon};
 use crate::ui::shortcuts::ShortcutAction;
@@ -19,7 +19,9 @@ use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
 pub struct TopBarView<'a> {
     pub has_media: bool,
     pub can_export: bool,
+    pub cut_mode: CutMode,
     pub checked_export_count: usize,
+    pub modal_open: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub selected_count: usize,
@@ -68,6 +70,9 @@ pub fn show_top_bar(
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
+            if view.modal_open {
+                ui.disable();
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 theme::menu_bar_trigger(ui, "vmax_menu_file", "File", |ui| {
@@ -183,12 +188,13 @@ pub fn show_top_bar(
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomReset));
                     }
                     theme::divider_h(ui);
-                    let wf_lbl = if view.show_waveform {
-                        "✓ Show audio waveform"
-                    } else {
-                        "Show audio waveform"
-                    };
-                    if theme::menu_item(ui, wf_lbl, "", true) {
+                    if theme::menu_item_checked(
+                        ui,
+                        "Show audio waveform",
+                        "",
+                        view.show_waveform,
+                        true,
+                    ) {
                         actions.push(TopBarAction::ToggleWaveform);
                     }
                 });
@@ -229,6 +235,9 @@ pub fn show_top_bar(
                 .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
+            if view.modal_open {
+                ui.disable();
+            }
             let strip_w = ui.available_width().max(360.0);
             let (strip_rect, _) =
                 ui.allocate_exact_size(Vec2::new(strip_w, theme::BTN_H_MD), egui::Sense::hover());
@@ -295,7 +304,8 @@ pub fn show_top_bar(
                     Vec2::splat(theme::BTN_H_MD),
                     false,
                     view.can_undo,
-                    "Undo (Ctrl+Z)",
+                    "Undo",
+                    Some("Ctrl+Z"),
                 )
                 .clicked()
                 {
@@ -307,7 +317,8 @@ pub fn show_top_bar(
                     Vec2::splat(theme::BTN_H_MD),
                     false,
                     view.can_redo,
-                    "Redo (Ctrl+Y)",
+                    "Redo",
+                    Some("Ctrl+Y"),
                 )
                 .clicked()
                 {
@@ -339,7 +350,7 @@ pub fn show_top_bar(
                 let tracks_lbl = format!("Tracks {sel_tracks}/{tot_tracks}");
                 let tracks_tip = if view.has_media {
                     format!(
-                        "Included streams for export ({sel_tracks} of {tot_tracks}). Click to change."
+                        "Included tracks for export ({sel_tracks} of {tot_tracks}). Click to change."
                     )
                 } else {
                     "Open a video first".to_string()
@@ -503,7 +514,8 @@ pub fn show_top_bar(
                     Vec2::splat(theme::BTN_H_MD),
                     false,
                     true,
-                    "Settings (Ctrl+,)",
+                    "Settings",
+                    Some("Ctrl+,"),
                 )
                 .clicked()
                 {
@@ -515,7 +527,8 @@ pub fn show_top_bar(
                     Vec2::splat(theme::BTN_H_MD),
                     view.sidebar_open,
                     true,
-                    "Toggle Segments Panel (Ctrl+B)",
+                    "Toggle Segments Panel",
+                    Some("Ctrl+B"),
                 )
                 .clicked()
                 {
@@ -527,7 +540,8 @@ pub fn show_top_bar(
                     Vec2::splat(theme::BTN_H_MD),
                     false,
                     true,
-                    "About VMAX Cut & keyboard shortcuts (F1)",
+                    "About VMAX Cut & keyboard shortcuts",
+                    Some("F1"),
                 )
                 .clicked()
                 {
@@ -541,10 +555,12 @@ pub fn show_top_bar(
                 } else {
                     "Export".to_string()
                 };
-                let exp_tip = if view.can_export {
-                    "Export checked segments"
-                } else {
+                let exp_tip = if !view.can_export {
                     "Select at least one segment to export"
+                } else if view.cut_mode == CutMode::Cut {
+                    "Export video with checked segments removed"
+                } else {
+                    "Export checked segments"
                 };
                 let exp_r = theme::icon_label_button_h(
                     ui,

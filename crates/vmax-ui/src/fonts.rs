@@ -74,7 +74,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.extreme_bg_color = BG_CANVAS;
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = Stroke::new(1.5_f32, FOCUS_RING);
+    visuals.selection.stroke = Stroke::new(2.0_f32, FOCUS_RING);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_LG);
     visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS_MD);
@@ -99,7 +99,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.widgets.active.bg_fill = BG_CONTROL_ACTIVE;
     visuals.widgets.active.weak_bg_fill = BG_CONTROL_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, FOCUS_RING);
+    visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, FOCUS_RING);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = CornerRadius::same(RADIUS_MD);
 

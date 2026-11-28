@@ -180,7 +180,7 @@ impl TimelineState {
             ov_painter.rect_stroke(
                 ov_rect,
                 0.0,
-                Stroke::new(1.5_f32, theme::FOCUS_RING),
+                Stroke::new(2.0_f32, theme::FOCUS_RING),
                 egui::StrokeKind::Inside,
             );
         }

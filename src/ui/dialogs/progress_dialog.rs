@@ -23,8 +23,8 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
     let mut keep_open = state.open;
 
     let show_outputs = !state.running && state.error.is_none() && !state.outputs.is_empty();
-    let modal_h = if show_outputs { 252.0 } else { 224.0 };
-    let panel_h = if show_outputs { 146.0 } else { 118.0 };
+    let modal_h = 252.0;
+    let panel_h = 146.0;
 
     theme::modal_window(
         ctx,

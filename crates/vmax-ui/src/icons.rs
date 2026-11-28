@@ -46,6 +46,7 @@ pub enum Icon {
     AutoScroll,
     CaretDown,
     CaretRight,
+    Columns,
 }
 
 impl Icon {
@@ -94,6 +95,7 @@ impl Icon {
             Icon::AutoScroll => ph::CROSSHAIR,
             Icon::CaretDown => ph::CARET_DOWN,
             Icon::CaretRight => ph::CARET_RIGHT,
+            Icon::Columns => ph::COLUMNS,
         }
     }
 }

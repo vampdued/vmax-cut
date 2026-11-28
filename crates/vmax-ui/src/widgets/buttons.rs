@@ -88,14 +88,16 @@ pub fn segmented_pill_button(ui: &mut Ui, label: &str, active: bool, height: f32
     } else {
         TEXT_SECONDARY
     }))
-    .fill(if active { ACCENT } else { BG_CONTROL })
+    .fill(if active { accent_soft() } else { BG_CONTROL })
     .stroke(Stroke::new(
         1.0_f32,
-        if active { ACCENT_HOVER } else { BORDER_SUBTLE },
+        if active { ACCENT } else { BORDER_SUBTLE },
     ))
     .corner_radius(CornerRadius::same(RADIUS_MD))
     .min_size(Vec2::new((height * 1.45).round(), height));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    resp
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +116,7 @@ pub fn icon_button(
     active: bool,
     enabled: bool,
     tooltip_text: &str,
+    shortcut: Option<&str>,
 ) -> Response {
     icon_button_internal(
         ui,
@@ -123,6 +126,7 @@ pub fn icon_button(
         IconTone::PrimaryActive,
         enabled,
         tooltip_text,
+        shortcut,
     )
 }
 
@@ -134,6 +138,7 @@ pub fn toggle_icon_button(
     active: bool,
     enabled: bool,
     tooltip_text: &str,
+    shortcut: Option<&str>,
 ) -> Response {
     icon_button_internal(
         ui,
@@ -143,6 +148,7 @@ pub fn toggle_icon_button(
         IconTone::Tonal,
         enabled,
         tooltip_text,
+        shortcut,
     )
 }
 
@@ -153,6 +159,7 @@ pub fn danger_icon_button(
     size: Vec2,
     enabled: bool,
     tooltip_text: &str,
+    shortcut: Option<&str>,
 ) -> Response {
     icon_button_internal(
         ui,
@@ -162,9 +169,11 @@ pub fn danger_icon_button(
         IconTone::DangerGhost,
         enabled,
         tooltip_text,
+        shortcut,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn icon_button_internal(
     ui: &mut Ui,
     icon: Icon,
@@ -173,6 +182,7 @@ fn icon_button_internal(
     tone: IconTone,
     enabled: bool,
     tooltip_text: &str,
+    shortcut: Option<&str>,
 ) -> Response {
     let sense = if enabled {
         Sense::click()
@@ -268,7 +278,7 @@ fn icon_button_internal(
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip_text)
         });
-        tooltip(resp, tooltip_text, None)
+        tooltip(resp, tooltip_text, shortcut)
     } else {
         resp
     }
@@ -555,7 +565,7 @@ pub fn tab_button(ui: &mut Ui, label: &str, active: bool, width: f32) -> Respons
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }
@@ -614,10 +624,14 @@ pub fn segmented_mode_toggle(
     let keep_resp = ui.interact(keep_rect, ui.id().with("vmax_mode_keep"), sense);
     let cut_resp = ui.interact(cut_rect, ui.id().with("vmax_mode_cut"), sense);
 
-    if enabled && keep_resp.clicked() && is_cut {
+    let key_activate = |r: &Response| {
+        r.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space))
+    };
+    if enabled && (keep_resp.clicked() || key_activate(&keep_resp)) && is_cut {
         switched = Some(false);
     }
-    if enabled && cut_resp.clicked() && !is_cut {
+    if enabled && (cut_resp.clicked() || key_activate(&cut_resp)) && !is_cut {
         switched = Some(true);
     }
 
@@ -625,6 +639,7 @@ pub fn segmented_mode_toggle(
                       resp: &Response,
                       active: bool,
                       active_fill: Color32,
+                      active_border: Color32,
                       icon: Icon,
                       label: &str| {
         let fill = if !enabled {
@@ -644,11 +659,19 @@ pub fn segmented_mode_toggle(
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(RADIUS_SM), fill);
         }
+        if active && enabled {
+            ui.painter().rect_stroke(
+                rect.shrink(1.0),
+                CornerRadius::same(RADIUS_SM),
+                Stroke::new(1.0_f32, active_border),
+                egui::StrokeKind::Inside,
+            );
+        }
         if enabled && resp.has_focus() {
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(RADIUS_SM),
-                Stroke::new(1.5_f32, FOCUS_RING),
+                Stroke::new(2.0_f32, FOCUS_RING),
                 egui::StrokeKind::Inside,
             );
         }
@@ -678,25 +701,40 @@ pub fn segmented_mode_toggle(
         }
     };
 
-    paint_half(keep_rect, &keep_resp, !is_cut, ACCENT, Icon::Check, "Keep");
+    keep_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, !is_cut, "Keep Mode")
+    });
+    cut_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, is_cut, "Cut Mode")
+    });
+    paint_half(
+        keep_rect,
+        &keep_resp,
+        !is_cut,
+        accent_soft(),
+        ACCENT,
+        Icon::Check,
+        "Keep",
+    );
     paint_half(
         cut_rect,
         &cut_resp,
         is_cut,
-        CUT_DANGER_FILL,
+        cut_danger_soft(),
+        CUT_DANGER,
         Icon::Prohibit,
         "Cut",
     );
 
     tooltip(
         keep_resp,
-        "Keep: marked segments are included in the export",
-        None,
+        "Keep Mode: checked segments are included in the export",
+        Some("C"),
     );
     tooltip(
         cut_resp,
-        "Cut Mode: marked segments are removed from the export",
-        None,
+        "Cut Mode: checked segments are removed from the export",
+        Some("C"),
     );
 
     switched
@@ -754,7 +792,7 @@ pub fn keyframe_stepper_pill(ui: &mut Ui, height: f32, enabled: bool) -> (bool, 
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(RADIUS_SM),
-                Stroke::new(1.5_f32, FOCUS_RING),
+                Stroke::new(2.0_f32, FOCUS_RING),
                 egui::StrokeKind::Inside,
             );
         }
@@ -797,8 +835,18 @@ pub fn keyframe_stepper_pill(ui: &mut Ui, height: f32, enabled: bool) -> (bool, 
     next_resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Next keyframe")
     });
-    let prev_clicked = enabled && prev_resp.clicked();
-    let next_clicked = enabled && next_resp.clicked();
+    let prev_clicked = enabled
+        && (prev_resp.clicked()
+            || (prev_resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                })));
+    let next_clicked = enabled
+        && (next_resp.clicked()
+            || (next_resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                })));
     tooltip(prev_resp, "Previous keyframe", Some("Alt+Left"));
     tooltip(mid_resp, "Keyframe navigation (Alt+Left / Alt+Right)", None);
     tooltip(next_resp, "Next keyframe", Some("Alt+Right"));
@@ -834,7 +882,7 @@ pub fn icon_glyph_button(
     let stroke = if !enabled {
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     } else if resp.has_focus() {
-        Stroke::new(1.5_f32, FOCUS_RING)
+        Stroke::new(2.0_f32, FOCUS_RING)
     } else if active {
         Stroke::new(1.0_f32, ACCENT)
     } else if resp.hovered() {

@@ -745,9 +745,10 @@ impl EditingSession {
         if n == 0 {
             return Ok(0);
         }
+        let noun = if n == 1 { "segment" } else { "segments" };
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: format!("Check {n} filtered segments"),
+                label: format!("Check {n} filtered {noun}"),
                 states,
                 previous: Vec::new(),
             },
@@ -770,9 +771,10 @@ impl EditingSession {
         if n == 0 {
             return Ok(0);
         }
+        let noun = if n == 1 { "segment" } else { "segments" };
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: format!("Uncheck {n} filtered segments"),
+                label: format!("Uncheck {n} filtered {noun}"),
                 states,
                 previous: Vec::new(),
             },
@@ -860,10 +862,11 @@ impl EditingSession {
             return Ok(());
         };
         let next = !seg.enabled;
-        let label = if next {
-            "Include segment in export".to_string()
-        } else {
-            "Exclude segment from export".to_string()
+        let label = match (self.cut_mode(), next) {
+            (CutMode::Cut, true) => "Mark segment to cut".to_string(),
+            (CutMode::Cut, false) => "Keep segment intact".to_string(),
+            (CutMode::Keep, true) => "Include segment in export".to_string(),
+            (CutMode::Keep, false) => "Exclude segment from export".to_string(),
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -891,11 +894,16 @@ impl EditingSession {
         let target = !selected.iter().all(|(_, en)| *en);
         let states: Vec<(String, bool)> = selected.into_iter().map(|(u, _)| (u, target)).collect();
         let count = states.len();
-        let verb = if target { "Include" } else { "Exclude" };
         let noun = if count == 1 { "segment" } else { "segments" };
+        let label = match (self.cut_mode(), target) {
+            (CutMode::Cut, true) => format!("Mark {count} {noun} to cut"),
+            (CutMode::Cut, false) => format!("Keep {count} {noun} intact"),
+            (CutMode::Keep, true) => format!("Include {count} {noun}"),
+            (CutMode::Keep, false) => format!("Exclude {count} {noun}"),
+        };
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: format!("{verb} {count} {noun}"),
+                label,
                 states,
                 previous: Vec::new(),
             },
@@ -917,10 +925,11 @@ impl EditingSession {
             return Ok(0);
         }
         let count = states.len();
-        let label = if enabled {
-            "Include all segments".to_string()
-        } else {
-            "Exclude all segments".to_string()
+        let label = match (self.cut_mode(), enabled) {
+            (CutMode::Cut, true) => "Mark all segments to cut".to_string(),
+            (CutMode::Cut, false) => "Keep all segments intact".to_string(),
+            (CutMode::Keep, true) => "Include all segments".to_string(),
+            (CutMode::Keep, false) => "Exclude all segments".to_string(),
         };
         self.undo.push(
             UndoCommand::SetEnabled {
@@ -970,9 +979,14 @@ impl EditingSession {
         if states.is_empty() {
             return Ok(());
         }
+        let label = if self.cut_mode() == CutMode::Cut {
+            "Cut only this segment".to_string()
+        } else {
+            "Export only this segment".to_string()
+        };
         self.undo.push(
             UndoCommand::SetEnabled {
-                label: "Export only this segment".to_string(),
+                label,
                 states,
                 previous: Vec::new(),
             },

@@ -1165,10 +1165,20 @@ impl VmaxCutApp {
                     }
                 }
             }
-            ShortcutAction::StepBackward => self.step_manual_frame(false),
+            ShortcutAction::StepBackward => {
+                if self.is_trim_focus_active() {
+                    self.nudge_frames(-1);
+                } else {
+                    self.step_manual_frame(false);
+                }
+            }
             ShortcutAction::StepForward => {
                 self.play_around = None;
-                self.step_manual_frame(true);
+                if self.is_trim_focus_active() {
+                    self.nudge_frames(1);
+                } else {
+                    self.step_manual_frame(true);
+                }
             }
             ShortcutAction::StepBackward5 => self.nudge_frames(-5),
             ShortcutAction::StepForward5 => self.nudge_frames(5),
@@ -1469,8 +1479,13 @@ impl VmaxCutApp {
                     let en = self.session.enabled_count();
                     let tot = self.session.segment_count();
                     let seg_noun = if tot == 1 { "segment" } else { "segments" };
+                    let mode_verb = if self.session.cut_mode() == CutMode::Cut {
+                        "marked to cut"
+                    } else {
+                        "checked to keep"
+                    };
                     self.set_status_toast(format!(
-                        "Export selection: {en}/{tot} {seg_noun} checked"
+                        "Export selection: {en}/{tot} {seg_noun} {mode_verb}"
                     ));
                 }
             }
@@ -2111,13 +2126,25 @@ impl eframe::App for VmaxCutApp {
             .filter(|&f| f > 0.0)
             .unwrap_or(self.playback.fps);
 
+        let modal_open = self.any_modal_open();
+        let checked_export_count = if self.session.cut_mode() == CutMode::Cut {
+            self.session
+                .export_ranges_with_scope(self.duration(), true)
+                .len()
+        } else {
+            self.session.enabled_count()
+        };
+        let mut viewport_overlay_rect = ctx.screen_rect();
+
         // 1. Desktop Menu Bar + Slim Context Strip (with non-blocking Tracks popover)
         let top_actions = show_top_bar(
             ctx,
             &TopBarView {
                 has_media,
                 can_export,
-                checked_export_count: self.session.enabled_count(),
+                cut_mode: self.session.cut_mode(),
+                checked_export_count,
+                modal_open,
                 can_undo: self.session.can_undo(),
                 can_redo: self.session.can_redo(),
                 selected_count: self.session.selected_count(),
@@ -2165,6 +2192,9 @@ impl eframe::App for VmaxCutApp {
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ctx, |ui| {
+                if modal_open {
+                    ui.disable();
+                }
                 let dur = self.duration();
                 let is_playing = has_media && !self.playback.paused;
                 let chapters = self
@@ -2292,6 +2322,9 @@ impl eframe::App for VmaxCutApp {
                         .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE)),
                 )
                 .show(ctx, |ui| {
+                    if modal_open {
+                        ui.disable();
+                    }
                     let chapter_count = self.media.as_ref().map(|m| m.chapters.len()).unwrap_or(0);
                     let media_duration = self.duration();
                     let effective_export_duration: f64 = self
@@ -2400,6 +2433,9 @@ impl eframe::App for VmaxCutApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG_CANVAS))
             .show(ctx, |ui| {
+                if modal_open {
+                    ui.disable();
+                }
                 let dur = self.duration();
                 let effective_t = self.timeline.effective_time(self.playback.time_pos);
                 let mut player_actions = Vec::new();
@@ -2431,10 +2467,16 @@ impl eframe::App for VmaxCutApp {
                 };
                 let delta_frames =
                     ((effective_t - self.trim_focus_origin_sec) * fps).round() as i64;
+                viewport_overlay_rect = ui.available_rect_before_wrap();
                 let trim_context_label = if let Some(uid) = self.session.first_selected_uid()
                     && let Some(seg) = self.session.get_segment(uid)
                 {
-                    format!("2-UP TRIM FOCUS · {}", seg.name)
+                    let name = if seg.name.trim().is_empty() {
+                        "Untitled segment"
+                    } else {
+                        seg.name.as_str()
+                    };
+                    format!("2-UP TRIM FOCUS · {name}")
                 } else {
                     "2-UP TRIM FOCUS · PLAYHEAD CUT".to_string()
                 };
@@ -2504,6 +2546,108 @@ impl eframe::App for VmaxCutApp {
                     ViewportAction::None => {}
                 }
             });
+
+        // 4b. Non-blocking floating overlays anchored inside the video viewport on Order::Middle
+        // (rendered before modals/backdrop so they never paint over open dialogs or top chrome)
+        let mut overlay_y = viewport_overlay_rect.top()
+            + if self.is_trim_focus_active() && has_media {
+                42.0
+            } else {
+                10.0
+            };
+        let overlay_cx = viewport_overlay_rect.center().x;
+        if self.demo_frame.is_none()
+            && let Some(set_at) = self.status_toast_at
+        {
+            let ttl = Duration::from_secs(4);
+            let elapsed = set_at.elapsed();
+            if elapsed < ttl && !self.status_toast.is_empty() {
+                let mut dismiss = false;
+                let toast_resp = egui::Area::new(egui::Id::new("vmax_status_toast"))
+                    .pivot(egui::Align2::CENTER_TOP)
+                    .fixed_pos(egui::pos2(overlay_cx, overlay_y))
+                    .order(egui::Order::Middle)
+                    .interactable(!modal_open)
+                    .constrain_to(viewport_overlay_rect)
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(theme::BG_ELEVATED)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                            .inner_margin(egui::Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&self.status_toast)
+                                            .size(12.5)
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    if theme::danger_icon_button(
+                                        ui,
+                                        theme::Icon::Close,
+                                        egui::Vec2::splat(theme::BTN_H_SM),
+                                        true,
+                                        "Dismiss notification",
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        dismiss = true;
+                                    }
+                                });
+                            });
+                    });
+                overlay_y += toast_resp.response.rect.height() + 8.0;
+                if dismiss {
+                    self.status_toast_at = None;
+                } else {
+                    ctx.request_repaint_after(ttl.saturating_sub(elapsed));
+                }
+            } else {
+                self.status_toast_at = None;
+            }
+        }
+        if let Some((kind, frac)) = self.active_detection
+            && self.demo_frame.is_none()
+        {
+            let mut cancel_det = false;
+            let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let status_txt = if pct > 0 {
+                format!("Detecting {}... {}%", kind.label_lower(), pct)
+            } else {
+                format!("Detecting {}...", kind.label_lower())
+            };
+            egui::Area::new(egui::Id::new("vmax_detection_pill"))
+                .pivot(egui::Align2::CENTER_TOP)
+                .fixed_pos(egui::pos2(overlay_cx, overlay_y))
+                .order(egui::Order::Middle)
+                .interactable(!modal_open)
+                .constrain_to(viewport_overlay_rect)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&status_txt)
+                                        .size(12.5)
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                if theme::tonal_button(ui, "Cancel", theme::BTN_H_SM).clicked() {
+                                    cancel_det = true;
+                                }
+                            });
+                        });
+                });
+            if cancel_det {
+                self.coordinator.cancel_content_detection();
+                self.active_detection = None;
+                self.set_status_toast(format!("Canceled {} detection", kind.label_lower()));
+            }
+        }
 
         // 5. Centered Modals (with unified backdrop scrim)
         if self.any_modal_open() {
@@ -2664,95 +2808,6 @@ impl eframe::App for VmaxCutApp {
                 self.pending_open_path = None;
             }
             UnsavedChangesOutcome::None => {}
-        }
-
-        // Non-blocking floating status toast (skipped in demo screenshot mode)
-        if self.demo_frame.is_none()
-            && let Some(set_at) = self.status_toast_at
-        {
-            let ttl = Duration::from_secs(4);
-            let elapsed = set_at.elapsed();
-            if elapsed < ttl && !self.status_toast.is_empty() {
-                let mut dismiss = false;
-                egui::Area::new(egui::Id::new("vmax_status_toast"))
-                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 62.0))
-                    .order(egui::Order::Foreground)
-                    .interactable(true)
-                    .show(ctx, |ui| {
-                        egui::Frame::new()
-                            .fill(theme::BG_ELEVATED)
-                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER_STRONG))
-                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-                            .inner_margin(egui::Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&self.status_toast)
-                                            .size(12.5)
-                                            .color(theme::TEXT_PRIMARY),
-                                    );
-                                    if theme::danger_icon_button(
-                                        ui,
-                                        theme::Icon::Close,
-                                        egui::Vec2::splat(20.0),
-                                        true,
-                                        "Dismiss notification",
-                                    )
-                                    .clicked()
-                                    {
-                                        dismiss = true;
-                                    }
-                                });
-                            });
-                    });
-                if dismiss {
-                    self.status_toast_at = None;
-                } else {
-                    ctx.request_repaint_after(ttl.saturating_sub(elapsed));
-                }
-            } else {
-                self.status_toast_at = None;
-            }
-        }
-
-        if let Some((kind, frac)) = self.active_detection
-            && self.demo_frame.is_none()
-        {
-            let mut cancel_det = false;
-            let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u8;
-            let status_txt = if pct > 0 {
-                format!("Detecting {}... {}%", kind.label(), pct)
-            } else {
-                format!("Detecting {}...", kind.label())
-            };
-            egui::Area::new(egui::Id::new("vmax_detection_pill"))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 98.0))
-                .order(egui::Order::Foreground)
-                .interactable(true)
-                .show(ctx, |ui| {
-                    egui::Frame::new()
-                        .fill(theme::BG_ELEVATED)
-                        .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT))
-                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
-                        .inner_margin(egui::Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&status_txt)
-                                        .size(12.5)
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                if theme::tonal_button(ui, "Cancel", theme::BTN_H_SM).clicked() {
-                                    cancel_det = true;
-                                }
-                            });
-                        });
-                });
-            if cancel_det {
-                self.coordinator.cancel_content_detection();
-                self.active_detection = None;
-                self.set_status_toast(format!("Canceled {} detection", kind.label()));
-            }
         }
     }
 }

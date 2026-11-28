@@ -88,7 +88,7 @@ pub fn show_about_dialog(
                                         "Previous / next boundary · start / end",
                                     ),
                                     (
-                                        "= / - / Shift+Z / Ctrl+0",
+                                        "= / - / Ctrl+= / - / Shift+Z / Ctrl+0",
                                         "Zoom in / out · toggle fit / reset fit",
                                     ),
                                     (
@@ -99,7 +99,10 @@ pub fn show_about_dialog(
                                         "I / O / Shift+I / Shift+O",
                                         "Mark In / Out · pin In / Out to playhead",
                                     ),
-                                    ("S / M / F2 / Del", "Split / join / rename / delete segment"),
+                                    (
+                                        "S / M / F2 / Del / Backspace",
+                                        "Split / join / rename / delete segment",
+                                    ),
                                     (
                                         "C / N / X / Ctrl+A",
                                         "Keep / Cut · keyframe snap · check · select all",
@@ -109,12 +112,13 @@ pub fn show_about_dialog(
                                         "Select previous / next · play segment / preview all",
                                     ),
                                     (
-                                        "Ctrl+O / S / E / Z / Y",
-                                        "Open / save / export / undo / redo",
+                                        "Ctrl+O / S / E / Enter / Q",
+                                        "Open / save / export / quick export / quit",
                                     ),
+                                    ("Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", "Undo / redo"),
                                     (
-                                        "Ctrl+B / Ctrl+, / F1 / F12",
-                                        "Segments Panel / settings / shortcuts / snapshot",
+                                        "Ctrl+B / Ctrl+, / F1 / ? / F12 / Esc",
+                                        "Segments Panel / settings / help / snapshot / close",
                                     ),
                                 ] {
                                     ui.label(

@@ -51,7 +51,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool) -> 
             ACCENT
         };
         let s = if resp.has_focus() {
-            Stroke::new(1.5_f32, FOCUS_RING)
+            Stroke::new(2.0_f32, FOCUS_RING)
         } else if !enabled {
             Stroke::new(1.0_f32, BORDER_SUBTLE)
         } else {
@@ -67,7 +67,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str, enabled: bool) -> 
             BG_RECESSED
         };
         let s = if resp.has_focus() {
-            Stroke::new(1.5_f32, FOCUS_RING)
+            Stroke::new(2.0_f32, FOCUS_RING)
         } else if !enabled {
             Stroke::new(1.0_f32, BORDER_SUBTLE)
         } else if resp.hovered() {
@@ -136,7 +136,7 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
         ui.painter().circle_filled(center, radius, fill);
         if resp.has_focus() {
             ui.painter()
-                .circle_stroke(center, radius + 1.0, Stroke::new(1.5_f32, FOCUS_RING));
+                .circle_stroke(center, radius + 1.0, Stroke::new(2.0_f32, FOCUS_RING));
         }
         ui.painter().circle_filled(center, 3.0, TEXT_PRIMARY);
     } else {
@@ -154,7 +154,7 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
         ui.painter().circle_stroke(
             center,
             radius - 0.5,
-            Stroke::new(if resp.has_focus() { 1.5_f32 } else { 1.0_f32 }, stroke_col),
+            Stroke::new(if resp.has_focus() { 2.0_f32 } else { 1.0_f32 }, stroke_col),
         );
     }
     if let Some(g) = galley {
@@ -166,6 +166,11 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str) -> Response {
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !label.is_empty() {
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, label)
+        });
     }
     resp
 }
@@ -284,7 +289,7 @@ pub fn text_input(ui: &mut Ui, buf: &mut String, opts: TextInputOpts<'_>) -> Res
     let border = if opts.invalid {
         Stroke::new(1.5_f32, CUT_DANGER)
     } else if te_resp.has_focus() {
-        Stroke::new(1.5_f32, FOCUS_RING)
+        Stroke::new(2.0_f32, FOCUS_RING)
     } else if !opts.enabled {
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     } else if box_resp.hovered() || te_resp.hovered() {
@@ -347,7 +352,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool, label: &str, enabled: bool) -> 
     let track_stroke = if !enabled {
         Stroke::new(1.0_f32, BORDER_SUBTLE)
     } else if resp.has_focus() {
-        Stroke::new(1.5_f32, FOCUS_RING)
+        Stroke::new(2.0_f32, FOCUS_RING)
     } else if *on {
         Stroke::new(1.0_f32, ACCENT)
     } else {

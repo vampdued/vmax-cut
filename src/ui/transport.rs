@@ -132,19 +132,19 @@ pub fn show_viewport_player_strip(
                             "I-FRM",
                             theme::KEYFRAME,
                             46.0_f32,
-                            "Intra keyframe (I-FRM) — exact Lossless Copy cut boundary",
+                            "Keyframe — exact Lossless Copy cut boundary",
                         ),
                         FrameType::P => (
                             "P-FRM",
                             theme::CHAPTER_AMBER,
                             46.0_f32,
-                            "Predicted frame (P-FRM) — Lossless Copy snaps to preceding I-FRM; Smart Cut re-encodes edge GOP",
+                            "Predicted frame — Lossless Copy snaps to preceding keyframe; Smart Cut re-encodes the cut boundary",
                         ),
                         FrameType::B => (
                             "B-FRM",
                             theme::TEXT_SECONDARY,
                             46.0_f32,
-                            "Bi-directional frame (B-FRM) — Lossless Copy snaps to preceding I-FRM; Smart Cut re-encodes edge GOP",
+                            "Bi-directional frame — Lossless Copy snaps to preceding keyframe; Smart Cut re-encodes the cut boundary",
                         ),
                         FrameType::Unknown => (
                             "KF",
@@ -175,7 +175,7 @@ pub fn show_viewport_player_strip(
                         kf_rect.center(),
                         egui::Align2::CENTER_CENTER,
                         badge_txt,
-                        egui::FontId::monospace(10.0),
+                        egui::FontId::monospace(10.5),
                         badge_col,
                     );
                     kf_resp.widget_info(|| {
@@ -196,37 +196,43 @@ pub fn show_viewport_player_strip(
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().interact_size.y = row_h;
 
-            let start_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::PrevCut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(start_r, "Jump to start", Some("Home")).clicked() {
+                "Jump to start",
+                Some("Home"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpStart));
             }
-            let back_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::SkipBack,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(back_r, "Seek −5s", Some("Left")).clicked() {
+                "Seek −5s",
+                Some("Left"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(-5)));
             }
-            let prev_f_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::StepBack,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(prev_f_r, "Previous frame", Some(",")).clicked() {
+                "Previous frame",
+                Some(","),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::StepBackward));
             }
             let play_icon = if !has_media || view.playback.paused {
@@ -234,48 +240,56 @@ pub fn show_viewport_player_strip(
             } else {
                 Icon::Pause
             };
-            let play_r = theme::icon_button(
+            if theme::icon_button(
                 ui,
                 play_icon,
                 Vec2::new(34.0, row_h),
                 has_media,
                 has_media,
-                "",
-            );
-            if theme::tooltip(play_r, "Play / pause", Some("Space")).clicked() {
+                "Play / pause",
+                Some("Space"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::TogglePlay));
             }
-            let next_f_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::StepFwd,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(next_f_r, "Next frame", Some(".")).clicked() {
+                "Next frame",
+                Some("."),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::StepForward));
             }
-            let fwd_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::SkipFwd,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(fwd_r, "Seek +5s", Some("Right")).clicked() {
+                "Seek +5s",
+                Some("Right"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::SeekRelative(5)));
             }
-            let end_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::NextCut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(end_r, "Jump to end", Some("End")).clicked() {
+                "Jump to end",
+                Some("End"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::JumpEnd));
             }
 
@@ -308,9 +322,9 @@ pub fn show_viewport_player_strip(
             let snap_tip = if has_media && !view.is_lossless_copy {
                 "Keyframe snap applies to Lossless Copy only — current export mode is frame-exact"
             } else if view.snap_enabled {
-                "Keyframe snap: on (N) — snaps In points to keyframes for Lossless Copy"
+                "Keyframe snap: on — snaps In points to keyframes for Lossless Copy"
             } else {
-                "Keyframe snap: off (N)"
+                "Keyframe snap: off"
             };
             if theme::toggle_icon_button(
                 ui,
@@ -319,6 +333,7 @@ pub fn show_viewport_player_strip(
                 snap_active,
                 snap_applicable,
                 snap_tip,
+                Some("N"),
             )
             .clicked()
             {
@@ -326,15 +341,17 @@ pub fn show_viewport_player_strip(
             }
 
             // Save frame snapshot
-            let snap_btn = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::Camera,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(snap_btn, "Save frame snapshot", Some("F12")).clicked() {
+                "Save frame snapshot",
+                Some("F12"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::QuickSnapshot));
             }
 
@@ -471,15 +488,17 @@ pub fn show_viewport_player_strip(
             } else {
                 Icon::Speaker
             };
-            let mute_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 vol_icon,
                 Vec2::splat(row_h),
                 view.playback.muted,
                 has_media,
-                "",
-            );
-            if theme::tooltip(mute_r, "Mute / unmute", Some("Shift+M")).clicked() {
+                "Mute / unmute",
+                Some("Shift+M"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::ToggleMute));
             }
         },
@@ -497,8 +516,9 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
     let total_w = ui.available_width().max(760.0);
     let row_h = theme::BTN_H_LG; // 28 px flush Option B controls
 
+    let compact = total_w < 1080.0;
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, row_h), egui::Sense::hover());
-    let center_cluster_w = 358.0_f32;
+    let center_cluster_w = if compact { 342.0_f32 } else { 404.0_f32 };
     let wing_w = ((total_w - center_cluster_w) * 0.5).max(160.0);
 
     let left_rect = Rect::from_min_size(bar_rect.min, Vec2::new(wing_w, row_h));
@@ -514,7 +534,8 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             .max_rect(left_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
+            ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 6.0 };
             ui.spacing_mut().interact_size.y = row_h;
 
             let is_cut = view.cut_mode == CutMode::Cut;
@@ -529,11 +550,16 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
 
             theme::divider_v(ui, row_h);
 
+            let (in_lbl, in_w) = if compact {
+                ("In", 56.0)
+            } else {
+                ("Mark In", 84.0)
+            };
             let in_r = theme::icon_label_button_fixed_h(
                 ui,
                 Icon::MarkIn,
-                "Mark In",
-                84.0,
+                in_lbl,
+                in_w,
                 row_h,
                 view.has_pending_in,
                 has_media,
@@ -542,11 +568,16 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 actions.push(TransportAction::Shortcut(ShortcutAction::MarkIn));
             }
 
+            let (out_lbl, out_w) = if compact {
+                ("Out", 62.0)
+            } else {
+                ("Mark Out", 88.0)
+            };
             let out_r = theme::icon_label_button_fixed_h(
                 ui,
                 Icon::MarkOut,
-                "Mark Out",
-                88.0,
+                out_lbl,
+                out_w,
                 row_h,
                 false,
                 has_media && view.has_pending_in,
@@ -557,13 +588,14 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
         },
     );
 
-    // CENTER ZONE: Split · Merge · Delete · < KF > · Preview All
+    // CENTER ZONE: Split · Join · Delete · Trim Focus · Preview all
     ui.allocate_new_ui(
         egui::UiBuilder::new()
             .max_rect(center_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.set_clip_rect(ui.clip_rect().intersect(center_rect));
+            ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 5.0 };
             ui.spacing_mut().interact_size.y = row_h;
 
             let split_r = theme::icon_label_button_h(
@@ -597,24 +629,27 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 actions.push(TransportAction::Shortcut(ShortcutAction::MergeSelected));
             }
 
-            let del_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::Trash,
                 Vec2::splat(row_h),
                 false,
                 has_media && view.has_selection,
-                "",
-            );
-            if theme::tooltip(del_r, "Delete selected segments", Some("Del")).clicked() {
+                "Delete selected segments",
+                Some("Del"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::Shortcut(ShortcutAction::DeleteSelected));
             }
 
             theme::divider_v(ui, row_h);
 
+            let trim_lbl = if compact { "Trim" } else { "Trim Focus" };
             let trim_r = theme::icon_label_button_h(
                 ui,
-                Icon::Split,
-                "Trim Focus",
+                Icon::Columns,
+                trim_lbl,
                 row_h,
                 view.trim_focus_active,
                 false,
@@ -632,6 +667,8 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
 
             let preview_lbl = if view.preview_active {
                 "Previewing"
+            } else if compact {
+                "Preview"
             } else {
                 "Preview all"
             };
@@ -662,6 +699,7 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             .max_rect(right_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
         |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(right_rect));
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().interact_size.y = row_h;
 
@@ -676,15 +714,17 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
                 actions.push(TransportAction::Shortcut(ShortcutAction::ZoomReset));
             }
 
-            let zin_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::ZoomIn,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(zin_r, "Zoom in", Some("=")).clicked() {
+                "Zoom in",
+                Some("="),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::ZoomBy(1.35));
             }
 
@@ -699,15 +739,17 @@ pub fn show_lean_edit_dock(ui: &mut egui::Ui, view: &TransportView<'_>) -> Vec<T
             );
             theme::tooltip(zoom_lbl, "Timeline zoom level", None);
 
-            let zout_r = theme::toggle_icon_button(
+            if theme::toggle_icon_button(
                 ui,
                 Icon::ZoomOut,
                 Vec2::splat(row_h),
                 false,
                 has_media,
-                "",
-            );
-            if theme::tooltip(zout_r, "Zoom out", Some("-")).clicked() {
+                "Zoom out",
+                Some("-"),
+            )
+            .clicked()
+            {
                 actions.push(TransportAction::ZoomBy(0.75));
             }
         },

@@ -522,7 +522,7 @@ impl TimelineState {
                                 Pos2::new(lbl_x, ruler_rect.top() + 7.5),
                                 Align2::LEFT_CENTER,
                                 format_timecode(t.max(0.0), false),
-                                FontId::monospace(10.0),
+                                FontId::monospace(10.5),
                                 theme::TEXT_SECONDARY,
                             );
                         }
@@ -540,6 +540,7 @@ impl TimelineState {
                     theme::KEYFRAME.b(),
                     if snap_keyframes_active { 215 } else { 135 },
                 );
+                let mut last_kf_x = f32::NEG_INFINITY;
                 for &kf in &keyframes[kf_start_idx..] {
                     if kf > vis_end {
                         break;
@@ -551,6 +552,10 @@ impl TimelineState {
                     let is_snapped = self
                         .trim_snapped_kf
                         .is_some_and(|sk| (sk - kf).abs() < 1e-4);
+                    if !is_snapped && (kx - last_kf_x) < 7.0 {
+                        continue;
+                    }
+                    last_kf_x = kx;
                     if is_snapped {
                         painter.line_segment(
                             [
@@ -962,7 +967,7 @@ impl TimelineState {
             painter.rect_stroke(
                 rect,
                 0.0,
-                Stroke::new(1.5_f32, theme::FOCUS_RING),
+                Stroke::new(2.0_f32, theme::FOCUS_RING),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1044,6 +1049,13 @@ fn paint_waveform_lane(
     );
 
     if waveforms.is_empty() {
+        painter.text(
+            waveform_rect.center(),
+            Align2::CENTER_CENTER,
+            "Loading waveform...",
+            FontId::proportional(11.0),
+            theme::TEXT_DISABLED,
+        );
         return;
     }
 

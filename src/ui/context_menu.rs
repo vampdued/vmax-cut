@@ -147,7 +147,7 @@ pub fn render_segment_context_menu(
             );
             theme::menu_header(ui, &header);
 
-            if theme::menu_item(ui, "Play segment", "", has_media) {
+            if theme::menu_item(ui, "Play segment", "Enter", has_media) {
                 actions.push(SegmentContextAction::PlaySegment(seg.uid.clone()));
             }
             if theme::menu_item(ui, "Jump to start", "", has_media) {
@@ -168,10 +168,10 @@ pub fn render_segment_context_menu(
             if theme::menu_item(ui, "Rename...", "F2", true) {
                 actions.push(SegmentContextAction::RenameSegment(seg.uid.clone()));
             }
-            if theme::menu_item(ui, "Pin In to playhead", "", has_media) {
+            if theme::menu_item(ui, "Pin In to playhead", "Shift+I", has_media) {
                 actions.push(SegmentContextAction::PinStartToPlayhead(seg.uid.clone()));
             }
-            if theme::menu_item(ui, "Pin Out to playhead", "", has_media) {
+            if theme::menu_item(ui, "Pin Out to playhead", "Shift+O", has_media) {
                 actions.push(SegmentContextAction::PinEndToPlayhead(seg.uid.clone()));
             }
             let can_split = has_media

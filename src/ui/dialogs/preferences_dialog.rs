@@ -183,37 +183,33 @@ pub fn show_preferences_dialog(
                                             },
                                         ),
                                     );
-                                    ui.add_enabled_ui(
-                                        state.draft.output_dir_mode == OutputDirMode::Custom,
-                                        |ui| {
-                                            ui.horizontal(|ui| {
-                                                let default_out_hint = default_output_dir()
-                                                    .to_string_lossy()
-                                                    .into_owned();
-                                                theme::text_input(
-                                                    ui,
-                                                    &mut state.draft.default_output_dir,
-                                                    theme::TextInputOpts::new(306.0)
-                                                        .height(theme::BTN_H_MD)
-                                                        .monospace()
-                                                        .enabled(
-                                                            state.draft.output_dir_mode
-                                                                == OutputDirMode::Custom,
-                                                        )
-                                                        .hint(&default_out_hint),
-                                                );
-                                                if theme::tonal_button(
-                                                    ui,
-                                                    "Browse...",
-                                                    theme::BTN_H_MD,
-                                                )
-                                                .clicked()
-                                                {
-                                                    outcome = PreferencesDialogOutcome::BrowseDefaultOutputDir;
-                                                }
-                                            });
-                                        },
-                                    );
+                                    let is_custom =
+                                        state.draft.output_dir_mode == OutputDirMode::Custom;
+                                    ui.horizontal(|ui| {
+                                        let default_out_hint = default_output_dir()
+                                            .to_string_lossy()
+                                            .into_owned();
+                                        theme::text_input(
+                                            ui,
+                                            &mut state.draft.default_output_dir,
+                                            theme::TextInputOpts::new(306.0)
+                                                .height(theme::BTN_H_MD)
+                                                .monospace()
+                                                .enabled(is_custom)
+                                                .hint(&default_out_hint),
+                                        );
+                                        if theme::tonal_button_enabled(
+                                            ui,
+                                            "Browse...",
+                                            theme::BTN_H_MD,
+                                            is_custom,
+                                        )
+                                        .clicked()
+                                        {
+                                            outcome =
+                                                PreferencesDialogOutcome::BrowseDefaultOutputDir;
+                                        }
+                                    });
                                     ui.end_row();
 
                                     ui.label(
@@ -293,16 +289,22 @@ pub fn show_preferences_dialog(
                                     ui.end_row();
                                 });
 
-                            if state.draft.conflict_policy == ConflictPolicy::Overwrite {
-                                ui.add_space(6.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Overwrite replaces existing files with the same name without prompting.",
-                                    )
-                                    .small()
-                                    .color(theme::WARNING_AMBER),
-                                );
-                            }
+                            ui.add_space(6.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if state.draft.conflict_policy == ConflictPolicy::Overwrite {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Overwrite replaces existing files with the same name without prompting.",
+                                            )
+                                            .small()
+                                            .color(theme::WARNING_AMBER),
+                                        );
+                                    }
+                                },
+                            );
 
                             ui.add_space(10.0);
                             theme::divider_h(ui);
@@ -385,7 +387,11 @@ pub fn show_preferences_dialog(
                                         egui::RichText::new("Timestamp offset")
                                             .color(theme::TEXT_SECONDARY),
                                     );
-                                    theme::tooltip(ts_lbl, "FFmpeg flag: -avoid_negative_ts", None);
+                                    theme::tooltip(
+                                        ts_lbl,
+                                        "Shifts output timestamps so trimmed files start cleanly at 00:00:00",
+                                        None,
+                                    );
                                     theme::select_dropdown(
                                         ui,
                                         theme::DropdownOpts::new(
@@ -424,7 +430,7 @@ pub fn show_preferences_dialog(
                             );
                             theme::tooltip(
                                 fs_r,
-                                "FFmpeg flag: -movflags +faststart (MP4/MOV only)",
+                                "Moves MP4/MOV index data to the start for faster web playback",
                                 None,
                             );
                             let meta_r = theme::checkbox(
@@ -433,14 +439,22 @@ pub fn show_preferences_dialog(
                                 "Keep file metadata tags",
                                 true,
                             );
-                            theme::tooltip(meta_r, "FFmpeg flag: -map_metadata 0", None);
+                            theme::tooltip(
+                                meta_r,
+                                "Copies title, date, and container tags from the source file",
+                                None,
+                            );
                             let chap_r = theme::checkbox(
                                 ui,
                                 &mut state.draft.preserve_chapters,
                                 "Keep source chapters",
                                 true,
                             );
-                            theme::tooltip(chap_r, "FFmpeg flag: -map_chapters 0", None);
+                            theme::tooltip(
+                                chap_r,
+                                "Copies existing chapter markers from the source file",
+                                None,
+                            );
                         }
                         PrefsTab::EditingStorage => {
                             theme::checkbox(

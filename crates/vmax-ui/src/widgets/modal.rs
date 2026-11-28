@@ -50,7 +50,8 @@ pub fn modal_window(
                             Icon::Close,
                             Vec2::splat(BTN_H_SM),
                             true,
-                            "Close (Esc)",
+                            "Close",
+                            Some("Esc"),
                         )
                         .clicked()
                         {
@@ -99,7 +100,7 @@ pub fn disclosure_section(
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.5_f32, FOCUS_RING),
+            Stroke::new(2.0_f32, FOCUS_RING),
             egui::StrokeKind::Inside,
         );
     }

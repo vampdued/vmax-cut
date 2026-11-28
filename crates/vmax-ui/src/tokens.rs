@@ -8,9 +8,9 @@ use egui::Color32;
 pub const BG_CANVAS: Color32 = Color32::from_rgb(0x00, 0x00, 0x00); // Pure Black — viewport & timeline gutter
 pub const BG_PANEL: Color32 = Color32::from_rgb(0x17, 0x18, 0x1B); // Official VMAX Graphite — primary panels & dialogs
 pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x1E, 0x20, 0x26); // Elevated cards, context strip, modal containers
-pub const BG_CONTROL: Color32 = Color32::from_rgb(0x25, 0x28, 0x30); // Interactive controls idle
-pub const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(0x2F, 0x33, 0x3E);
-pub const BG_CONTROL_ACTIVE: Color32 = Color32::from_rgb(0x39, 0x3E, 0x4B);
+pub const BG_CONTROL: Color32 = Color32::from_rgb(0x26, 0x29, 0x30); // Interactive controls idle
+pub const BG_CONTROL_HOVER: Color32 = Color32::from_rgb(0x30, 0x34, 0x3E);
+pub const BG_CONTROL_ACTIVE: Color32 = Color32::from_rgb(0x3B, 0x40, 0x4D);
 pub const BG_RECESSED: Color32 = Color32::from_rgb(0x0E, 0x10, 0x14); // Search bar, tab strip
 pub const BG_ROW_ALT: Color32 = Color32::from_rgb(0x18, 0x1A, 0x20); // Alternating segment strip
 pub const BG_TIMELINE_OV: Color32 = Color32::from_rgb(0x0A, 0x0B, 0x0F); // Overview Ribbon
