@@ -14,7 +14,7 @@ use libmpv2::Mpv;
 use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
 
 pub struct MpvGlRenderer {
-    render_ctx: RenderContext,
+    render_ctx: Option<RenderContext>,
     fbo: glow::Framebuffer,
     texture: glow::NativeTexture,
     width: i32,
@@ -67,7 +67,7 @@ impl MpvGlRenderer {
         });
 
         Ok(Self {
-            render_ctx,
+            render_ctx: Some(render_ctx),
             fbo,
             texture,
             width,
@@ -121,13 +121,17 @@ impl MpvGlRenderer {
         dst_height: i32,
         force_render: bool,
     ) {
-        if dst_width <= 0 || dst_height <= 0 {
+        if dst_width <= 0 || dst_height <= 0 || self.render_ctx.is_none() {
             return;
         }
         self.ensure_size(gl, dst_width, dst_height);
 
+        let Some(render_ctx) = self.render_ctx.as_mut() else {
+            return;
+        };
+
         // Acknowledge update callback and unblock vo_libmpv by polling update flags.
-        let update_flags = self.render_ctx.update().unwrap_or(0);
+        let update_flags = render_ctx.update().unwrap_or(0);
         let has_new_frame = (update_flags
             & (libmpv2_sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME as u32))
             != 0;
@@ -150,9 +154,7 @@ impl MpvGlRenderer {
                 self.needs_redraw.swap(false, Ordering::AcqRel) || has_new_frame || force_render;
             if do_render {
                 let fbo_id = self.fbo.0.get() as i32;
-                let _ = self
-                    .render_ctx
-                    .render::<()>(fbo_id, self.width, self.height, true);
+                let _ = render_ctx.render::<()>(fbo_id, self.width, self.height, true);
             }
 
             gl.disable(glow::SCISSOR_TEST);
@@ -181,6 +183,9 @@ impl MpvGlRenderer {
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
+        // Free mpv_render_context while the OpenGL context is still current and
+        // before MpvEngine drops (mpv_terminate_destroy), preventing exit crashes.
+        let _ = self.render_ctx.take();
         unsafe {
             gl.delete_framebuffer(self.fbo);
             gl.delete_texture(self.texture);

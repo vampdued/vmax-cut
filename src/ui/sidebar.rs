@@ -15,6 +15,10 @@ use crate::core::timecode::{format_timecode, parse_timecode};
 use crate::engine::export_plan::{estimate_bytes_proportional, format_estimated_size};
 use crate::theme::{self, Icon};
 
+const SEGMENT_PILL_H: f32 = 32.0;
+const SEGMENT_ROW_GAP: f32 = 3.0;
+const SEGMENT_ROW_PITCH: f32 = SEGMENT_PILL_H + SEGMENT_ROW_GAP;
+
 #[derive(Debug, Clone)]
 pub enum SidebarAction {
     SelectSegment {
@@ -237,7 +241,8 @@ fn show_segment_pill(
     };
 
     // Exact Rect-partitioned segment pill: 0 magic width subtractions, immune to overflow
-    let (pill_rect, _) = ui.allocate_exact_size(Vec2::new(pill_w.max(154.0), 32.0), Sense::hover());
+    let (pill_rect, _) =
+        ui.allocate_exact_size(Vec2::new(pill_w.max(154.0), SEGMENT_PILL_H), Sense::hover());
     ui.painter()
         .rect_filled(pill_rect, CornerRadius::same(theme::RADIUS_SM), row_fill);
     ui.painter().rect_stroke(
@@ -802,7 +807,7 @@ pub fn show_sidebar(
             let cols = max_cols.min(visible_indices.len().max(1));
             let col_gap = 6.0_f32;
             let total_rows = visible_indices.len().div_ceil(cols);
-            let row_h = 37.0_f32;
+            let row_h = SEGMENT_ROW_PITCH;
 
             egui::ScrollArea::vertical()
                 .max_height(list_h)
@@ -837,7 +842,7 @@ pub fn show_sidebar(
                                 );
                             }
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(SEGMENT_ROW_GAP);
                     }
                 });
         }

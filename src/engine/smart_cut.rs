@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use uuid::Uuid;
 
-use crate::core::models::{ExportJobConfig, TrackInfo};
+use crate::core::models::{AvoidNegativeTs, ExportJobConfig, TrackInfo};
 use crate::engine::cli_tools::{
     resolve_smartcut, run_cancellable_command, run_ffmpeg_with_progress, tail_error,
 };
@@ -42,11 +42,15 @@ pub fn run_smart_cut_job(
     cancel: &AtomicBool,
     on_progress: &impl Fn(f32, String),
 ) -> Result<(), String> {
+    let is_mp4 = is_mp4_like_path(output_path);
+    let total_dur: f64 = ranges.iter().map(|(s, e)| (e - s).max(0.01)).sum();
     let write_merged_chapters = cfg.merge && cfg.segments_to_chapters && ranges.len() > 1;
     let needs_track_remux = cfg.audio_only
         || !cfg.preserve_metadata
         || !cfg.preserve_chapters
         || write_merged_chapters
+        || (is_mp4 && cfg.mov_faststart)
+        || cfg.avoid_negative_ts != AvoidNegativeTs::Disabled
         || track_selection_differs_from_source(&cfg.media.tracks, selected_audio, selected_subs);
 
     on_progress(0.05, "Smart Cut: processing...".to_string());
@@ -106,7 +110,14 @@ pub fn run_smart_cut_job(
             selected_audio,
             selected_subs,
             chapter_file.as_ref().map(TempChapterFile::path),
+            total_dur,
             cancel,
+            &|frac| {
+                on_progress(
+                    0.85 + 0.14 * frac.clamp(0.0, 1.0),
+                    "Smart Cut: applying track selection...".to_string(),
+                );
+            },
         )?;
     }
 
@@ -134,6 +145,7 @@ fn track_selection_differs_from_source(
     src_audio != sel_audio || src_subs != sel_subs
 }
 
+#[allow(clippy::too_many_arguments)]
 fn remux_selected_tracks(
     cfg: &ExportJobConfig,
     input: &Path,
@@ -141,7 +153,9 @@ fn remux_selected_tracks(
     selected_audio: &[&TrackInfo],
     selected_subs: &[&TrackInfo],
     chapter_meta: Option<&Path>,
+    expected_duration_sec: f64,
     cancel: &AtomicBool,
+    on_progress: &impl Fn(f32),
 ) -> Result<(), String> {
     let is_mp4 = is_mp4_like_path(output);
     let mut args = vec![
@@ -188,5 +202,5 @@ fn remux_selected_tracks(
     args.push("copy".to_string());
     push_common_remux_flags(&mut args, cfg, is_mp4, true, chapter_idx);
     args.push(output.to_string_lossy().into_owned());
-    run_ffmpeg_with_progress(&args, 1.0, cancel, &|_| {})
+    run_ffmpeg_with_progress(&args, expected_duration_sec.max(0.1), cancel, on_progress)
 }

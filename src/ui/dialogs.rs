@@ -152,6 +152,7 @@ impl ExportModalState {
 pub enum ExportDialogOutcome {
     None,
     StartExport,
+    BrowseOutputDir,
     SetOutputDir(PathBuf),
     UseSourceDir,
     ResetDefaults,
@@ -767,10 +768,8 @@ pub fn show_export_dialog(
                                                 true,
                                             )
                                             .clicked()
-                                                && let Some(dir) =
-                                                    rfd::FileDialog::new().pick_folder()
                                             {
-                                                outcome = ExportDialogOutcome::SetOutputDir(dir);
+                                                outcome = ExportDialogOutcome::BrowseOutputDir;
                                             }
                                         });
 

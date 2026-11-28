@@ -617,39 +617,6 @@ pub fn show_viewport(
     let painter = ui.painter_at(available);
     painter.rect_filled(available, 0.0, theme::BG_CANVAS);
 
-    if is_dragging_file {
-        painter.rect_filled(
-            available,
-            0.0,
-            Color32::from_rgba_unmultiplied(10, 14, 24, 175),
-        );
-        painter.rect_stroke(
-            available.shrink(12.0),
-            CornerRadius::same(theme::RADIUS_LG),
-            Stroke::new(2.0_f32, theme::FOCUS_RING),
-            egui::StrokeKind::Inside,
-        );
-        let badge_rect = Rect::from_center_size(available.center(), Vec2::new(290.0, 44.0));
-        painter.rect_filled(
-            badge_rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            theme::BG_ELEVATED,
-        );
-        painter.rect_stroke(
-            badge_rect,
-            CornerRadius::same(theme::RADIUS_MD),
-            Stroke::new(1.0_f32, theme::FOCUS_RING),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            badge_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Drop video or project file to open",
-            egui::FontId::proportional(13.5),
-            theme::TEXT_PRIMARY,
-        );
-    }
-
     if !has_video {
         let mut action = ViewportAction::None;
         let card_size = Vec2::new(444.0, 252.0);
@@ -712,12 +679,19 @@ pub fn show_viewport(
             },
         );
 
+        if is_dragging_file {
+            paint_drag_overlay(ui, available);
+        }
         return action;
     }
 
     // Layout A: Contextual 2-Up Trim & Split Viewer when Trim Focus is active
     if let Some(tf) = trim_focus {
-        return show_trim_focus_2up(ui, available, gl_renderer, demo_frame, tf);
+        let action = show_trim_focus_2up(ui, available, gl_renderer, demo_frame, tf);
+        if is_dragging_file {
+            paint_drag_overlay(ui, available);
+        }
+        return action;
     }
 
     paint_video_in_rect(&painter, available, gl_renderer, demo_frame);
@@ -763,5 +737,46 @@ pub fn show_viewport(
     if resp.clicked() {
         return ViewportAction::TogglePlay;
     }
+    if is_dragging_file {
+        paint_drag_overlay(ui, available);
+    }
+
     ViewportAction::None
+}
+
+fn paint_drag_overlay(ui: &egui::Ui, available: Rect) {
+    let fg_painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new("vmax_viewport_drag_overlay"),
+    ));
+    fg_painter.rect_filled(
+        available,
+        0.0,
+        Color32::from_rgba_unmultiplied(10, 14, 24, 175),
+    );
+    fg_painter.rect_stroke(
+        available.shrink(12.0),
+        CornerRadius::same(theme::RADIUS_LG),
+        Stroke::new(2.0_f32, theme::FOCUS_RING),
+        egui::StrokeKind::Inside,
+    );
+    let badge_rect = Rect::from_center_size(available.center(), Vec2::new(290.0, 44.0));
+    fg_painter.rect_filled(
+        badge_rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        theme::BG_ELEVATED,
+    );
+    fg_painter.rect_stroke(
+        badge_rect,
+        CornerRadius::same(theme::RADIUS_MD),
+        Stroke::new(1.0_f32, theme::FOCUS_RING),
+        egui::StrokeKind::Inside,
+    );
+    fg_painter.text(
+        badge_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Drop video or project file to open",
+        egui::FontId::proportional(13.5),
+        theme::TEXT_PRIMARY,
+    );
 }

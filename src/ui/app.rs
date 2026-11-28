@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crossbeam_channel::{Receiver, Sender};
 use egui::{ColorImage, TextureOptions};
 
 use crate::config::{
@@ -51,13 +52,26 @@ struct PlayAroundLoop {
     intermission_until: Option<Instant>,
 }
 
+enum FileDialogResult {
+    OpenFile(Option<PathBuf>),
+    ExportOutputDir(Option<PathBuf>),
+}
+
 pub struct VmaxCutApp {
     settings: AppSettings,
-    mpv: Option<MpvEngine>,
+    // Renderers are declared before their MpvEngine owners so Rust drops
+    // RenderContext before mpv_terminate_destroy on shutdown.
     gl_renderer: Option<Arc<Mutex<MpvGlRenderer>>>,
-    anchor_mpv: Option<MpvEngine>,
+    mpv: Option<MpvEngine>,
     anchor_gl_renderer: Option<Arc<Mutex<MpvGlRenderer>>>,
+    anchor_mpv: Option<MpvEngine>,
+    anchor_init_attempted: bool,
     anchor_loaded_path: Option<PathBuf>,
+    gl_ctx: Option<Arc<glow::Context>>,
+    egui_ctx: egui::Context,
+    file_dialog_tx: Sender<FileDialogResult>,
+    file_dialog_rx: Receiver<FileDialogResult>,
+    file_dialog_in_flight: bool,
     last_anchor_sync_sec: Option<f64>,
     last_drag_activity: Option<Instant>,
     playback: PlaybackSnapshot,
@@ -150,40 +164,24 @@ impl VmaxCutApp {
             None
         };
 
-        let mut anchor_mpv = match MpvEngine::new_preview_only() {
-            Ok(mut engine) => {
-                engine.set_wakeup_ctx(cc.egui_ctx.clone());
-                Some(engine)
-            }
-            Err(_) => None,
-        };
-        let anchor_gl_renderer =
-            if let (Some(engine), Some(gl)) = (anchor_mpv.as_mut(), cc.gl.as_ref()) {
-                MpvGlRenderer::new(
-                    engine.mpv_mut(),
-                    gl,
-                    platform_get_proc_address,
-                    cc.egui_ctx.clone(),
-                    16,
-                    16,
-                )
-                .ok()
-                .map(|r| Arc::new(Mutex::new(r)))
-            } else {
-                None
-            };
-
+        let (file_dialog_tx, file_dialog_rx) = crossbeam_channel::bounded(4);
         let brand_lockup = Self::load_brand_lockup(&cc.egui_ctx);
         let export_modal = ExportModalState::from_defaults(&settings, None);
         let prefs_modal = PreferencesModalState::new(&settings);
 
         Self {
             settings,
-            mpv,
             gl_renderer,
-            anchor_mpv,
-            anchor_gl_renderer,
+            mpv,
+            anchor_gl_renderer: None,
+            anchor_mpv: None,
+            anchor_init_attempted: false,
             anchor_loaded_path: None,
+            gl_ctx: cc.gl.clone(),
+            egui_ctx: cc.egui_ctx.clone(),
+            file_dialog_tx,
+            file_dialog_rx,
+            file_dialog_in_flight: false,
             last_anchor_sync_sec: None,
             last_drag_activity: None,
             playback: PlaybackSnapshot::default(),
@@ -369,7 +367,83 @@ impl VmaxCutApp {
         }
     }
 
+    fn spawn_file_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        task: impl FnOnce() -> FileDialogResult + Send + 'static,
+    ) {
+        if self.file_dialog_in_flight {
+            return;
+        }
+        self.file_dialog_in_flight = true;
+        let tx = self.file_dialog_tx.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = task();
+            let _ = tx.send(result);
+            repaint_ctx.request_repaint();
+        });
+    }
+
+    fn drain_file_dialogs(&mut self, ctx: &egui::Context) {
+        while let Ok(res) = self.file_dialog_rx.try_recv() {
+            self.file_dialog_in_flight = false;
+            match res {
+                FileDialogResult::OpenFile(Some(path)) => {
+                    self.request_open_path(ctx, path);
+                }
+                FileDialogResult::OpenFile(None) => {}
+                FileDialogResult::ExportOutputDir(Some(dir)) => {
+                    self.apply_export_output_dir(dir);
+                }
+                FileDialogResult::ExportOutputDir(None) => {}
+            }
+        }
+    }
+
+    fn apply_export_output_dir(&mut self, dir: PathBuf) {
+        let s = dir.to_string_lossy().into_owned();
+        self.settings.output_dir_mode = OutputDirMode::Custom;
+        self.settings.default_output_dir = s.clone();
+        self.export_modal.output_dir = s;
+        if let Err(e) = save_settings(&self.settings) {
+            self.set_status_toast(format!("Could not save settings: {e}"));
+        }
+    }
+
+    fn ensure_anchor_initialized(&mut self) {
+        if self.anchor_init_attempted || self.anchor_mpv.is_some() {
+            return;
+        }
+        self.anchor_init_attempted = true;
+        let mut anchor_mpv = match MpvEngine::new_preview_only() {
+            Ok(mut engine) => {
+                engine.set_wakeup_ctx(self.egui_ctx.clone());
+                Some(engine)
+            }
+            Err(_) => None,
+        };
+        let anchor_gl_renderer =
+            if let (Some(engine), Some(gl)) = (anchor_mpv.as_mut(), self.gl_ctx.as_ref()) {
+                MpvGlRenderer::new(
+                    engine.mpv_mut(),
+                    gl,
+                    platform_get_proc_address,
+                    self.egui_ctx.clone(),
+                    16,
+                    16,
+                )
+                .ok()
+                .map(|r| Arc::new(Mutex::new(r)))
+            } else {
+                None
+            };
+        self.anchor_gl_renderer = anchor_gl_renderer;
+        self.anchor_mpv = anchor_mpv;
+    }
+
     fn ensure_anchor_loaded(&mut self, path: &Path) {
+        self.ensure_anchor_initialized();
         if self.anchor_loaded_path.as_deref() == Some(path) {
             return;
         }
@@ -1188,9 +1262,9 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::OpenFile => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
-                    self.request_open_path(ctx, path);
-                }
+                self.spawn_file_dialog(ctx, || {
+                    FileDialogResult::OpenFile(rfd::FileDialog::new().pick_file())
+                });
             }
             ShortcutAction::SaveProject => {
                 let _ = self.save_project();
@@ -1237,8 +1311,10 @@ impl VmaxCutApp {
     fn handle_top_bar_action(&mut self, ctx: &egui::Context, action: TopBarAction) {
         match action {
             TopBarAction::OpenAudioOnlyExport => {
-                self.export_modal.audio_only = true;
-                self.export_modal.open = true;
+                if self.media.is_some() {
+                    self.export_modal.audio_only = true;
+                    self.export_modal.open = true;
+                }
             }
             TopBarAction::ImportChapters => self.import_chapters(),
             TopBarAction::CheckAll => {
@@ -1727,16 +1803,19 @@ impl eframe::App for VmaxCutApp {
         let cur_eff = self.timeline.effective_time(self.playback.time_pos);
         self.maybe_refresh_precision_data(ctx, cur_eff, cur_fps);
 
+        self.drain_file_dialogs(ctx);
+
         // Drag-and-drop source video or project JSON
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(path) = dropped.into_iter().find_map(|f| f.path) {
             self.request_open_path(ctx, path);
         }
 
-        // Gate editor shortcuts behind modal state; first Esc blurs any focused input,
-        // second Esc dismisses any non-running modal.
+        // Gate editor shortcuts behind popup & modal layers so Escape only closes the
+        // innermost open layer: dropdown/popover -> focused input -> modal -> editor.
+        let popup_open = ctx.memory(|m| m.any_popup_open());
         if self.any_modal_open() {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !popup_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 if ctx.wants_keyboard_input() {
                     if let Some(focused_id) = ctx.memory(|m| m.focused()) {
                         ctx.memory_mut(|m| m.surrender_focus(focused_id));
@@ -1752,7 +1831,9 @@ impl eframe::App for VmaxCutApp {
                     }
                 }
             }
-        } else if let Some(action) = poll_shortcuts(ctx) {
+        } else if let Some(action) = poll_shortcuts(ctx)
+            && !(popup_open && matches!(action, ShortcutAction::CancelIn))
+        {
             self.handle_shortcut(ctx, action);
         }
 
@@ -2127,9 +2208,9 @@ impl eframe::App for VmaxCutApp {
                     trim_view.as_ref(),
                 ) {
                     ViewportAction::OpenVideoDialog => {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            self.request_open_path(ctx, path);
-                        }
+                        self.spawn_file_dialog(ctx, || {
+                            FileDialogResult::OpenFile(rfd::FileDialog::new().pick_file())
+                        });
                     }
                     ViewportAction::TogglePlay => {
                         self.handle_shortcut(ctx, ShortcutAction::TogglePlay);
@@ -2190,14 +2271,13 @@ impl eframe::App for VmaxCutApp {
             ) {
                 ExportDialogOutcome::None => {}
                 ExportDialogOutcome::StartExport => self.start_export(ctx),
+                ExportDialogOutcome::BrowseOutputDir => {
+                    self.spawn_file_dialog(ctx, || {
+                        FileDialogResult::ExportOutputDir(rfd::FileDialog::new().pick_folder())
+                    });
+                }
                 ExportDialogOutcome::SetOutputDir(dir) => {
-                    let s = dir.to_string_lossy().into_owned();
-                    self.settings.output_dir_mode = OutputDirMode::Custom;
-                    self.settings.default_output_dir = s.clone();
-                    self.export_modal.output_dir = s;
-                    if let Err(e) = save_settings(&self.settings) {
-                        self.set_status_toast(format!("Could not save settings: {e}"));
-                    }
+                    self.apply_export_output_dir(dir);
                 }
                 ExportDialogOutcome::UseSourceDir => {
                     self.settings.output_dir_mode = OutputDirMode::SameAsSource;

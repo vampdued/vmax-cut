@@ -414,7 +414,7 @@ fn run_cli_transcode_file(
     ranges: &[(f64, f64)],
     crop: Option<CropRect>,
     selected_audio: &[&TrackInfo],
-    _selected_subs: &[&TrackInfo],
+    selected_subs: &[&TrackInfo],
     cancel: &AtomicBool,
     on_progress: &impl Fn(f32, String),
 ) -> Result<(), String> {
@@ -523,6 +523,37 @@ fn run_cli_transcode_file(
         });
     }
 
+    // Preserve selected subtitle tracks on single-segment transcodes.
+    if !audio_only && n == 1 && !selected_subs.is_empty() {
+        let mut mapped_subs = 0usize;
+        for t in selected_subs {
+            let is_bitmap = matches!(
+                t.codec_name.as_str(),
+                "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle"
+            );
+            if is_mp4 && is_bitmap {
+                continue;
+            }
+            args.push("-map".to_string());
+            args.push(format!("0:{}?", t.stream_index));
+            args.push(format!("-disposition:s:{mapped_subs}"));
+            args.push(if mapped_subs == 0 {
+                "default".to_string()
+            } else {
+                "0".to_string()
+            });
+            mapped_subs += 1;
+        }
+        if mapped_subs > 0 {
+            args.extend([
+                "-c:s".to_string(),
+                if is_mp4 { "mov_text" } else { "copy" }.to_string(),
+            ]);
+        }
+    }
+
+    let is_10bit_source = cfg.media.video_profile.contains("10");
+
     if mode == ExportMode::Ffv1 {
         if !audio_only {
             args.extend([
@@ -532,9 +563,10 @@ fn run_cli_transcode_file(
                 "3".to_string(),
                 "-g".to_string(),
                 "1".to_string(),
-                "-pix_fmt".to_string(),
-                "yuv420p".to_string(),
             ]);
+            if !is_10bit_source {
+                args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+            }
         }
         if a_count > 0 {
             args.extend(["-c:a".to_string(), "flac".to_string()]);

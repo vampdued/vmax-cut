@@ -2457,6 +2457,11 @@ pub fn divider_v(ui: &mut Ui, height: f32) {
 
 /// Standardized VMAX hover tooltip with optional right-aligned monospace shortcut keycap.
 pub fn tooltip(resp: Response, text: &str, shortcut: Option<&str>) -> Response {
+    if !text.is_empty() {
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), text)
+        });
+    }
     if !resp.hovered() {
         return resp;
     }
