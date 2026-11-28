@@ -373,6 +373,8 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
                 media_duration: 120.0,
                 effective_export_duration: 25.0,
                 cut_mode: CutMode::Keep,
+                playhead_sec: 10.0,
+                fps: 24.0,
             };
             let _ = show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
         });
@@ -874,6 +876,8 @@ fn test_sidebar_scrolled_long_list_never_bleeds_into_footer() {
                         media_duration: 264.0,
                         effective_export_duration: 260.0,
                         cut_mode: CutMode::Keep,
+                        playhead_sec: 10.0,
+                        fps: 24.0,
                     };
                     let _ =
                         show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
@@ -900,4 +904,362 @@ fn test_sidebar_scrolled_long_list_never_bleeds_into_footer() {
             );
         }
     }
+}
+
+#[test]
+fn test_context_menu_single_and_multi_select_sidebar_and_timeline() {
+    use vmax_cut::ui::context_menu::SegmentContextAction;
+    use vmax_cut::ui::sidebar::SidebarAction;
+    use vmax_cut::ui::timeline::{TimelineAction, TimelineState};
+
+    fn collect_texts(out: &egui::FullOutput) -> Vec<(String, egui::Pos2)> {
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push((t.galley.text().to_string(), t.pos));
+            }
+        }
+        texts
+    }
+
+    fn mouse_btn_frames(
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        mut draw: impl FnMut(&egui::Context),
+    ) -> egui::FullOutput {
+        let make_raw = |pressed: bool| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 720.0),
+            )),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(make_raw(true), &mut draw);
+        ctx.run(make_raw(false), draw)
+    }
+
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let segs = vec![
+        Segment::new(10.0, 20.0, "#2F5BFF", "Shot Alpha"),
+        Segment::new(30.0, 45.0, "#22C55E", "Shot Beta"),
+    ];
+    let mut selected_uids: HashSet<String> = HashSet::new();
+    let mut editor = SegmentInlineEditor::default();
+    let mut filter_query = String::new();
+    let mut timeline = TimelineState::default();
+
+    let base_input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(1280.0, 720.0),
+        )),
+        ..Default::default()
+    };
+
+    // Pass 0: layout sidebar and locate Shot Alpha row inside right sidebar
+    let mut sb_alpha_pos = egui::pos2(0.0, 0.0);
+    let out0 = ctx.run(base_input(), |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                let _ = show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    for (txt, pos) in collect_texts(&out0) {
+        if txt == "Shot Alpha" && pos.x >= 880.0 {
+            sb_alpha_pos = egui::pos2(pos.x + 15.0, pos.y + 6.0);
+        }
+    }
+    assert!(
+        sb_alpha_pos.x >= 880.0,
+        "must locate Shot Alpha in sidebar, got {sb_alpha_pos:?}"
+    );
+
+    // Pass 1: Right-click unselected Shot Alpha in sidebar -> selects it & opens Single-segment menu
+    let mut sb_actions = Vec::new();
+    let _ = mouse_btn_frames(&ctx, sb_alpha_pos, egui::PointerButton::Secondary, |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                sb_actions =
+                    show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    assert!(
+        sb_actions
+            .iter()
+            .any(|a| matches!(a, SidebarAction::SelectSegment { uid, additive: false, .. } if uid == &segs[0].uid)),
+        "right-clicking unselected row should select it, got {sb_actions:?}"
+    );
+    selected_uids.insert(segs[0].uid.clone());
+    assert!(
+        ctx.memory(|m| m.any_popup_open()),
+        "sidebar context menu must stay open"
+    );
+    let out1 = ctx.run(base_input(), |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                let _ = show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    let texts1: Vec<String> = collect_texts(&out1).into_iter().map(|(t, _)| t).collect();
+    for expected in [
+        "Play segment",
+        "Jump to start",
+        "Jump to end",
+        "Rename...",
+        "Duplicate segment",
+        "Check only this",
+        "Delete segment",
+    ] {
+        assert!(
+            texts1.iter().any(|t| t == expected),
+            "missing '{expected}' in single-segment sidebar menu: {texts1:?}"
+        );
+    }
+
+    // Pass 2: Multi-select both segments, right-click selected Shot Alpha -> preserves selection & shows batch menu
+    selected_uids.insert(segs[1].uid.clone());
+    ctx.memory_mut(|m| m.close_popup());
+    let _ = ctx.run(base_input(), |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                let _ = show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    let mut sb_multi_actions = Vec::new();
+    let _ = mouse_btn_frames(&ctx, sb_alpha_pos, egui::PointerButton::Secondary, |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                sb_multi_actions =
+                    show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    assert!(
+        !sb_multi_actions
+            .iter()
+            .any(|a| matches!(a, SidebarAction::SelectSegment { .. })),
+        "right-clicking an already-selected segment must preserve multi-selection"
+    );
+    let out2 = ctx.run(base_input(), |c| {
+        egui::SidePanel::right("ctx_sb")
+            .default_width(392.0)
+            .show(c, |ui| {
+                let mut sb_view = SidebarView {
+                    filter_query: &mut filter_query,
+                    chapter_count: 0,
+                    source_bytes: None,
+                    media_duration: 60.0,
+                    effective_export_duration: 25.0,
+                    cut_mode: CutMode::Keep,
+                    playhead_sec: 15.0,
+                    fps: 24.0,
+                };
+                let _ = show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+            });
+    });
+    let texts2: Vec<String> = collect_texts(&out2).into_iter().map(|(t, _)| t).collect();
+    for expected in [
+        "2 segments selected",
+        "Join 2 segments",
+        "Uncheck 2 segments",
+        "Delete 2 segments",
+    ] {
+        assert!(
+            texts2.iter().any(|t| t == expected),
+            "missing '{expected}' in multi-select sidebar menu: {texts2:?}"
+        );
+    }
+
+    // Pass 3: Close popup, settle TopBottomPanel height, and locate Shot Beta bar [30..45s]
+    ctx.memory_mut(|m| m.close_popup());
+    selected_uids.clear();
+    let mut tl_beta_pos = egui::pos2(0.0, 0.0);
+    let mut draw_tl_idle = |c: &egui::Context| {
+        egui::TopBottomPanel::bottom("ctx_tl").show(c, |ui| {
+            let _ = timeline.show(
+                ui,
+                60.0,
+                15.0,
+                false,
+                CutMode::Keep,
+                &segs,
+                &selected_uids,
+                None,
+                &[],
+                &[],
+                true,
+                24.0,
+                false,
+                &[],
+            );
+        });
+    };
+    let _ = ctx.run(base_input(), &mut draw_tl_idle);
+    let out3 = ctx.run(base_input(), draw_tl_idle);
+    for (txt, pos) in collect_texts(&out3) {
+        if txt == "Shot Beta" {
+            tl_beta_pos = egui::pos2(pos.x + 15.0, pos.y + 8.0);
+        }
+    }
+    assert!(
+        tl_beta_pos.y > 0.0 && tl_beta_pos.y < 720.0,
+        "must locate Shot Beta within viewport on detail timeline, got {tl_beta_pos:?}"
+    );
+
+    let mut tl_actions = Vec::new();
+    let _ = mouse_btn_frames(&ctx, tl_beta_pos, egui::PointerButton::Secondary, |c| {
+        egui::TopBottomPanel::bottom("ctx_tl").show(c, |ui| {
+            tl_actions = timeline.show(
+                ui,
+                60.0,
+                15.0,
+                false,
+                CutMode::Keep,
+                &segs,
+                &selected_uids,
+                None,
+                &[],
+                &[],
+                true,
+                24.0,
+                false,
+                &[],
+            );
+        });
+    });
+    assert!(
+        tl_actions
+            .iter()
+            .any(|a| matches!(a, TimelineAction::SelectSegment { uid, .. } if uid == &segs[1].uid)),
+        "right-clicking Shot Beta on timeline should select it, got {tl_actions:?} at {tl_beta_pos:?}"
+    );
+    assert!(
+        ctx.memory(|m| m.any_popup_open()),
+        "timeline context menu must remain open even when constrained near bottom edge"
+    );
+    selected_uids.insert(segs[1].uid.clone());
+    let out4 = ctx.run(base_input(), |c| {
+        egui::TopBottomPanel::bottom("ctx_tl").show(c, |ui| {
+            let _ = timeline.show(
+                ui,
+                60.0,
+                15.0,
+                false,
+                CutMode::Keep,
+                &segs,
+                &selected_uids,
+                None,
+                &[],
+                &[],
+                true,
+                24.0,
+                false,
+                &[],
+            );
+        });
+    });
+    let texts4: Vec<String> = collect_texts(&out4).into_iter().map(|(t, _)| t).collect();
+    assert!(texts4.iter().any(|t| t == "Jump to end"));
+    assert!(texts4.iter().any(|t| t == "Duplicate segment"));
+
+    // Click "Jump to end" in the open timeline context menu -> verifies last-frame (45.0 - 1/24) seek
+    let jump_end_pos = collect_texts(&out4)
+        .into_iter()
+        .find(|(t, _)| t == "Jump to end")
+        .map(|(_, p)| egui::pos2(p.x + 10.0, p.y + 4.0))
+        .expect("Jump to end label position");
+    let mut tl_click_actions = Vec::new();
+    let _ = mouse_btn_frames(&ctx, jump_end_pos, egui::PointerButton::Primary, |c| {
+        egui::TopBottomPanel::bottom("ctx_tl").show(c, |ui| {
+            tl_click_actions = timeline.show(
+                ui,
+                60.0,
+                15.0,
+                false,
+                CutMode::Keep,
+                &segs,
+                &selected_uids,
+                None,
+                &[],
+                &[],
+                true,
+                24.0,
+                false,
+                &[],
+            );
+        });
+    });
+    assert!(
+        tl_click_actions.iter().any(|a| matches!(
+            a,
+            TimelineAction::ContextMenu(SegmentContextAction::JumpTo(t))
+                if (*t - (45.0 - 1.0 / 24.0)).abs() < 1e-4
+        )),
+        "expected JumpTo(end_sec - 1/fps), got {tl_click_actions:?}"
+    );
 }

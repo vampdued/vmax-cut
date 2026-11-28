@@ -30,6 +30,7 @@ use crate::engine::waveform::{WAVEFORM_MAX_WINDOW_SEC, WaveformWindow};
 use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
+use crate::ui::context_menu::SegmentContextAction;
 use crate::ui::dialogs::{
     ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab,
     PreferencesDialogOutcome, PreferencesModalState, PrefsTab, SceneDetectDialogOutcome,
@@ -1476,6 +1477,57 @@ impl VmaxCutApp {
         }
     }
 
+    fn handle_segment_context_action(&mut self, ctx: &egui::Context, action: SegmentContextAction) {
+        match action {
+            SegmentContextAction::PlaySegment(uid) => self.play_segment(&uid),
+            SegmentContextAction::JumpTo(t) => self.seek_manual_exact(t, true),
+            SegmentContextAction::RenameSegment(uid) => {
+                if let Some(seg) = self.session.get_segment(&uid).cloned() {
+                    self.sidebar_open = true;
+                    self.segment_editor.begin_rename(&uid, &seg.name);
+                }
+            }
+            SegmentContextAction::PinStartToPlayhead(uid) => {
+                let t = self.snap_cut_start(self.playback.time_pos);
+                let _ = self.session.pin_start_to_playhead(&uid, t);
+            }
+            SegmentContextAction::PinEndToPlayhead(uid) => {
+                let _ =
+                    self.session
+                        .pin_end_to_playhead(&uid, self.playback.time_pos, self.duration());
+            }
+            SegmentContextAction::SplitAtPlayhead => {
+                self.handle_shortcut(ctx, ShortcutAction::SplitAtPlayhead);
+            }
+            SegmentContextAction::DuplicateSegment(uid) => {
+                if let Err(e) = self.session.duplicate_segment(&uid) {
+                    self.set_status_toast(e);
+                }
+            }
+            SegmentContextAction::ToggleEnabled(uid) => {
+                let _ = self.session.toggle_segment_enabled(&uid);
+            }
+            SegmentContextAction::EnableOnlySegment(uid) => {
+                let _ = self.session.enable_only_segment(&uid);
+            }
+            SegmentContextAction::RecolorSelected(hex) => {
+                let _ = self.session.recolor_selected(&hex);
+            }
+            SegmentContextAction::DeleteSegment(uid) => {
+                let _ = self.session.delete_segment_by_uid(&uid);
+            }
+            SegmentContextAction::MergeSelected => {
+                self.handle_shortcut(ctx, ShortcutAction::MergeSelected);
+            }
+            SegmentContextAction::ToggleSelectedEnabled => {
+                let _ = self.session.toggle_selected_enabled();
+            }
+            SegmentContextAction::DeleteSelected => {
+                self.handle_shortcut(ctx, ShortcutAction::DeleteSelected);
+            }
+        }
+    }
+
     fn handle_top_bar_action(&mut self, ctx: &egui::Context, action: TopBarAction) {
         match action {
             TopBarAction::OpenAudioOnlyExport => {
@@ -2204,6 +2256,9 @@ impl eframe::App for VmaxCutApp {
                         } => {
                             let _ = self.session.trim_segment(&uid, start_sec, end_sec);
                         }
+                        TimelineAction::ContextMenu(act) => {
+                            self.handle_segment_context_action(ctx, act);
+                        }
                     }
                 }
 
@@ -2252,6 +2307,8 @@ impl eframe::App for VmaxCutApp {
                         media_duration,
                         effective_export_duration,
                         cut_mode: self.session.cut_mode(),
+                        playhead_sec: self.timeline.effective_time(self.playback.time_pos),
+                        fps,
                     };
                     let sb_actions = show_sidebar(
                         ui,
@@ -2330,6 +2387,9 @@ impl eframe::App for VmaxCutApp {
                                     self.playback.time_pos,
                                     self.duration(),
                                 );
+                            }
+                            SidebarAction::ContextMenu(act) => {
+                                self.handle_segment_context_action(ctx, act);
                             }
                         }
                     }

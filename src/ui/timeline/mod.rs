@@ -16,6 +16,7 @@ use egui::{Pos2, Rect, Vec2};
 
 use crate::core::models::{ChapterInfo, CutMode, Segment};
 use crate::engine::waveform::WaveformWindow;
+use crate::ui::context_menu::SegmentContextAction;
 
 const SETTLE_HOLD_MS: u64 = 220;
 
@@ -78,6 +79,7 @@ pub enum TimelineAction {
         start_sec: f64,
         end_sec: f64,
     },
+    ContextMenu(SegmentContextAction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -10,6 +10,7 @@ use crate::core::timecode::{
 };
 use crate::engine::waveform::{WAVEFORM_MAX_WINDOW_SEC, WaveformWindow};
 use crate::theme;
+use crate::ui::context_menu::{open_segment_context_menu, render_segment_context_menu};
 
 use super::trim_hud::{paint_trim_hud, trim_hud_avoid_range};
 use super::{DragMode, TimelineAction, TimelineState};
@@ -382,6 +383,26 @@ impl TimelineState {
                         });
                     }
                     self.commit_exact_seek(t, actions);
+                }
+            } else if resp.secondary_clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+                && lane_rect.contains(pos)
+            {
+                let t = pre_x_to_time(pos.x);
+                if let Some(seg) = segments.iter().find(|s| t >= s.start_sec && t <= s.end_sec) {
+                    if !selected_uids.contains(&seg.uid) {
+                        actions.push(TimelineAction::SelectSegment {
+                            uid: seg.uid.clone(),
+                            additive: false,
+                            range: false,
+                        });
+                    }
+                    open_segment_context_menu(
+                        ui.ctx(),
+                        egui::Id::new("vmax_timeline_ctx_menu"),
+                        &seg.uid,
+                        pos,
+                    );
                 }
             }
         }
@@ -952,6 +973,19 @@ impl TimelineState {
                 format!("Detail timeline, {}", format_timecode(eff_time, true)),
             )
         });
+
+        for ctx_act in render_segment_context_menu(
+            ui.ctx(),
+            egui::Id::new("vmax_timeline_ctx_menu"),
+            segments,
+            selected_uids,
+            cut_mode,
+            eff_time,
+            fps,
+            duration > 0.0,
+        ) {
+            actions.push(TimelineAction::ContextMenu(ctx_act));
+        }
     }
 }
 

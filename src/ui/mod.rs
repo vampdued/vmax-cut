@@ -1,6 +1,7 @@
 //! Pro NLE `egui` user interface modules.
 
 pub mod app;
+pub mod context_menu;
 pub mod dialogs;
 pub mod shortcuts;
 pub mod sidebar;

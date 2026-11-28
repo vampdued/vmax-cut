@@ -548,3 +548,186 @@ pub fn tooltip(resp: Response, text: &str, shortcut: Option<&str>) -> Response {
         });
     })
 }
+
+/// Compact muted monospace header for right-click context menus (`Shot 60 · 0:06` / `3 segments selected`).
+pub fn menu_header(ui: &mut Ui, text: &str) {
+    let w = ui.max_rect().width().clamp(180.0, 280.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y - 1.0),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::monospace(11.0),
+        TEXT_DISABLED,
+    );
+    let y = rect.bottom().round();
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left() + 2.0, y),
+            Pos2::new(rect.right() - 2.0, y),
+        ],
+        Stroke::new(1.0_f32, BORDER_SUBTLE),
+    );
+    ui.add_space(3.0);
+}
+
+/// Destructive two-column menu item (danger red text + soft red hover).
+pub fn menu_item_danger(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let w = ui.max_rect().width().clamp(180.0, 280.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_MD), sense);
+
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), cut_danger_soft());
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.5_f32, FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if !enabled {
+        TEXT_DISABLED
+    } else if hovered {
+        TEXT_PRIMARY
+    } else {
+        DANGER_TEXT_SOFT
+    };
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::monospace(11.5),
+            if hovered { TEXT_PRIMARY } else { TEXT_DISABLED },
+        );
+    }
+    let triggered = enabled
+        && (resp.clicked()
+            || (resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                })));
+    if triggered {
+        ui.memory_mut(|m| m.close_popup());
+        true
+    } else {
+        false
+    }
+}
+
+/// Inline horizontal swatch row for recoloring segments without nested submenus.
+/// Returns `Some(hex)` and closes the popup when a swatch is clicked.
+pub fn menu_color_swatches(
+    ui: &mut Ui,
+    label: &str,
+    active_hex: Option<&str>,
+    palette: &[&str],
+) -> Option<String> {
+    let w = ui.max_rect().width().clamp(180.0, 280.0);
+    let mut picked: Option<String> = None;
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, BTN_H_MD),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(label).size(12.0).color(TEXT_SECONDARY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for &hex in palette.iter().rev() {
+                    let col = parse_hex_color(hex);
+                    let is_active = active_hex.is_some_and(|a| a.eq_ignore_ascii_case(hex));
+                    let (sw_rect, sw_resp) =
+                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+                    ui.painter()
+                        .rect_filled(sw_rect, CornerRadius::same(3), col);
+                    let stroke = if is_active || sw_resp.hovered() {
+                        Stroke::new(1.5_f32, TEXT_PRIMARY)
+                    } else {
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 64))
+                    };
+                    ui.painter().rect_stroke(
+                        sw_rect,
+                        CornerRadius::same(3),
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                    if sw_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if sw_resp.clicked() {
+                        picked = Some(hex.to_string());
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            });
+        },
+    );
+    picked
+}
+
+/// Render a VMAX-styled floating context menu popup at `anchor`, clamped inside the viewport.
+/// Automatically integrates with `egui::Memory::any_popup_open()` for `Esc` and shortcut gating.
+pub fn show_context_menu_popup(
+    ctx: &egui::Context,
+    popup_id: egui::Id,
+    width: f32,
+    anchor: Pos2,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    if !ctx.memory(|m| m.is_popup_open(popup_id)) {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.memory_mut(|m| m.close_popup());
+        return;
+    }
+    let area_resp = egui::Area::new(popup_id.with("ctx_area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .default_width(width)
+        .constrain(true)
+        .show(ctx, |ui| {
+            ui.set_min_width(width);
+            ui.set_max_width(width);
+            egui::Frame::new()
+                .fill(BG_ELEVATED)
+                .corner_radius(CornerRadius::same(RADIUS_MD))
+                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                .inner_margin(egui::Margin::same(6))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    add_contents(ui);
+                });
+        });
+
+    let opened_just_now = ctx
+        .data_mut(|d| d.remove_temp::<bool>(popup_id.with("just_opened")))
+        .unwrap_or(false);
+    if !opened_just_now && area_resp.response.clicked_elsewhere() {
+        ctx.memory_mut(|m| m.close_popup());
+    }
+}

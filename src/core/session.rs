@@ -697,6 +697,28 @@ impl EditingSession {
     }
 
     /// Undoably delete a single segment by UID.
+    /// Clone an existing segment `[start, end]` as a new manual segment (`"{name} (copy)"`).
+    pub fn duplicate_segment(&mut self, uid: &str) -> Result<String, String> {
+        let Some(orig) = self.store.get_by_uid(uid).map(|(_, s)| s.clone()) else {
+            return Err("Segment not found.".to_string());
+        };
+        let copy_name = format!("{} (copy)", orig.name);
+        let color = self.store.next_color();
+        let seg = Segment::new(orig.start_sec, orig.end_sec, color, copy_name);
+        let new_uid = seg.uid.clone();
+        self.undo.push(
+            UndoCommand::Add {
+                segment: seg,
+                index: None,
+            },
+            &mut self.store,
+        )?;
+        self.selected_uids.clear();
+        self.selected_uids.insert(new_uid.clone());
+        self.selection_anchor_uid = Some(new_uid.clone());
+        Ok(new_uid)
+    }
+
     pub fn delete_segment_by_uid(&mut self, uid: &str) -> Result<(), String> {
         self.undo.push(
             UndoCommand::Delete {
@@ -1287,6 +1309,28 @@ mod tests {
         // Boundary navigation
         assert_eq!(session.prev_boundary(10.0), Some(6.0));
         assert_eq!(session.next_boundary(10.0), Some(60.0));
+    }
+
+    #[test]
+    fn test_session_duplicate_segment_and_undo() {
+        let mut session = EditingSession::new();
+        session.mark_in(2.0, 60.0, false, &[]);
+        let u1 = session.mark_out(8.0, 60.0).unwrap();
+        let orig_name = session.get_segment(&u1).unwrap().name.clone();
+
+        let copy_uid = session.duplicate_segment(&u1).unwrap();
+        assert_ne!(copy_uid, u1);
+        assert_eq!(session.segment_count(), 2);
+        let copy = session.get_segment(&copy_uid).unwrap();
+        assert_eq!(copy.name, format!("{orig_name} (copy)"));
+        assert!((copy.start_sec - 2.0).abs() < 1e-6);
+        assert!((copy.end_sec - 8.0).abs() < 1e-6);
+        assert!(session.is_selected(&copy_uid));
+        assert!(!session.is_selected(&u1));
+
+        session.undo().unwrap();
+        assert_eq!(session.segment_count(), 1);
+        assert!(session.get_segment(&copy_uid).is_none());
     }
 
     #[test]

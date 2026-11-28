@@ -14,6 +14,9 @@ use crate::core::models::{CutMode, Segment};
 use crate::core::timecode::{format_timecode, parse_timecode};
 use crate::engine::export_plan::{estimate_bytes_proportional, format_estimated_size};
 use crate::theme::{self, Icon};
+use crate::ui::context_menu::{
+    SegmentContextAction, open_segment_context_menu, render_segment_context_menu,
+};
 
 const SEGMENT_PILL_H: f32 = 32.0;
 const SEGMENT_ROW_GAP: f32 = 3.0;
@@ -45,6 +48,7 @@ pub enum SidebarAction {
     },
     PinStartToPlayhead(String),
     PinEndToPlayhead(String),
+    ContextMenu(SegmentContextAction),
 }
 
 #[derive(Default)]
@@ -105,6 +109,8 @@ pub struct SidebarView<'a> {
     pub media_duration: f64,
     pub effective_export_duration: f64,
     pub cut_mode: CutMode,
+    pub playhead_sec: f64,
+    pub fps: f64,
 }
 
 /// Compact human-scannable duration (`0:35`, `12:04`, `1:05:12`) for dense segment rows.
@@ -430,6 +436,24 @@ fn show_segment_pill(
             if !ctrl && !shift {
                 actions.push(SidebarAction::JumpTo(seg.start_sec));
             }
+        }
+        if body_resp.secondary_clicked() {
+            let anchor = body_resp
+                .interact_pointer_pos()
+                .unwrap_or_else(|| Pos2::new(pill_rect.right() - 8.0, pill_rect.center().y));
+            if !is_sel {
+                actions.push(SidebarAction::SelectSegment {
+                    uid: seg.uid.clone(),
+                    additive: false,
+                    range: false,
+                });
+            }
+            open_segment_context_menu(
+                ui.ctx(),
+                egui::Id::new("vmax_sidebar_ctx_menu"),
+                &seg.uid,
+                anchor,
+            );
         }
     }
 
@@ -1206,6 +1230,19 @@ pub fn show_sidebar(
             );
         });
     });
+
+    for ctx_act in render_segment_context_menu(
+        ui.ctx(),
+        egui::Id::new("vmax_sidebar_ctx_menu"),
+        segments,
+        selected_uids,
+        view.cut_mode,
+        view.playhead_sec,
+        view.fps,
+        has_media,
+    ) {
+        actions.push(SidebarAction::ContextMenu(ctx_act));
+    }
 
     actions
 }
