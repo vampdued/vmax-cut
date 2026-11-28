@@ -171,6 +171,41 @@ pub fn output_extension_for_config(
 }
 
 /// Append common FFmpeg remux/container flags (`avoid_negative_ts`, `movflags +faststart`,
+/// metadata & chapter preservation) from raw flag parameters (shared by live command preview
+/// and `push_common_remux_flags`).
+#[allow(clippy::too_many_arguments)]
+pub fn push_remux_flags_parts(
+    args: &mut Vec<String>,
+    avoid_negative_ts: AvoidNegativeTs,
+    preserve_metadata: bool,
+    preserve_chapters: bool,
+    mov_faststart: bool,
+    is_mp4: bool,
+    include_avoid_negative_ts: bool,
+    chapter_metadata_input_idx: Option<usize>,
+) {
+    if include_avoid_negative_ts && avoid_negative_ts != AvoidNegativeTs::Disabled {
+        args.push("-avoid_negative_ts".to_string());
+        args.push(avoid_negative_ts.ffmpeg_arg().to_string());
+    }
+    if !preserve_metadata {
+        args.push("-map_metadata".to_string());
+        args.push("-1".to_string());
+    }
+    if let Some(meta_idx) = chapter_metadata_input_idx {
+        args.push("-map_chapters".to_string());
+        args.push(meta_idx.to_string());
+    } else if !preserve_chapters {
+        args.push("-map_chapters".to_string());
+        args.push("-1".to_string());
+    }
+    if is_mp4 && mov_faststart {
+        args.push("-movflags".to_string());
+        args.push("+faststart".to_string());
+    }
+}
+
+/// Append common FFmpeg remux/container flags (`avoid_negative_ts`, `movflags +faststart`,
 /// metadata & chapter preservation) honoring all `ExportJobConfig` options.
 pub fn push_common_remux_flags(
     args: &mut Vec<String>,
@@ -179,25 +214,16 @@ pub fn push_common_remux_flags(
     include_avoid_negative_ts: bool,
     chapter_metadata_input_idx: Option<usize>,
 ) {
-    if include_avoid_negative_ts && cfg.avoid_negative_ts != AvoidNegativeTs::Disabled {
-        args.push("-avoid_negative_ts".to_string());
-        args.push(cfg.avoid_negative_ts.ffmpeg_arg().to_string());
-    }
-    if !cfg.preserve_metadata {
-        args.push("-map_metadata".to_string());
-        args.push("-1".to_string());
-    }
-    if let Some(meta_idx) = chapter_metadata_input_idx {
-        args.push("-map_chapters".to_string());
-        args.push(meta_idx.to_string());
-    } else if !cfg.preserve_chapters {
-        args.push("-map_chapters".to_string());
-        args.push("-1".to_string());
-    }
-    if is_mp4 && cfg.mov_faststart {
-        args.push("-movflags".to_string());
-        args.push("+faststart".to_string());
-    }
+    push_remux_flags_parts(
+        args,
+        cfg.avoid_negative_ts,
+        cfg.preserve_metadata,
+        cfg.preserve_chapters,
+        cfg.mov_faststart,
+        is_mp4,
+        include_avoid_negative_ts,
+        chapter_metadata_input_idx,
+    );
 }
 
 /// Return true if `path` uses an MP4/QuickTime container that supports `-movflags +faststart`.
@@ -602,6 +628,106 @@ pub fn build_export_preview(
         }
     }
     ExportPreview { extension, files }
+}
+
+/// Parameters for generating a representative FFmpeg command preview in the Export dialog.
+pub struct FfmpegPreviewInput<'a> {
+    pub media: &'a MediaInfo,
+    pub ranges: &'a [(f64, f64)],
+    pub sample_out_name: &'a str,
+    pub video_mode: ExportMode,
+    pub video_encoder: VideoEncoder,
+    pub crf: u8,
+    pub merge: bool,
+    pub autocrop: bool,
+    pub audio_only: bool,
+    pub avoid_negative_ts: AvoidNegativeTs,
+    pub mov_faststart: bool,
+    pub preserve_metadata: bool,
+    pub preserve_chapters: bool,
+}
+
+/// Build a representative FFmpeg command preview directly from `export_plan` rules so remux,
+/// faststart, and codec flags stay in sync with execution.
+pub fn build_ffmpeg_preview_command(input: FfmpegPreviewInput<'_>) -> String {
+    let in_name = input
+        .media
+        .path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("input.mkv");
+    let is_mp4 = is_mp4_like_path(Path::new(input.sample_out_name));
+    let mut parts = if input.merge && input.ranges.len() > 1 {
+        vec![
+            format!(
+                "# Cut {} segments from \"{in_name}\" &&",
+                input.ranges.len()
+            ),
+            "ffmpeg".to_string(),
+            "-f".to_string(),
+            "concat".to_string(),
+            "-safe".to_string(),
+            "0".to_string(),
+            "-i".to_string(),
+            "concat_list.txt".to_string(),
+        ]
+    } else {
+        let (s, e) = input
+            .ranges
+            .first()
+            .copied()
+            .unwrap_or((0.0, input.media.duration.min(10.0)));
+        let dur = (e - s).max(0.01);
+        vec![
+            "ffmpeg".to_string(),
+            "-ss".to_string(),
+            format!("{s:.2}"),
+            "-i".to_string(),
+            format!("\"{in_name}\""),
+            "-t".to_string(),
+            format!("{dur:.2}"),
+        ]
+    };
+    if input.audio_only {
+        parts.push("-vn".to_string());
+    } else {
+        match input.video_mode {
+            ExportMode::Copy => parts.extend(["-c".to_string(), "copy".to_string()]),
+            ExportMode::SmartCut => parts.push("[smartcut boundary + -c copy]".to_string()),
+            ExportMode::ReEncode => {
+                parts.extend([
+                    "-c:v".to_string(),
+                    input.video_encoder.ffmpeg_name().to_string(),
+                ]);
+                if input.video_encoder != VideoEncoder::ProRes422Hq {
+                    parts.extend(["-crf".to_string(), input.crf.to_string()]);
+                }
+                if input.autocrop {
+                    parts.extend(["-vf".to_string(), "crop=...".to_string()]);
+                }
+            }
+            ExportMode::Ffv1 => {
+                parts.extend([
+                    "-c:v".to_string(),
+                    "ffv1".to_string(),
+                    "-c:a".to_string(),
+                    "flac".to_string(),
+                ]);
+            }
+        }
+    }
+    push_remux_flags_parts(
+        &mut parts,
+        input.avoid_negative_ts,
+        input.preserve_metadata,
+        input.preserve_chapters,
+        input.mov_faststart && !input.audio_only,
+        is_mp4,
+        true,
+        None,
+    );
+    parts.push(format!("\"{}\"", input.sample_out_name));
+    parts.join(" ")
 }
 
 /// Inputs collected from the Export Media modal (or CLI) to build a validated `ExportJobConfig`.

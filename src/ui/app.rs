@@ -29,10 +29,10 @@ use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
 use crate::ui::dialogs::{
-    ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab, PreferencesModalState,
-    PrefsTab, UnsavedChangesOutcome, show_about_dialog, show_export_dialog,
-    show_export_progress_dialog, show_modal_backdrop, show_preferences_dialog,
-    show_unsaved_changes_dialog,
+    ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab,
+    PreferencesDialogOutcome, PreferencesModalState, PrefsTab, UnsavedChangesOutcome,
+    show_about_dialog, show_export_dialog, show_export_progress_dialog, show_modal_backdrop,
+    show_preferences_dialog, show_unsaved_changes_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -55,6 +55,8 @@ struct PlayAroundLoop {
 enum FileDialogResult {
     OpenFile(Option<PathBuf>),
     ExportOutputDir(Option<PathBuf>),
+    PrefsOutputDir(Option<PathBuf>),
+    PrefsSnapshotDir(Option<PathBuf>),
 }
 
 pub struct VmaxCutApp {
@@ -397,6 +399,14 @@ impl VmaxCutApp {
                     self.apply_export_output_dir(dir);
                 }
                 FileDialogResult::ExportOutputDir(None) => {}
+                FileDialogResult::PrefsOutputDir(Some(dir)) => {
+                    self.prefs_modal.draft.default_output_dir = dir.to_string_lossy().into_owned();
+                }
+                FileDialogResult::PrefsOutputDir(None) => {}
+                FileDialogResult::PrefsSnapshotDir(Some(dir)) => {
+                    self.prefs_modal.draft.quick_snapshot_dir = dir.to_string_lossy().into_owned();
+                }
+                FileDialogResult::PrefsSnapshotDir(None) => {}
             }
         }
     }
@@ -2296,12 +2306,25 @@ impl eframe::App for VmaxCutApp {
             }
         }
 
-        if let Some(updated_settings) = show_preferences_dialog(ctx, &mut self.prefs_modal) {
-            self.settings = updated_settings;
-            self.export_modal.apply_settings(&self.settings);
-            match save_settings(&self.settings) {
-                Ok(()) => self.set_status_toast("Settings saved."),
-                Err(e) => self.set_status_toast(format!("Could not save settings: {e}")),
+        match show_preferences_dialog(ctx, &mut self.prefs_modal) {
+            PreferencesDialogOutcome::None => {}
+            PreferencesDialogOutcome::Save(updated_settings) => {
+                self.settings = updated_settings;
+                self.export_modal.apply_settings(&self.settings);
+                match save_settings(&self.settings) {
+                    Ok(()) => self.set_status_toast("Settings saved."),
+                    Err(e) => self.set_status_toast(format!("Could not save settings: {e}")),
+                }
+            }
+            PreferencesDialogOutcome::BrowseDefaultOutputDir => {
+                self.spawn_file_dialog(ctx, || {
+                    FileDialogResult::PrefsOutputDir(rfd::FileDialog::new().pick_folder())
+                });
+            }
+            PreferencesDialogOutcome::BrowseSnapshotDir => {
+                self.spawn_file_dialog(ctx, || {
+                    FileDialogResult::PrefsSnapshotDir(rfd::FileDialog::new().pick_folder())
+                });
             }
         }
 
