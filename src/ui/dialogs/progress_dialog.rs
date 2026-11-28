@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use egui::{Color32, CornerRadius, Vec2};
+use egui::{CornerRadius, Vec2};
 
 use crate::config::reveal_in_file_manager;
 use crate::theme::{self, Icon};
@@ -134,7 +134,7 @@ pub fn show_export_progress_dialog(ctx: &egui::Context, state: &mut ExportProgre
                             egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
                         )
                         .show(ui, |ui| {
-                            ui.colored_label(Color32::from_rgb(0xFF, 0x6B, 0x6B), err);
+                            ui.colored_label(theme::ERROR_TEXT_SOFT, err);
                         });
                 }
             });

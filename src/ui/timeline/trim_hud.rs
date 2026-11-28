@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2};
+use egui::{CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use crate::core::timecode::{format_timecode, seconds_to_frame};
 use crate::theme;
@@ -38,7 +38,7 @@ pub(super) fn paint_trim_hud(
     let guide_col = if hit_limit {
         theme::CUT_DANGER
     } else {
-        Color32::from_rgb(0xFB, 0xBF, 0x24)
+        theme::TRIM_AMBER
     };
     painter.line_segment(
         [
@@ -86,7 +86,7 @@ pub(super) fn paint_trim_hud(
     painter.rect_filled(
         pill_rect,
         CornerRadius::same(theme::RADIUS_SM),
-        Color32::from_rgb(0x0F, 0x17, 0x2A),
+        theme::TRIM_HUD_BG,
     );
     painter.rect_stroke(
         pill_rect,

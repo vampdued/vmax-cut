@@ -415,7 +415,7 @@ fn show_trim_focus_2up(
             "FIRST CUT FRAME (+1f)"
         },
         egui::FontId::proportional(12.0),
-        Color32::from_rgb(255, 138, 128),
+        theme::DANGER_TEXT_SOFT,
     );
     paint_frame_badge(
         &painter,

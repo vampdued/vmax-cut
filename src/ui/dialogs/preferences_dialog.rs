@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Stroke, Vec2};
+use egui::{CornerRadius, Stroke, Vec2};
 
 use crate::config::{
     AppSettings, StorageMode, default_output_dir, default_snapshot_dir, reveal_in_file_manager,
@@ -300,7 +300,7 @@ pub fn show_preferences_dialog(
                                         "Overwrite replaces existing files with the same name without prompting.",
                                     )
                                     .small()
-                                    .color(Color32::from_rgb(0xF5, 0xB0, 0x41)),
+                                    .color(theme::WARNING_AMBER),
                                 );
                             }
 

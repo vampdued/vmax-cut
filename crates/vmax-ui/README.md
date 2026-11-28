@@ -32,5 +32,4 @@ vmax_ui::section_frame(ui, Some("General"), |ui| {
 - **Zero fork lock-in:** Runs on vanilla crates.io `egui 0.31` and `egui-phosphor 0.9`.
 - **Panic-free guarantee:** `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`.
 - **Self-contained typography:** Bundles `Inter-Regular.otf`, `RobotoMono-Regular.ttf`, and an isolated `FontFamily::Name("phosphor")`.
-- **Responsive toolbars:** Includes `fit_toolbar_groups()` (`ToolbarFit`) for indivisible toolbar overflow.
-- **Multi-app theming:** `VmaxPalette::vmax_graphite().with_accent(...)` lets sibling apps reuse all controls with a custom accent.
+- **Zero-shift layout primitives:** `split_h`, `split_v`, `locked_panel`, and fixed-width badges keep NLE panels pixel-locked.

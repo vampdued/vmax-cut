@@ -1,4 +1,4 @@
-use egui::{Color32, CornerRadius, Stroke, Vec2};
+use egui::{CornerRadius, Stroke, Vec2};
 
 use crate::theme;
 
@@ -121,7 +121,7 @@ pub fn show_about_dialog(
                                         egui::RichText::new(k)
                                             .monospace()
                                             .small()
-                                            .color(Color32::from_rgb(0x7A, 0xA2, 0xFF)),
+                                            .color(theme::SHORTCUT_KEY_BLUE),
                                     );
                                     ui.label(
                                         egui::RichText::new(d).small().color(theme::TEXT_PRIMARY),

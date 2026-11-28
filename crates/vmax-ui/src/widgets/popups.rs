@@ -1,0 +1,555 @@
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+
+use crate::fonts::phosphor_font;
+use crate::icons::Icon;
+use crate::tokens::*;
+
+/// Unified VMAX dropdown menu item: tonal `accent_soft` active row + Phosphor Check icon,
+/// replacing raw solid-blue `selectable_value` blocks across all ComboBoxes.
+pub fn dropdown_option(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let w = ui.max_rect().width().clamp(72.0, 280.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    let fill = if selected {
+        if resp.hovered() {
+            Color32::from_rgba_unmultiplied(47, 91, 255, 56)
+        } else {
+            accent_soft()
+        }
+    } else if resp.hovered() {
+        BG_CONTROL_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), fill);
+    }
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.0_f32, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            Pos2::new(rect.left() + 13.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            Icon::Check.glyph(),
+            phosphor_font(12.5),
+            FOCUS_RING,
+        );
+    }
+    let fg = if selected || resp.hovered() {
+        TEXT_PRIMARY
+    } else {
+        TEXT_SECONDARY
+    };
+    ui.painter().text(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        true
+    } else {
+        false
+    }
+}
+
+/// Custom VMAX menu bar trigger (`File`, `Edit`, `Segments`, `View`, `Tools`, `Help`)
+/// opening a flat `BG_ELEVATED` popup aligned beneath the trigger.
+pub fn menu_bar_trigger(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let popup_id = ui.make_persistent_id(id_salt);
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(13.0),
+        if is_open {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
+    );
+    let w = (galley.size().x + 16.0).max(38.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_SM), Sense::click());
+
+    if resp.clicked()
+        || (resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)))
+    {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let fill = if is_open || resp.hovered() {
+        BG_CONTROL_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), fill);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.5_f32, FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if !is_open && resp.hovered() {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(13.0),
+            TEXT_PRIMARY,
+        );
+    } else {
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(pos, galley, Color32::TRANSPARENT);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.memory(|m| m.is_popup_open(popup_id)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.close_popup());
+            return;
+        }
+        let area_resp = egui::Area::new(popup_id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0))
+            .default_width(256.0)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                ui.set_max_width(256.0);
+                egui::Frame::new()
+                    .fill(BG_ELEVATED)
+                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(244.0);
+                        ui.set_max_width(244.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        add_contents(ui);
+                    });
+            });
+        if area_resp.response.clicked_elsewhere() && !resp.clicked() {
+            ui.memory_mut(|m| m.close_popup());
+        }
+    }
+}
+
+/// Custom VMAX two-column NLE menu item: left-aligned label + right-aligned
+/// monospace shortcut hint, flat tonal hover, and WCAG-compliant disabled text.
+pub fn menu_item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let w = ui.max_rect().width().clamp(180.0, 260.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_MD), sense);
+
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), BG_CONTROL_HOVER);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            Stroke::new(1.5_f32, FOCUS_RING),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if enabled { TEXT_PRIMARY } else { TEXT_DISABLED };
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::monospace(11.5),
+            TEXT_DISABLED,
+        );
+    }
+    let triggered = enabled
+        && (resp.clicked()
+            || (resp.has_focus()
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)
+                })));
+    if triggered {
+        ui.memory_mut(|m| m.close_popup());
+        true
+    } else {
+        false
+    }
+}
+
+/// Custom VMAX tonal button that opens a flat `BG_ELEVATED` popover beneath it
+/// (e.g. `Tracks & Streams` selector). Stays open for interactive clicks inside
+/// and closes on `Esc` or outside click.
+pub fn popover_button(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    enabled: bool,
+    popup_min_w: f32,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    popover_button_impl(
+        ui,
+        id_salt,
+        label,
+        enabled,
+        popup_min_w,
+        false,
+        add_contents,
+    )
+}
+
+/// Custom VMAX popover trigger that opens its floating panel *above* the trigger button
+/// (used in the Viewport Player Strip so popovers never clip over the bottom timeline).
+pub fn popover_button_above(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    enabled: bool,
+    popup_min_w: f32,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    popover_button_impl(ui, id_salt, label, enabled, popup_min_w, true, add_contents)
+}
+
+fn popover_button_impl(
+    ui: &mut Ui,
+    id_salt: &str,
+    label: &str,
+    enabled: bool,
+    popup_min_w: f32,
+    open_above: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) -> Response {
+    let popup_id = ui.make_persistent_id(id_salt);
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(12.0),
+        if enabled { TEXT_PRIMARY } else { TEXT_DISABLED },
+    );
+    let w = (galley.size().x + 30.0).max(86.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, BTN_H_MD), sense);
+
+    if enabled && resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let fill = if !enabled {
+        BG_ELEVATED
+    } else if is_open || resp.hovered() {
+        BG_CONTROL_HOVER
+    } else {
+        BG_CONTROL
+    };
+    let stroke = if !enabled {
+        Stroke::new(1.0_f32, BORDER_SUBTLE)
+    } else if is_open || resp.has_focus() {
+        Stroke::new(1.5_f32, FOCUS_RING)
+    } else {
+        Stroke::new(1.0_f32, BORDER_STRONG)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 9.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        if enabled { TEXT_PRIMARY } else { TEXT_DISABLED },
+    );
+    ui.painter().text(
+        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        Icon::CaretDown.glyph(),
+        phosphor_font(11.0),
+        if enabled {
+            TEXT_SECONDARY
+        } else {
+            TEXT_DISABLED
+        },
+    );
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if enabled && ui.memory(|m| m.is_popup_open(popup_id)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.close_popup());
+        } else {
+            let area_resp = egui::Area::new(popup_id.with("area"))
+                .order(egui::Order::Foreground)
+                .pivot(if open_above {
+                    Align2::LEFT_BOTTOM
+                } else {
+                    Align2::LEFT_TOP
+                })
+                .fixed_pos(if open_above {
+                    Pos2::new(rect.left(), rect.top() - 4.0)
+                } else {
+                    Pos2::new(rect.left(), rect.bottom() + 4.0)
+                })
+                .default_width(popup_min_w + 16.0)
+                .constrain(true)
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width(popup_min_w + 16.0);
+                    egui::Frame::new()
+                        .fill(BG_ELEVATED)
+                        .corner_radius(CornerRadius::same(RADIUS_MD))
+                        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_min_width(popup_min_w);
+                            ui.set_max_width(popup_min_w);
+                            add_contents(ui);
+                        });
+                });
+            if area_resp.response.clicked_elsewhere() && !resp.clicked() {
+                ui.memory_mut(|m| m.close_popup());
+            }
+        }
+    }
+    resp
+}
+
+/// Configuration for [`select_dropdown`].
+pub struct DropdownOpts<'a> {
+    pub id_salt: &'a str,
+    pub width: f32,
+    pub height: f32,
+    pub selected_text: &'a str,
+    pub popup_min_w: f32,
+    pub enabled: bool,
+    pub open_above: bool,
+}
+
+impl<'a> DropdownOpts<'a> {
+    pub fn new(id_salt: &'a str, width: f32, selected_text: &'a str) -> Self {
+        Self {
+            id_salt,
+            width,
+            height: BTN_H_MD,
+            selected_text,
+            popup_min_w: width.max(140.0),
+            enabled: true,
+            open_above: false,
+        }
+    }
+
+    pub fn height(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+
+    pub fn popup_min_w(mut self, w: f32) -> Self {
+        self.popup_min_w = w;
+        self
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn open_above(mut self, above: bool) -> Self {
+        self.open_above = above;
+        self
+    }
+}
+
+/// Fully custom VMAX dropdown selector replacing `egui::ComboBox`: exact height
+/// and width, Phosphor `Icon::CaretDown`, `BORDER_STRONG` + `FOCUS_RING`, and
+/// flat `BG_ELEVATED` popup reusing [`dropdown_option`].
+pub fn select_dropdown(
+    ui: &mut Ui,
+    opts: DropdownOpts<'_>,
+    add_options: impl FnOnce(&mut Ui),
+) -> Response {
+    let popup_id = ui.make_persistent_id(opts.id_salt);
+    let is_open = opts.enabled && ui.memory(|m| m.is_popup_open(popup_id));
+    let sense = if opts.enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(opts.width, opts.height), sense);
+
+    let key_toggle = opts.enabled
+        && resp.has_focus()
+        && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter));
+    if (opts.enabled && resp.clicked()) || key_toggle {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let fill = if !opts.enabled {
+        BG_ELEVATED
+    } else if is_open || resp.hovered() {
+        BG_CONTROL_HOVER
+    } else {
+        BG_CONTROL
+    };
+    let stroke = if !opts.enabled {
+        Stroke::new(1.0_f32, BORDER_SUBTLE)
+    } else if is_open || resp.has_focus() {
+        Stroke::new(1.5_f32, FOCUS_RING)
+    } else {
+        Stroke::new(1.0_f32, BORDER_STRONG)
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), fill);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    let text_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 8.0, rect.top()),
+        Pos2::new((rect.right() - 20.0).max(rect.left() + 12.0), rect.bottom()),
+    );
+    let fg = if opts.enabled {
+        TEXT_PRIMARY
+    } else {
+        TEXT_DISABLED
+    };
+    ui.painter().with_clip_rect(text_clip).text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        opts.selected_text,
+        FontId::proportional(12.0),
+        fg,
+    );
+    ui.painter().text(
+        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        Icon::CaretDown.glyph(),
+        phosphor_font(11.0),
+        if opts.enabled {
+            TEXT_SECONDARY
+        } else {
+            TEXT_DISABLED
+        },
+    );
+    if opts.enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if opts.enabled && ui.memory(|m| m.is_popup_open(popup_id)) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.memory_mut(|m| m.close_popup());
+        } else {
+            let mut area = egui::Area::new(popup_id.with("area"))
+                .order(egui::Order::Foreground)
+                .default_width(opts.popup_min_w + 12.0)
+                .constrain(true);
+            if opts.open_above {
+                area = area
+                    .pivot(Align2::LEFT_BOTTOM)
+                    .fixed_pos(Pos2::new(rect.left(), rect.top() - 4.0));
+            } else {
+                area = area.fixed_pos(Pos2::new(rect.left(), rect.bottom() + 4.0));
+            }
+            let area_resp = area.show(ui.ctx(), |ui| {
+                ui.set_max_width(opts.popup_min_w + 12.0);
+                egui::Frame::new()
+                    .fill(BG_ELEVATED)
+                    .corner_radius(CornerRadius::same(RADIUS_MD))
+                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.set_min_width(opts.popup_min_w);
+                        ui.set_max_width(opts.popup_min_w);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        add_options(ui);
+                    });
+            });
+            if area_resp.response.clicked_elsewhere() && !resp.clicked() {
+                ui.memory_mut(|m| m.close_popup());
+            }
+        }
+    }
+    resp
+}
+
+/// Standardized VMAX hover tooltip with optional right-aligned monospace shortcut keycap.
+pub fn tooltip(resp: Response, text: &str, shortcut: Option<&str>) -> Response {
+    if !text.is_empty() {
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), text)
+        });
+    }
+    if !resp.hovered() {
+        return resp;
+    }
+    let text = text.to_string();
+    let shortcut = shortcut.map(str::to_string);
+    resp.on_hover_ui(move |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(egui::RichText::new(&text).size(12.0).color(TEXT_PRIMARY));
+            if let Some(sc) = &shortcut {
+                egui::Frame::new()
+                    .fill(BG_CONTROL)
+                    .corner_radius(CornerRadius::same(RADIUS_SM))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(5, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(sc)
+                                .monospace()
+                                .size(11.0)
+                                .color(TEXT_SECONDARY),
+                        );
+                    });
+            }
+        });
+    })
+}

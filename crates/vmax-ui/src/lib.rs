@@ -13,13 +13,16 @@
 //! `vmax-ui` — Reusable VMAX Brand Kit dark design system for `egui 0.31` desktop apps.
 //!
 //! Includes WCAG-verified tokens, bundled Inter + Roboto Mono typography, isolated Phosphor Icons,
-//! 48+ custom-painted controls, [`VmaxPalette`] multi-app theming, and [`fit_toolbar_groups`]
-//! responsive toolbar overflow geometry.
+//! pre-allocated layout primitives, and custom-painted panic-free controls.
 
-pub mod core_ui;
-pub mod layout;
-pub mod palette;
+pub mod fonts;
+pub mod icons;
+pub mod layout_primitives;
+pub mod tokens;
+pub mod widgets;
 
-pub use core_ui::*;
-pub use layout::{ToolbarFit, fit_toolbar_groups};
-pub use palette::VmaxPalette;
+pub use fonts::*;
+pub use icons::*;
+pub use layout_primitives::*;
+pub use tokens::*;
+pub use widgets::*;

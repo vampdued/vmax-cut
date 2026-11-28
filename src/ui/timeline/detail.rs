@@ -583,7 +583,7 @@ impl TimelineState {
                 let trim_accent = if self.trim_hit_limit {
                     theme::CUT_DANGER
                 } else {
-                    Color32::from_rgb(0xFB, 0xBF, 0x24)
+                    theme::TRIM_AMBER
                 };
 
                 // Origin ghost band & dashed anchor while actively dragging an endpoint
@@ -746,7 +746,7 @@ impl TimelineState {
                                 Pos2::new(gx, seg_rect.center().y - 6.0),
                                 Pos2::new(gx, seg_rect.center().y + 6.0),
                             ],
-                            Stroke::new(1.5_f32, Color32::from_rgb(0x0F, 0x17, 0x2A)),
+                            Stroke::new(1.5_f32, theme::TRIM_HUD_BG),
                         );
                     } else if is_hovered {
                         let bar_rect = if is_left {
@@ -760,7 +760,7 @@ impl TimelineState {
                                 Pos2::new(edge_x, seg_rect.bottom() - 2.0),
                             )
                         };
-                        painter.rect_filled(bar_rect, 1.5, Color32::from_rgb(0xFB, 0xBF, 0x24));
+                        painter.rect_filled(bar_rect, 1.5, theme::TRIM_AMBER);
                     } else if seg_rect.width() > 14.0 {
                         let handle_col = Color32::from_rgba_unmultiplied(255, 255, 255, 130);
                         let bar_rect = if is_left {

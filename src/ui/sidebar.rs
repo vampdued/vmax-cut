@@ -914,7 +914,7 @@ pub fn show_sidebar(
                 ui.label(
                     egui::RichText::new("· hidden by filter")
                         .size(10.5)
-                        .color(Color32::from_rgb(0xF5, 0xB0, 0x41)),
+                        .color(theme::WARNING_AMBER),
                 );
             }
         });
