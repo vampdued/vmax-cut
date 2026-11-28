@@ -70,7 +70,12 @@ pub fn run_smart_cut_job(
 
     let _sc_temp_guard: Option<TempFileGuard>;
     let sc_target = if needs_track_remux {
-        let ext = output_path
+        let ext_src = if cfg.audio_only {
+            cfg.media.path.as_path()
+        } else {
+            output_path
+        };
+        let ext = ext_src
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("mkv");

@@ -174,6 +174,9 @@ pub fn run_export_job_headless(
         && effective_cfg.media.keyframes.is_empty()
     {
         for (s, _) in &mut effective_cfg.segments {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Export canceled.".to_string());
+            }
             if let Ok(Some(kf)) =
                 find_preceding_keyframe_cancellable(&effective_cfg.media.path, *s, cancel)
             {

@@ -85,6 +85,29 @@ pub fn format_segment_output_filename(
     } else {
         segment_name.trim().to_string()
     };
+    // Validate template placeholders before substituting user-controlled names
+    // so literal `{` / `}` in filenames or segment labels never fail export.
+    let mut stripped = template.to_string();
+    for token in [
+        "{filename}",
+        "{segment_name}",
+        "{index:03d}",
+        "{index:02d}",
+        "{index}",
+        "{num:03d}",
+        "{num:02d}",
+        "{num}",
+        "{start}",
+        "{end}",
+    ] {
+        stripped = stripped.replace(token, "");
+    }
+    if stripped.contains('{') || stripped.contains('}') {
+        return Err(format!(
+            "Unsupported placeholder in output template: '{template}'"
+        ));
+    }
+
     let mut rendered = template.replace("{filename}", filename);
     rendered = rendered.replace("{segment_name}", &seg_label);
     rendered = rendered.replace("{index:03d}", &format!("{num:03}"));
@@ -95,11 +118,6 @@ pub fn format_segment_output_filename(
     rendered = rendered.replace("{num}", &num.to_string());
     rendered = rendered.replace("{start}", &format_filename_timecode(start_sec));
     rendered = rendered.replace("{end}", &format_filename_timecode(end_sec));
-    if rendered.contains('{') || rendered.contains('}') {
-        return Err(format!(
-            "Unsupported placeholder in output template: '{template}'"
-        ));
-    }
     Ok(sanitize_filename(&rendered))
 }
 
@@ -130,15 +148,21 @@ pub fn output_extension_for_parts(
     input_suffix: &str,
 ) -> String {
     if audio_only {
-        let codec = first_audio_codec
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        return match codec.as_str() {
-            "aac" | "alac" => ".m4a",
-            "opus" => ".opus",
-            "flac" => ".flac",
-            "mp3" => ".mp3",
-            _ => ".mka",
+        return match video_mode {
+            ExportMode::ReEncode => ".m4a",
+            ExportMode::Ffv1 => ".flac",
+            ExportMode::Copy | ExportMode::SmartCut => {
+                let codec = first_audio_codec
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                match codec.as_str() {
+                    "aac" | "alac" => ".m4a",
+                    "opus" => ".opus",
+                    "flac" => ".flac",
+                    "mp3" => ".mp3",
+                    _ => ".mka",
+                }
+            }
         }
         .to_string();
     }
@@ -996,6 +1020,18 @@ mod tests {
         );
 
         cfg.audio_only = true;
+        assert_eq!(
+            output_extension_for_config(&cfg, &sel.audio, ".mkv"),
+            ".m4a"
+        );
+
+        cfg.video_mode = ExportMode::Ffv1;
+        assert_eq!(
+            output_extension_for_config(&cfg, &sel.audio, ".mkv"),
+            ".flac"
+        );
+
+        cfg.video_mode = ExportMode::Copy;
         assert_eq!(
             output_extension_for_config(&cfg, &sel.audio, ".mkv"),
             ".flac"

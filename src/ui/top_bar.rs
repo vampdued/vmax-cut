@@ -38,6 +38,7 @@ pub struct TopBarView<'a> {
 pub enum TopBarAction {
     OpenAudioOnlyExport,
     DetectContent(DetectionKind),
+    OpenSceneDetectDialog,
     ToggleWaveform,
     ImportChapters,
     CheckAll,
@@ -206,8 +207,8 @@ pub fn show_top_bar(
                     if theme::menu_item(ui, "Detect segments (black frames)", "", view.has_media) {
                         actions.push(TopBarAction::DetectContent(DetectionKind::BlackFrames));
                     }
-                    if theme::menu_item(ui, "Detect scene cuts", "", view.has_media) {
-                        actions.push(TopBarAction::DetectContent(DetectionKind::SceneCuts));
+                    if theme::menu_item(ui, "Detect scene cuts...", "", view.has_media) {
+                        actions.push(TopBarAction::OpenSceneDetectDialog);
                     }
                 });
 

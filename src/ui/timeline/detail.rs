@@ -534,7 +534,7 @@ impl TimelineState {
                         painter.line_segment(
                             [
                                 Pos2::new(kx, ruler_rect.bottom() - 7.0),
-                                Pos2::new(kx, lane_rect.bottom()),
+                                Pos2::new(kx, rect.bottom()),
                             ],
                             Stroke::new(1.5_f32, theme::KEYFRAME),
                         );
@@ -640,8 +640,8 @@ impl TimelineState {
                     if origin_x >= rect.left() && origin_x <= rect.right() {
                         let dash_col = Color32::from_rgba_unmultiplied(0xCB, 0xD5, 0xE1, 185);
                         let mut dy = lane_rect.top() + 2.0;
-                        while dy < lane_rect.bottom() - 2.0 {
-                            let seg_end = (dy + 4.0).min(lane_rect.bottom() - 2.0);
+                        while dy < rect.bottom() - 2.0 {
+                            let seg_end = (dy + 4.0).min(rect.bottom() - 2.0);
                             painter.line_segment(
                                 [Pos2::new(origin_x, dy), Pos2::new(origin_x, seg_end)],
                                 Stroke::new(1.2_f32, dash_col),
@@ -844,6 +844,7 @@ impl TimelineState {
                     vis_dur,
                     cut_mode,
                     segments,
+                    self.trim_preview.as_ref(),
                     waveforms,
                     &x_to_time,
                 );
@@ -854,10 +855,7 @@ impl TimelineState {
                 let ix = time_to_x(in_sec, rect);
                 if ix >= rect.left() && ix <= rect.right() {
                     painter.line_segment(
-                        [
-                            Pos2::new(ix, lane_rect.top()),
-                            Pos2::new(ix, lane_rect.bottom()),
-                        ],
+                        [Pos2::new(ix, lane_rect.top()), Pos2::new(ix, rect.bottom())],
                         Stroke::new(2.0_f32, theme::ACCENT),
                     );
                 }
@@ -957,10 +955,22 @@ impl TimelineState {
     }
 }
 
-fn is_time_in_export(t: f64, cut_mode: CutMode, segments: &[Segment]) -> bool {
-    let inside_enabled = segments
-        .iter()
-        .any(|s| s.enabled && t >= s.start_sec && t <= s.end_sec);
+fn is_time_in_export(
+    t: f64,
+    cut_mode: CutMode,
+    segments: &[Segment],
+    trim_preview: Option<&(String, f64, f64)>,
+) -> bool {
+    let inside_enabled = segments.iter().any(|s| {
+        if !s.enabled {
+            return false;
+        }
+        let (st, en) = match trim_preview {
+            Some((uid, ps, pe)) if uid == &s.uid => (*ps, *pe),
+            _ => (s.start_sec, s.end_sec),
+        };
+        t >= st && t <= en
+    });
     match cut_mode {
         CutMode::Keep => inside_enabled,
         CutMode::Cut => !inside_enabled,
@@ -975,6 +985,7 @@ fn paint_waveform_lane(
     vis_dur: f64,
     cut_mode: CutMode,
     segments: &[Segment],
+    trim_preview: Option<&(String, f64, f64)>,
     waveforms: &[WaveformWindow],
     x_to_time: &impl Fn(f32, Rect) -> f64,
 ) {
@@ -1015,15 +1026,15 @@ fn paint_waveform_lane(
             }
         }
         if let Some(a) = amp {
-            let col = if is_time_in_export(t_mid, cut_mode, segments) {
+            let col = if is_time_in_export(t_mid, cut_mode, segments, trim_preview) {
                 theme::WAVEFORM_ACTIVE
             } else {
                 theme::WAVEFORM_IDLE
             };
-            let half_h = if a == 0 {
-                1.0
-            } else {
-                ((f32::from(a) / 255.0) * max_half).max(1.5)
+            let half_h = match a {
+                0 => 1.0,
+                1 => 1.5,
+                _ => ((f32::from(a) / 255.0) * max_half).max(2.0),
             };
             painter.line_segment(
                 [Pos2::new(x, cy - half_h), Pos2::new(x, cy + half_h)],

@@ -180,13 +180,46 @@ pub fn parse_ffmpeg_progress_line(line: &str) -> Option<f64> {
     None
 }
 
-/// Run `ffmpeg` with `-progress pipe:1 -nostats`, streaming live `[0.0..1.0]` progress and honoring `cancel`.
-pub fn run_ffmpeg_with_progress(
+/// Query supported FFmpeg hardware acceleration backends once (`cuda`, `qsv`, `d3d11va`, etc.).
+pub fn probe_hwaccels_cached() -> &'static [String] {
+    static HWACCELS: OnceLock<Vec<String>> = OnceLock::new();
+    HWACCELS
+        .get_or_init(|| {
+            let ffmpeg = resolve_ffmpeg();
+            let args = vec!["-hide_banner".to_string(), "-hwaccels".to_string()];
+            let Ok(out) = run_cancellable_command(
+                &ffmpeg,
+                &args,
+                &AtomicBool::new(false),
+                "Hardware probe canceled.",
+            ) else {
+                return Vec::new();
+            };
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut in_list = false;
+            let mut list = Vec::new();
+            for line in text.lines().map(str::trim) {
+                if line.eq_ignore_ascii_case("Hardware acceleration methods:") {
+                    in_list = true;
+                    continue;
+                }
+                if in_list && !line.is_empty() {
+                    list.push(line.to_ascii_lowercase());
+                }
+            }
+            list
+        })
+        .as_slice()
+}
+
+/// Run `ffmpeg` with `-progress pipe:1 -nostats`, streaming live `[0.0..1.0]` progress,
+/// honoring `cancel`, and returning captured `stderr` diagnostics on success.
+pub fn run_ffmpeg_capture_with_progress(
     args: &[String],
     expected_duration_sec: f64,
     cancel: &AtomicBool,
     on_progress: &impl Fn(f32),
-) -> Result<(), String> {
+) -> Result<String, String> {
     if cancel.load(Ordering::Acquire) {
         return Err("Export canceled.".to_string());
     }
@@ -251,7 +284,106 @@ pub fn run_ffmpeg_with_progress(
         return Err(format!("FFmpeg failed: {}", tail_error(&stderr_text)));
     }
     on_progress(1.0);
-    Ok(())
+    Ok(stderr_text)
+}
+
+/// Run `ffmpeg` with `-progress pipe:1 -nostats`, streaming live `[0.0..1.0]` progress and honoring `cancel`.
+pub fn run_ffmpeg_with_progress(
+    args: &[String],
+    expected_duration_sec: f64,
+    cancel: &AtomicBool,
+    on_progress: &impl Fn(f32),
+) -> Result<(), String> {
+    run_ffmpeg_capture_with_progress(args, expected_duration_sec, cancel, on_progress).map(|_| ())
+}
+
+/// Stream fixed-size raw video frames from `ffmpeg` `stdout` directly into `on_frame`,
+/// draining `stderr` on a helper thread and honoring `cancel`. Never buffers the full
+/// raw video stream in RAM.
+pub fn run_ffmpeg_raw_video_stream(
+    args: &[String],
+    frame_bytes: usize,
+    cancel: &AtomicBool,
+    on_frame: &mut impl FnMut(usize, &[u8]),
+) -> Result<String, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Detection canceled.".to_string());
+    }
+    if frame_bytes == 0 {
+        return Err("Invalid frame buffer size.".to_string());
+    }
+    let ffmpeg = resolve_ffmpeg();
+    let mut full_args = vec!["-hide_banner".to_string()];
+    full_args.extend_from_slice(args);
+
+    let mut child = spawn_hidden(&ffmpeg, &full_args)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not attach to FFmpeg stdout stream.".to_string())?;
+    let stderr = child.stderr.take();
+
+    let err_handle = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut r) = stderr {
+            let _ = r.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let mut frame_buf = vec![0u8; frame_bytes];
+    let mut frame_idx = 0usize;
+    let mut read_err: Option<String> = None;
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = err_handle.join();
+            return Err("Detection canceled.".to_string());
+        }
+        let mut filled = 0usize;
+        let mut eof = false;
+        while filled < frame_bytes {
+            match stdout.read(&mut frame_buf[filled..]) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    read_err = Some(format!("Failed reading FFmpeg raw stream: {e}"));
+                    eof = true;
+                    break;
+                }
+            }
+        }
+        if filled == frame_bytes {
+            on_frame(frame_idx, &frame_buf);
+            frame_idx += 1;
+        }
+        if eof {
+            break;
+        }
+    }
+
+    let status = child.wait().map_err(|e| {
+        eprintln!("[VMAX Cut] Failed waiting for ffmpeg stream: {e}");
+        "Process stopped unexpectedly while waiting for FFmpeg.".to_string()
+    })?;
+    let stderr_text = err_handle.join().unwrap_or_default();
+
+    if cancel.load(Ordering::Acquire) {
+        return Err("Detection canceled.".to_string());
+    }
+    if let Some(err) = read_err {
+        return Err(err);
+    }
+    if !status.success() {
+        return Err(format!("FFmpeg failed: {}", tail_error(&stderr_text)));
+    }
+    Ok(stderr_text)
 }
 
 /// Extract the last few non-empty lines from stderr for concise, actionable error messages.

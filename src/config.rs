@@ -96,6 +96,81 @@ pub struct AppSettings {
     pub default_crf: u8,
     #[serde(default)]
     pub show_waveform: bool,
+    #[serde(default)]
+    pub scene_detect: SceneDetectSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SceneDetectPreset {
+    #[default]
+    Balanced,
+    Sensitive,
+    Strict,
+    Custom,
+}
+
+impl SceneDetectPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Balanced => "Balanced",
+            Self::Sensitive => "Sensitive (dark / talking-head)",
+            Self::Strict => "Strict (hard cuts only)",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SceneDetectSettings {
+    pub preset: SceneDetectPreset,
+    pub sensitivity: u8,
+    pub min_shot_sec: f64,
+    pub suppress_flashes: bool,
+    pub detect_fades: bool,
+    pub snap_to_keyframes: bool,
+    pub replace_previous: bool,
+}
+
+impl Default for SceneDetectSettings {
+    fn default() -> Self {
+        Self {
+            preset: SceneDetectPreset::Balanced,
+            sensitivity: 50,
+            min_shot_sec: 0.75,
+            suppress_flashes: true,
+            detect_fades: true,
+            snap_to_keyframes: true,
+            replace_previous: true,
+        }
+    }
+}
+
+impl SceneDetectSettings {
+    pub fn apply_preset(&mut self, preset: SceneDetectPreset) {
+        self.preset = preset;
+        match preset {
+            SceneDetectPreset::Balanced => {
+                self.sensitivity = 50;
+                self.min_shot_sec = 0.75;
+                self.suppress_flashes = true;
+                self.detect_fades = true;
+            }
+            SceneDetectPreset::Sensitive => {
+                self.sensitivity = 76;
+                self.min_shot_sec = 0.50;
+                self.suppress_flashes = true;
+                self.detect_fades = true;
+            }
+            SceneDetectPreset::Strict => {
+                self.sensitivity = 28;
+                self.min_shot_sec = 1.00;
+                self.suppress_flashes = true;
+                self.detect_fades = false;
+            }
+            SceneDetectPreset::Custom => {}
+        }
+    }
 }
 
 impl Default for AppSettings {
@@ -118,6 +193,7 @@ impl Default for AppSettings {
             default_encoder: VideoEncoder::Libx264,
             default_crf: 18,
             show_waveform: false,
+            scene_detect: SceneDetectSettings::default(),
         }
     }
 }
@@ -246,7 +322,7 @@ fn normalize_recent_entry(path: &Path, root: &Path, portable: bool) -> String {
         let path_str = path.to_string_lossy();
         let root_str = root.to_string_lossy();
         let root_norm = root_str.trim_end_matches(['/', '\\']);
-        if path_str.len() > root_norm.len() {
+        if path_str.len() > root_norm.len() && path_str.is_char_boundary(root_norm.len()) {
             let (prefix, rest) = path_str.split_at(root_norm.len());
             if prefix.eq_ignore_ascii_case(root_norm)
                 && (rest.starts_with('/') || rest.starts_with('\\'))

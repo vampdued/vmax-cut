@@ -20,6 +20,7 @@ use crate::core::timecode::{
     KeyframeIndex, clamp_time, format_timecode, quantize_to_frame, shuttle_faster_speed,
     shuttle_slower_speed,
 };
+use crate::engine::content_detect::{DetectionKind, SceneDetectParams};
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
@@ -31,9 +32,10 @@ use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
 use crate::ui::dialogs::{
     ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab,
-    PreferencesDialogOutcome, PreferencesModalState, PrefsTab, UnsavedChangesOutcome,
-    show_about_dialog, show_export_dialog, show_export_progress_dialog, show_modal_backdrop,
-    show_preferences_dialog, show_unsaved_changes_dialog,
+    PreferencesDialogOutcome, PreferencesModalState, PrefsTab, SceneDetectDialogOutcome,
+    SceneDetectModalState, UnsavedChangesOutcome, show_about_dialog, show_export_dialog,
+    show_export_progress_dialog, show_modal_backdrop, show_preferences_dialog,
+    show_scene_detect_dialog, show_unsaved_changes_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -75,6 +77,8 @@ pub struct VmaxCutApp {
     file_dialog_tx: Sender<FileDialogResult>,
     file_dialog_rx: Receiver<FileDialogResult>,
     file_dialog_in_flight: bool,
+    active_detection: Option<(DetectionKind, f32)>,
+    last_detect_replace: bool,
     last_anchor_sync_sec: Option<f64>,
     last_drag_activity: Option<Instant>,
     playback: PlaybackSnapshot,
@@ -104,6 +108,7 @@ pub struct VmaxCutApp {
 
     export_modal: ExportModalState,
     prefs_modal: PreferencesModalState,
+    scene_detect_modal: SceneDetectModalState,
     progress_modal: ExportProgressModal,
     about_open: bool,
     confirm_close_open: bool,
@@ -176,6 +181,8 @@ impl VmaxCutApp {
         let brand_lockup = Self::load_brand_lockup(&cc.egui_ctx);
         let export_modal = ExportModalState::from_defaults(&settings, None);
         let prefs_modal = PreferencesModalState::new(&settings);
+        let scene_detect_modal =
+            SceneDetectModalState::from_defaults(&settings.scene_detect, settings.snap_keyframes);
 
         Self {
             settings,
@@ -190,6 +197,8 @@ impl VmaxCutApp {
             file_dialog_tx,
             file_dialog_rx,
             file_dialog_in_flight: false,
+            active_detection: None,
+            last_detect_replace: false,
             last_anchor_sync_sec: None,
             last_drag_activity: None,
             playback: PlaybackSnapshot::default(),
@@ -215,6 +224,7 @@ impl VmaxCutApp {
             segment_editor: SegmentInlineEditor::default(),
             export_modal,
             prefs_modal,
+            scene_detect_modal,
             progress_modal: ExportProgressModal::default(),
             about_open: false,
             confirm_close_open: false,
@@ -353,9 +363,20 @@ impl VmaxCutApp {
         if (vis_end - vis_start) > WAVEFORM_MAX_WINDOW_SEC {
             return;
         }
-        let track_id = self
+        let has_audio = self
+            .media
+            .as_ref()
+            .is_some_and(|m| m.tracks.iter().any(|t| t.codec_type == "audio"));
+        if !has_audio {
+            return;
+        }
+        let Some(track_id_val) = self
             .selected_audio_track
-            .and_then(|id| usize::try_from(id).ok());
+            .and_then(|id| usize::try_from(id).ok())
+        else {
+            return;
+        };
+        let track_id = Some(track_id_val);
         if self
             .coordinator
             .covers_waveform_window(vis_start, vis_end, track_id)
@@ -580,9 +601,9 @@ impl VmaxCutApp {
         }
 
         if trim_active {
+            self.ensure_anchor_loaded(&path);
             let anchor_pts = self.anchor_time_for(effective_t, fps);
             if self.anchor_mpv.is_some() && self.anchor_gl_renderer.is_some() {
-                self.ensure_anchor_loaded(&path);
                 let need_sync = self
                     .last_anchor_sync_sec
                     .is_none_or(|prev| (prev - anchor_pts).abs() > 0.002);
@@ -814,6 +835,7 @@ impl VmaxCutApp {
         self.local_frames.clear();
         self.last_frame_window_sec = None;
         self.anchor_loaded_path = None;
+        self.active_detection = None;
         self.last_anchor_sync_sec = None;
         self.last_drag_activity = None;
         self.anchor_texture = None;
@@ -984,40 +1006,52 @@ impl VmaxCutApp {
                     self.waveforms = self.coordinator.cached_waveforms_snapshot();
                     ctx.request_repaint();
                 }
-                CoordinatorEvent::ContentDetected { kind, result } => match result {
-                    Ok(detected) => {
-                        let dur = self.duration();
-                        let items: Vec<(f64, f64, String)> = detected
-                            .into_iter()
-                            .map(|d| (d.start_sec, d.end_sec, d.label))
-                            .collect();
-                        let batch_label = format!("Detect {}", kind.label());
-                        match self
-                            .session
-                            .import_detected_segments(&items, dur, &batch_label)
-                        {
-                            Ok(0) => {
-                                self.set_status_toast(format!(
-                                    "No new segments found ({})",
-                                    kind.label()
-                                ));
-                            }
-                            Ok(n) => {
-                                let noun = if n == 1 { "segment" } else { "segments" };
-                                self.set_status_toast(format!(
-                                    "Added {n} {noun} from {}",
-                                    kind.label()
-                                ));
-                            }
-                            Err(e) => {
-                                self.set_status_toast(format!("Detection import failed: {e}"));
+                CoordinatorEvent::ContentDetectionProgress { kind, fraction } => {
+                    if self.active_detection.is_some() {
+                        self.active_detection = Some((kind, fraction));
+                    }
+                }
+                CoordinatorEvent::ContentDetected { kind, result } => {
+                    self.active_detection = None;
+                    match result {
+                        Ok(detected) => {
+                            let dur = self.duration();
+                            let items: Vec<(f64, f64, String)> = detected
+                                .into_iter()
+                                .map(|d| (d.start_sec, d.end_sec, d.label))
+                                .collect();
+                            let batch_label = format!("Detect {}", kind.label());
+                            let replace = matches!(kind, DetectionKind::SceneCuts)
+                                && self.last_detect_replace;
+                            match self.session.import_detected_segments_ex(
+                                &items,
+                                dur,
+                                &batch_label,
+                                replace,
+                            ) {
+                                Ok(0) => {
+                                    self.set_status_toast(format!(
+                                        "No new segments found ({})",
+                                        kind.label()
+                                    ));
+                                }
+                                Ok(n) => {
+                                    let noun = if n == 1 { "segment" } else { "segments" };
+                                    self.set_status_toast(format!(
+                                        "Added {n} {noun} from {}",
+                                        kind.label()
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.set_status_toast(format!("Detection import failed: {e}"));
+                                }
                             }
                         }
+                        Err(e) => {
+                            self.set_status_toast(e);
+                        }
                     }
-                    Err(e) => {
-                        self.set_status_toast(e);
-                    }
-                },
+                }
                 CoordinatorEvent::ExportProgress { fraction, status } => {
                     self.progress_modal.fraction = fraction;
                     self.progress_modal.status = status;
@@ -1150,6 +1184,8 @@ impl VmaxCutApp {
                         if let Some(mpv) = self.mpv.as_mut() {
                             mpv.set_paused(true);
                         }
+                        let fps = self.active_fps();
+                        self.sync_anchor_exact(effective_t, fps);
                         self.set_status_toast(
                             "2-Up Trim Focus pinned (U flip, Shift+K / Space Play Around, Esc exit)",
                         );
@@ -1451,9 +1487,19 @@ impl VmaxCutApp {
             TopBarAction::DetectContent(kind) => {
                 if let Some(path) = self.current_video_path.clone() {
                     let dur = self.duration();
+                    self.last_detect_replace = false;
+                    self.active_detection = Some((kind, 0.0));
                     self.coordinator
                         .request_content_detection(path, kind, dur, ctx.clone());
-                    self.set_status_toast(format!("Detecting {}...", kind.label()));
+                }
+            }
+            TopBarAction::OpenSceneDetectDialog => {
+                if self.media.is_some() {
+                    self.scene_detect_modal = SceneDetectModalState::from_defaults(
+                        &self.settings.scene_detect,
+                        self.settings.snap_keyframes,
+                    );
+                    self.scene_detect_modal.open = true;
                 }
             }
             TopBarAction::ToggleWaveform => {
@@ -1901,6 +1947,7 @@ impl VmaxCutApp {
     fn any_modal_open(&self) -> bool {
         self.export_modal.open
             || self.prefs_modal.open
+            || self.scene_detect_modal.open
             || self.progress_modal.open
             || self.about_open
             || self.confirm_close_open
@@ -1980,6 +2027,7 @@ impl eframe::App for VmaxCutApp {
                 } else {
                     self.export_modal.open = false;
                     self.prefs_modal.open = false;
+                    self.scene_detect_modal.open = false;
                     self.about_open = false;
                     self.confirm_close_open = false;
                     self.pending_open_path = None;
@@ -1988,9 +2036,7 @@ impl eframe::App for VmaxCutApp {
                     }
                 }
             }
-        } else if let Some(action) = poll_shortcuts(ctx)
-            && !(popup_open && matches!(action, ShortcutAction::CancelIn))
-        {
+        } else if !popup_open && let Some(action) = poll_shortcuts(ctx) {
             self.handle_shortcut(ctx, action);
         }
 
@@ -2460,6 +2506,47 @@ impl eframe::App for VmaxCutApp {
             }
         }
 
+        match show_scene_detect_dialog(ctx, &mut self.scene_detect_modal) {
+            SceneDetectDialogOutcome::None => {}
+            SceneDetectDialogOutcome::Run {
+                settings,
+                remember_defaults,
+            } => {
+                if remember_defaults {
+                    self.settings.scene_detect = settings.clone();
+                    if let Err(e) = save_settings(&self.settings) {
+                        self.set_status_toast(format!("Could not save settings: {e}"));
+                    }
+                }
+                if let Some(path) = self.current_video_path.clone() {
+                    let dur = self.duration();
+                    let (src_width, src_height, fps, keyframes) = match self.media.as_deref() {
+                        Some(m) => (m.width, m.height, m.avg_fps, m.keyframes.clone()),
+                        None => (
+                            self.playback.video_width,
+                            self.playback.video_height,
+                            self.active_fps(),
+                            Vec::new(),
+                        ),
+                    };
+                    self.last_detect_replace = settings.replace_previous;
+                    self.active_detection = Some((DetectionKind::SceneCuts, 0.0));
+                    self.coordinator.request_scene_detection(
+                        path,
+                        dur,
+                        SceneDetectParams {
+                            settings,
+                            src_width,
+                            src_height,
+                            fps,
+                            keyframes,
+                        },
+                        ctx.clone(),
+                    );
+                }
+            }
+        }
+
         match show_preferences_dialog(ctx, &mut self.prefs_modal) {
             PreferencesDialogOutcome::None => {}
             PreferencesDialogOutcome::Save(updated_settings) => {
@@ -2565,6 +2652,46 @@ impl eframe::App for VmaxCutApp {
                 }
             } else {
                 self.status_toast_at = None;
+            }
+        }
+
+        if let Some((kind, frac)) = self.active_detection
+            && self.demo_frame.is_none()
+        {
+            let mut cancel_det = false;
+            let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let status_txt = if pct > 0 {
+                format!("Detecting {}... {}%", kind.label(), pct)
+            } else {
+                format!("Detecting {}...", kind.label())
+            };
+            egui::Area::new(egui::Id::new("vmax_detection_pill"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 98.0))
+                .order(egui::Order::Foreground)
+                .interactable(true)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::BG_ELEVATED)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_MD))
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(&status_txt)
+                                        .size(12.5)
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                if theme::tonal_button(ui, "Cancel", theme::BTN_H_SM).clicked() {
+                                    cancel_det = true;
+                                }
+                            });
+                        });
+                });
+            if cancel_det {
+                self.coordinator.cancel_content_detection();
+                self.active_detection = None;
+                self.set_status_toast(format!("Canceled {} detection", kind.label()));
             }
         }
     }

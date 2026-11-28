@@ -656,6 +656,7 @@ mod tests {
             color: Some("#ff5757".to_string()),
             name: Some("Old".to_string()),
             enabled: true,
+            auto_detected: false,
         };
         let legacy = Segment::from_record(&legacy_rec, 30.0).unwrap();
         assert!((legacy.start_sec - 2.0).abs() < 1e-6);

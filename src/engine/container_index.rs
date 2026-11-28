@@ -174,7 +174,7 @@ fn iter_mem_boxes(buf: &[u8]) -> Vec<([u8; 4], &[u8])> {
             if sz < 16 {
                 break;
             }
-            (16usize, sz as usize)
+            (16usize, usize::try_from(sz).unwrap_or(usize::MAX))
         } else if size32 == 0 {
             (8usize, buf.len() - pos)
         } else if size32 < 8 {
@@ -248,20 +248,22 @@ fn parse_mdhd_timescale(b: &[u8]) -> Option<u32> {
 }
 
 /// Extract initial presentation offset in seconds from an optional `edts/elst` edit list.
-fn parse_elst_offset_sec(edts: &[u8], mvhd_timescale: u32, mdhd_timescale: u32) -> f64 {
+/// Returns `None` on complex multi-edit timelines or non-1.0 `media_rate` so callers fall back to `ffprobe`.
+fn parse_elst_offset_sec(edts: &[u8], mvhd_timescale: u32, mdhd_timescale: u32) -> Option<f64> {
     let Some((_, elst)) = iter_mem_boxes(edts).into_iter().find(|(t, _)| t == b"elst") else {
-        return 0.0;
+        return Some(0.0);
     };
     if elst.len() < 8 {
-        return 0.0;
+        return Some(0.0);
     }
     let version = elst[0];
     let entry_count = u32::from_be_bytes([elst[4], elst[5], elst[6], elst[7]]) as usize;
     let mut pos = 8usize;
     let mut empty_delay_sec = 0.0f64;
+    let mut media_offset: Option<f64> = None;
 
-    for _ in 0..entry_count.min(4) {
-        let (seg_dur, media_time) = if version == 1 {
+    for _ in 0..entry_count.min(16) {
+        let (seg_dur, media_time, rate_int, rate_frac) = if version == 1 {
             if pos + 20 > elst.len() {
                 break;
             }
@@ -285,8 +287,10 @@ fn parse_elst_offset_sec(edts: &[u8], mvhd_timescale: u32, mdhd_timescale: u32) 
                 elst[pos + 14],
                 elst[pos + 15],
             ]);
+            let ri = i16::from_be_bytes([elst[pos + 16], elst[pos + 17]]);
+            let rf = i16::from_be_bytes([elst[pos + 18], elst[pos + 19]]);
             pos += 20;
-            (sd, mt)
+            (sd, mt, ri, rf)
         } else {
             if pos + 12 > elst.len() {
                 break;
@@ -303,18 +307,26 @@ fn parse_elst_offset_sec(edts: &[u8], mvhd_timescale: u32, mdhd_timescale: u32) 
                 elst[pos + 6],
                 elst[pos + 7],
             ]));
+            let ri = i16::from_be_bytes([elst[pos + 8], elst[pos + 9]]);
+            let rf = i16::from_be_bytes([elst[pos + 10], elst[pos + 11]]);
             pos += 12;
-            (sd, mt)
+            (sd, mt, ri, rf)
         };
 
         if media_time == -1 {
+            if media_offset.is_some() {
+                return None;
+            }
             empty_delay_sec += seg_dur as f64 / f64::from(mvhd_timescale.max(1));
         } else {
+            if rate_int != 1 || rate_frac != 0 || media_offset.is_some() {
+                return None;
+            }
             let media_shift_sec = media_time as f64 / f64::from(mdhd_timescale.max(1));
-            return empty_delay_sec - media_shift_sec;
+            media_offset = Some(empty_delay_sec - media_shift_sec);
         }
     }
-    empty_delay_sec
+    Some(media_offset.unwrap_or(empty_delay_sec))
 }
 
 fn parse_video_trak(trak: &[u8], mvhd_timescale: u32) -> Option<Vec<f64>> {
@@ -333,11 +345,10 @@ fn parse_video_trak(trak: &[u8], mvhd_timescale: u32) -> Option<Vec<f64>> {
         .find(|(t, _)| t == b"mdhd")
         .and_then(|(_, b)| parse_mdhd_timescale(b))?;
 
-    let elst_offset_sec = trak_children
-        .iter()
-        .find(|(t, _)| t == b"edts")
-        .map(|(_, edts)| parse_elst_offset_sec(edts, mvhd_timescale, timescale))
-        .unwrap_or(0.0);
+    let elst_offset_sec = match trak_children.iter().find(|(t, _)| t == b"edts") {
+        Some((_, edts)) => parse_elst_offset_sec(edts, mvhd_timescale, timescale)?,
+        None => 0.0,
+    };
 
     let (_, minf) = mdia_children.iter().find(|(t, _)| t == b"minf")?;
     let (_, stbl) = iter_mem_boxes(minf)
@@ -368,7 +379,7 @@ fn parse_video_trak(trak: &[u8], mvhd_timescale: u32) -> Option<Vec<f64>> {
     let mut ctts_rem = ctts_entries.first().map(|e| e.0).unwrap_or(0);
 
     let mut cur_sample: u32 = 1;
-    let mut cur_dts: i64 = 0;
+    let mut cur_dts: i128 = 0;
 
     while let Some(&target_sample) = sync_iter.peek() {
         if target_sample < cur_sample {
@@ -383,7 +394,7 @@ fn parse_video_trak(trak: &[u8], mvhd_timescale: u32) -> Option<Vec<f64>> {
                 break;
             }
             let step = need.min(stts_rem);
-            cur_dts += i64::from(step) * i64::from(stts_entries[stts_idx].1);
+            cur_dts += i128::from(step) * i128::from(stts_entries[stts_idx].1);
             cur_sample += step;
             stts_rem -= step;
             if stts_rem == 0 {
@@ -407,10 +418,12 @@ fn parse_video_trak(trak: &[u8], mvhd_timescale: u32) -> Option<Vec<f64>> {
         if cur_sample != target_sample {
             break;
         }
-        let ctts_off = ctts_entries.get(ctts_idx).map(|e| e.1).unwrap_or(0);
+        let ctts_off = i128::from(ctts_entries.get(ctts_idx).map(|e| e.1).unwrap_or(0));
         let pts_ticks = cur_dts + ctts_off;
         let pts_sec = (pts_ticks as f64 / f64::from(timescale)) + elst_offset_sec;
-        keyframes.push(pts_sec.max(0.0));
+        if pts_sec >= -1e-4 {
+            keyframes.push(pts_sec.max(0.0));
+        }
         sync_iter.next();
     }
 
@@ -631,7 +644,9 @@ fn iter_ebml_children(buf: &[u8]) -> Vec<(u32, &[u8])> {
             break;
         };
         let data_start = pos + id_len + sz_len;
-        let data_end = data_start.saturating_add(sz as usize).min(buf.len());
+        let data_end = data_start
+            .saturating_add(usize::try_from(sz).unwrap_or(usize::MAX))
+            .min(buf.len());
         if data_start > data_end {
             break;
         }
@@ -679,6 +694,8 @@ fn parse_mkv_keyframes<R: Read + Seek>(
     let mut tracks_abs_offset: Option<u64> = None;
     let mut parsed_info = false;
     let mut parsed_tracks = false;
+    let mut extra_seek_heads: Vec<u64> = Vec::new();
+    let mut visited_seek_heads: Vec<u64> = Vec::new();
 
     // 2. Scan top-level Segment elements ONLY until the first Cluster (Zero-Full-Scan).
     let mut pos = seg_data_offset;
@@ -694,6 +711,7 @@ fn parse_mkv_keyframes<R: Read + Seek>(
         }
         match hdr.id {
             EBML_ID_SEEK_HEAD => {
+                visited_seek_heads.push(pos);
                 if let Some(buf) = read_ebml_payload(reader, hdr, seg_end)? {
                     for (cid, cbuf) in iter_ebml_children(&buf) {
                         if cid != EBML_ID_SEEK {
@@ -719,6 +737,13 @@ fn parse_mkv_keyframes<R: Read + Seek>(
                                 }
                                 EBML_ID_TRACKS if tracks_abs_offset.is_none() => {
                                     tracks_abs_offset = Some(abs);
+                                }
+                                EBML_ID_SEEK_HEAD
+                                    if extra_seek_heads.len() < 4
+                                        && !visited_seek_heads.contains(&abs)
+                                        && !extra_seek_heads.contains(&abs) =>
+                                {
+                                    extra_seek_heads.push(abs);
                                 }
                                 _ => {}
                             }
@@ -756,6 +781,57 @@ fn parse_mkv_keyframes<R: Read + Seek>(
         pos = next;
     }
 
+    // 2b. Follow chained/secondary SeekHead pointers (common in mkvmerge outputs).
+    let mut sh_idx = 0usize;
+    while (cues_abs_offset.is_none() || !parsed_info || !parsed_tracks)
+        && sh_idx < extra_seek_heads.len()
+        && visited_seek_heads.len() < 6
+    {
+        let sh_pos = extra_seek_heads[sh_idx];
+        sh_idx += 1;
+        if visited_seek_heads.contains(&sh_pos) {
+            continue;
+        }
+        visited_seek_heads.push(sh_pos);
+        if let Some(hdr) = read_ebml_header_at(reader, sh_pos, seg_end)?
+            && hdr.id == EBML_ID_SEEK_HEAD
+            && let Some(buf) = read_ebml_payload(reader, hdr, seg_end)?
+        {
+            for (cid, cbuf) in iter_ebml_children(&buf) {
+                if cid != EBML_ID_SEEK {
+                    continue;
+                }
+                let mut seek_id: Option<u32> = None;
+                let mut seek_pos: Option<u64> = None;
+                for (fid, fbuf) in iter_ebml_children(cbuf) {
+                    if fid == EBML_ID_SEEK_ID && !fbuf.is_empty() && fbuf.len() <= 4 {
+                        seek_id = Some(read_ebml_uint(fbuf) as u32);
+                    } else if fid == EBML_ID_SEEK_POSITION {
+                        seek_pos = Some(read_ebml_uint(fbuf));
+                    }
+                }
+                if let (Some(sid), Some(spos)) = (seek_id, seek_pos) {
+                    let abs = seg_data_offset.saturating_add(spos);
+                    match sid {
+                        EBML_ID_CUES if cues_abs_offset.is_none() => cues_abs_offset = Some(abs),
+                        EBML_ID_INFO if info_abs_offset.is_none() => info_abs_offset = Some(abs),
+                        EBML_ID_TRACKS if tracks_abs_offset.is_none() => {
+                            tracks_abs_offset = Some(abs);
+                        }
+                        EBML_ID_SEEK_HEAD
+                            if extra_seek_heads.len() < 4
+                                && !visited_seek_heads.contains(&abs)
+                                && !extra_seek_heads.contains(&abs) =>
+                        {
+                            extra_seek_heads.push(abs);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
     // 3. Follow SeekHead pointers if Info or Tracks sat after Clusters.
     if !parsed_info
         && let Some(info_pos) = info_abs_offset
@@ -777,6 +853,9 @@ fn parse_mkv_keyframes<R: Read + Seek>(
     }
 
     // 4. Jump straight to Cues and extract video keyframe timestamps.
+    let Some(video_track_num) = video_track_num else {
+        return Ok(None);
+    };
     let Some(cues_pos) = cues_abs_offset else {
         return Ok(None);
     };
@@ -797,13 +876,13 @@ fn parse_mkv_keyframes<R: Read + Seek>(
             continue;
         }
         let mut cue_time: Option<u64> = None;
-        let mut matches_video = video_track_num.is_none();
+        let mut matches_video = false;
         for (pid, pbuf) in iter_ebml_children(cbuf) {
             if pid == EBML_ID_CUE_TIME {
                 cue_time = Some(read_ebml_uint(pbuf));
             } else if pid == EBML_ID_CUE_TRACK_POSITIONS {
                 for (tid, tbuf) in iter_ebml_children(pbuf) {
-                    if tid == EBML_ID_CUE_TRACK && Some(read_ebml_uint(tbuf)) == video_track_num {
+                    if tid == EBML_ID_CUE_TRACK && read_ebml_uint(tbuf) == video_track_num {
                         matches_video = true;
                     }
                 }

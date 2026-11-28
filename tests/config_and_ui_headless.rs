@@ -751,3 +751,75 @@ fn test_headless_egui_render_empty_viewport_with_recent_files_no_panic() {
         });
     });
 }
+
+#[test]
+fn test_recent_file_normalization_multibyte_utf8_no_panic() {
+    use std::path::Path;
+    use vmax_cut::config::UiState;
+
+    let mut state = UiState::default();
+    let root = Path::new("/tmp/vmax-cut");
+    let utf8_path = Path::new("/tmp/தமிழ்_படம்/clip.mp4");
+    state.record_recent_file_with_root(utf8_path, root, true);
+    let resolved = state.resolve_recent_files_with_root(root);
+    assert_eq!(resolved, vec![utf8_path.to_path_buf()]);
+}
+
+#[test]
+fn test_import_detected_segments_replace_preserves_manual_segments_and_undoes() {
+    let mut session = vmax_cut::core::session::EditingSession::new();
+    session.mark_in(1.0, 30.0, false, &[]);
+    let manual_uid = session.mark_out(4.0, 30.0).unwrap();
+
+    // Run 1: auto-detected shots (tagged auto_detected = true)
+    let first = vec![
+        (6.0, 10.0, "Shot 1".to_string()),
+        (10.0, 15.0, "Shot 2".to_string()),
+    ];
+    let n1 = session
+        .import_detected_segments_ex(&first, 30.0, "Detect Scene cuts", true)
+        .unwrap();
+    assert_eq!(n1, 2);
+    assert_eq!(session.segment_count(), 3);
+
+    // Run 2 in Replace mode: replaces previous auto-detected shots, preserves manual segment
+    let second = vec![(18.0, 24.0, "Shot 1".to_string())];
+    let n2 = session
+        .import_detected_segments_ex(&second, 30.0, "Detect Scene cuts", true)
+        .unwrap();
+    assert_eq!(n2, 1);
+    assert_eq!(session.segment_count(), 2);
+    assert!(
+        session
+            .segments()
+            .iter()
+            .any(|s| s.uid == manual_uid && !s.auto_detected)
+    );
+    assert!(
+        session
+            .segments()
+            .iter()
+            .any(|s| (s.start_sec - 18.0).abs() < 1e-6 && s.auto_detected)
+    );
+
+    // Single undo restores the Run 1 auto-detected shots + manual segment cleanly
+    session.undo().unwrap();
+    assert_eq!(session.segment_count(), 3);
+    assert!(session.segments().iter().any(|s| s.uid == manual_uid));
+}
+
+#[test]
+fn test_headless_egui_render_scene_detect_modal_no_panic() {
+    use vmax_cut::config::SceneDetectSettings;
+    use vmax_cut::ui::dialogs::{SceneDetectModalState, show_scene_detect_dialog};
+
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let mut modal = SceneDetectModalState::from_defaults(&SceneDetectSettings::default(), true);
+    modal.open = true;
+    modal.advanced_open = true;
+
+    let _ = ctx.run(egui::RawInput::default(), |c| {
+        let _ = show_scene_detect_dialog(c, &mut modal);
+    });
+}

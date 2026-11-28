@@ -45,6 +45,11 @@ pub enum WorkerMessage {
         generation: MediaGenerationId,
         frames: Vec<probe::DecodedGopFrame>,
     },
+    ContentDetectionProgress {
+        generation: MediaGenerationId,
+        kind: content_detect::DetectionKind,
+        fraction: f32,
+    },
     ContentDetected {
         generation: MediaGenerationId,
         kind: content_detect::DetectionKind,

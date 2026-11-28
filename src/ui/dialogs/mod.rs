@@ -8,6 +8,7 @@ mod about_dialog;
 mod export_dialog;
 mod preferences_dialog;
 mod progress_dialog;
+mod scene_detect_dialog;
 
 use egui::{Color32, CornerRadius, Stroke};
 
@@ -19,6 +20,9 @@ pub use preferences_dialog::{
     PreferencesDialogOutcome, PreferencesModalState, PrefsTab, show_preferences_dialog,
 };
 pub use progress_dialog::{ExportProgressModal, show_export_progress_dialog};
+pub use scene_detect_dialog::{
+    SceneDetectDialogOutcome, SceneDetectModalState, show_scene_detect_dialog,
+};
 
 /// Paint a soft full-viewport backdrop scrim behind any open modal window.
 pub fn show_modal_backdrop(ctx: &egui::Context) {

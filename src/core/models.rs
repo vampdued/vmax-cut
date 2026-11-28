@@ -247,6 +247,8 @@ pub struct Segment {
     pub name: String,
     /// Whether this clip is checked/included for export (Keep Mode) or removal (Cut Mode).
     pub enabled: bool,
+    /// True when created by an automatic content detector (protects manual segments on Replace).
+    pub auto_detected: bool,
 }
 
 impl Segment {
@@ -272,6 +274,7 @@ impl Segment {
             color: color.into(),
             name: final_name,
             enabled: true,
+            auto_detected: false,
         }
     }
 
@@ -289,6 +292,7 @@ impl Segment {
             color: Some(self.color.clone()),
             name: Some(self.name.clone()),
             enabled: self.enabled,
+            auto_detected: self.auto_detected,
         }
     }
 
@@ -320,6 +324,7 @@ impl Segment {
             seg.uid = uid.clone();
         }
         seg.enabled = rec.enabled;
+        seg.auto_detected = rec.auto_detected;
         Ok(seg)
     }
 }
@@ -343,6 +348,12 @@ pub struct SegmentRecord {
     pub name: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_detected: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Fully validated export job passed to `export_runner` (holds `Arc<MediaInfo>` to prevent double-probing).

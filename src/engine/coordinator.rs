@@ -10,7 +10,10 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::core::models::{ExportJobConfig, MediaGenerationId, MediaInfo};
 use crate::engine::WorkerMessage;
-use crate::engine::content_detect::{DetectedSegment, DetectionKind, detect_content_cancellable};
+use crate::engine::content_detect::{
+    DetectedSegment, DetectionKind, SceneDetectParams, detect_content_with_progress,
+    detect_scene_cuts_with_progress,
+};
 use crate::engine::export_runner::spawn_export_worker;
 use crate::engine::probe::{
     DecodedGopFrame, FrameMeta, decode_gop_frames_cancellable,
@@ -34,6 +37,10 @@ pub enum CoordinatorEvent {
         rgba: Vec<u8>,
     },
     GopBatchLoaded(Vec<DecodedGopFrame>),
+    ContentDetectionProgress {
+        kind: DetectionKind,
+        fraction: f32,
+    },
     ContentDetected {
         kind: DetectionKind,
         result: Result<Vec<DetectedSegment>, String>,
@@ -66,6 +73,18 @@ impl KeyframeWindowCache {
 
     fn insert(&mut self, start: f64, end: f64, mut kfs: Vec<f64>) {
         self.windows.push((start, end));
+        self.windows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(self.windows.len());
+        for (ws, we) in self.windows.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && ws <= last.1 + 0.1
+            {
+                last.1 = last.1.max(we);
+                continue;
+            }
+            merged.push((ws, we));
+        }
+        self.windows = merged;
         self.keyframes.append(&mut kfs);
         self.keyframes.sort_by(|a, b| a.total_cmp(b));
         self.keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
@@ -255,8 +274,8 @@ impl MediaCoordinator {
                     target_sec,
                 });
                 ctx.request_repaint();
-                return;
             }
+            return;
         }
 
         // Cancel any previous in-flight keyframe step so rapid taps never pile up
@@ -460,6 +479,50 @@ impl MediaCoordinator {
 
     /// Request cancellation of the active export job.
     /// Spawn an opt-in single-pass FFmpeg content detection worker (silence, black frames, or scene cuts).
+    /// Spawn an opt-in multi-signal scene-cut detection worker with custom settings.
+    pub fn request_scene_detection(
+        &self,
+        path: PathBuf,
+        duration_sec: f64,
+        params: SceneDetectParams,
+        ctx: egui::Context,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.detect_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            *guard = Arc::clone(&cancel);
+        }
+        let gen_id = self.generation;
+        let tx = self.worker_tx.clone();
+        let kind = DetectionKind::SceneCuts;
+        thread::spawn(move || {
+            let result = detect_scene_cuts_with_progress(
+                &path,
+                duration_sec,
+                &params,
+                &cancel,
+                &|fraction| {
+                    if !cancel.load(Ordering::Acquire) {
+                        let _ = tx.send(WorkerMessage::ContentDetectionProgress {
+                            generation: gen_id,
+                            kind,
+                            fraction,
+                        });
+                        ctx.request_repaint();
+                    }
+                },
+            );
+            if !cancel.load(Ordering::Acquire) {
+                let _ = tx.send(WorkerMessage::ContentDetected {
+                    generation: gen_id,
+                    kind,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     pub fn request_content_detection(
         &self,
         path: PathBuf,
@@ -475,7 +538,17 @@ impl MediaCoordinator {
         let gen_id = self.generation;
         let tx = self.worker_tx.clone();
         thread::spawn(move || {
-            let result = detect_content_cancellable(&path, kind, duration_sec, &cancel);
+            let result =
+                detect_content_with_progress(&path, kind, duration_sec, &cancel, &|fraction| {
+                    if !cancel.load(Ordering::Acquire) {
+                        let _ = tx.send(WorkerMessage::ContentDetectionProgress {
+                            generation: gen_id,
+                            kind,
+                            fraction,
+                        });
+                        ctx.request_repaint();
+                    }
+                });
             if !cancel.load(Ordering::Acquire) {
                 let _ = tx.send(WorkerMessage::ContentDetected {
                     generation: gen_id,
@@ -563,6 +636,13 @@ impl MediaCoordinator {
         });
     }
 
+    pub fn cancel_content_detection(&self) {
+        if let Ok(mut guard) = self.detect_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            *guard = Arc::new(AtomicBool::new(false));
+        }
+    }
+
     pub fn cancel_export(&self) {
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -608,7 +688,7 @@ impl MediaCoordinator {
                             if !info.keyframes.is_empty()
                                 && let Ok(mut cache) = self.keyframe_cache.lock()
                             {
-                                cache.insert(0.0, info.duration.max(1.0), info.keyframes.clone());
+                                cache.insert(0.0, f64::INFINITY, info.keyframes.clone());
                             }
                             events.push(CoordinatorEvent::ProbeLoaded(info));
                         }
@@ -658,6 +738,16 @@ impl MediaCoordinator {
                         continue;
                     }
                     events.push(CoordinatorEvent::GopBatchLoaded(frames));
+                }
+                WorkerMessage::ContentDetectionProgress {
+                    generation,
+                    kind,
+                    fraction,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::ContentDetectionProgress { kind, fraction });
                 }
                 WorkerMessage::ContentDetected {
                     generation,

@@ -414,37 +414,68 @@ impl EditingSession {
         Ok(added)
     }
 
-    /// Import auto-detected candidate segments as a single undoable batch.
+    /// Import auto-detected candidate segments as a single undoable batch (append mode).
     pub fn import_detected_segments(
         &mut self,
         items: &[(f64, f64, String)],
         duration: f64,
         batch_label: &str,
     ) -> Result<usize, String> {
+        self.import_detected_segments_ex(items, duration, batch_label, false)
+    }
+
+    /// Import auto-detected candidate segments as a single undoable batch, optionally replacing
+    /// previously auto-detected segments while preserving all user-created segments.
+    pub fn import_detected_segments_ex(
+        &mut self,
+        items: &[(f64, f64, String)],
+        duration: f64,
+        batch_label: &str,
+        replace_previous: bool,
+    ) -> Result<usize, String> {
         let mut cmds = Vec::new();
+
+        if replace_previous {
+            let remove_uids: Vec<String> = self
+                .store
+                .segments()
+                .iter()
+                .filter(|seg| seg.auto_detected)
+                .map(|seg| seg.uid.clone())
+                .collect();
+            if !remove_uids.is_empty() {
+                cmds.push(UndoCommand::Delete {
+                    uids: remove_uids,
+                    removed: Vec::new(),
+                });
+            }
+        }
+
+        let mut added = 0usize;
         for (start_sec, end_sec, name) in items {
             let s = clamp_time(*start_sec, duration);
             let e = clamp_time(*end_sec, duration);
             if e - s < MIN_SEGMENT_DURATION {
                 continue;
             }
-            let already_present = self
-                .store
-                .segments()
-                .iter()
-                .any(|seg| (seg.start_sec - s).abs() < 0.25 && (seg.end_sec - e).abs() < 0.25);
+            let already_present = self.store.segments().iter().any(|seg| {
+                (!replace_previous || !seg.auto_detected)
+                    && (seg.start_sec - s).abs() < 0.25
+                    && (seg.end_sec - e).abs() < 0.25
+            });
             if already_present {
                 continue;
             }
             let color = self.store.next_color();
-            let seg = Segment::new(s, e, color, name);
+            let mut seg = Segment::new(s, e, color, name);
+            seg.auto_detected = true;
             cmds.push(UndoCommand::Add {
                 segment: seg,
                 index: None,
             });
+            added += 1;
         }
-        let added = cmds.len();
-        if added == 0 {
+        if cmds.is_empty() {
             return Ok(0);
         }
         self.undo.push(
@@ -454,6 +485,7 @@ impl EditingSession {
             },
             &mut self.store,
         )?;
+        self.prune_stale_selection();
         Ok(added)
     }
 

@@ -243,7 +243,8 @@ fn test_waveform_window_extraction_and_cache() {
     generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
         .expect("generate h264 fixture");
 
-    let cache_file = waveform_cache_dir().join(format!("{}_a0_0_3.peaks", media_cache_key(&path)));
+    let cache_file =
+        waveform_cache_dir().join(format!("{}_a0_0_10_db48.peaks", media_cache_key(&path)));
     let _ = std::fs::remove_file(&cache_file);
 
     let cancel = AtomicBool::new(false);
@@ -257,8 +258,8 @@ fn test_waveform_window_extraction_and_cache() {
     );
     let max_peak = w1.peaks.iter().copied().max().unwrap_or(0);
     assert!(
-        max_peak >= 20,
-        "expected synthetic sine audio peak >= 20 (lavfi sine defaults to 0.125 amplitude), got {max_peak}"
+        max_peak >= 120,
+        "expected perceptual log-dB peak >= 120 on synthetic sine audio, got {max_peak}"
     );
     assert!(
         cache_file.exists(),
@@ -281,4 +282,117 @@ fn test_waveform_window_extraction_and_cache() {
     );
 
     let _ = std::fs::remove_file(&cache_file);
+}
+
+#[test]
+fn test_waveform_51_surround_center_dialogue_preserves_visibility() {
+    use vmax_cut::config::waveform_cache_dir;
+    use vmax_cut::engine::cli_tools::{resolve_ffmpeg, run_cancellable_command};
+    use vmax_cut::engine::media_cache_key;
+    use vmax_cut::engine::waveform::extract_waveform_window_cancellable;
+
+    let dir = TempTestDir::new("waveform_51");
+    let path = dir.join("surround_51.mkv");
+    let ffmpeg = resolve_ffmpeg();
+    let cancel = AtomicBool::new(false);
+
+    // 2s 5.1 AC-3: Center channel (FC) has -18 dBFS dialogue while LFE/surrounds are silent.
+    let args: Vec<String> = [
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc=0|0|0.125*sin(2*PI*350*t)|0|0|0:s=48000:c=5.1:d=2",
+        "-c:a",
+        "ac3",
+        "-b:a",
+        "384k",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain([path.to_string_lossy().into_owned()])
+    .collect();
+    let out =
+        run_cancellable_command(&ffmpeg, &args, &cancel, "canceled").expect("generate 5.1 mkv");
+    assert!(out.status.success(), "ffmpeg 5.1 generation failed");
+
+    let cache_file =
+        waveform_cache_dir().join(format!("{}_a0_0_10_db48.peaks", media_cache_key(&path)));
+    let _ = std::fs::remove_file(&cache_file);
+
+    let win = extract_waveform_window_cancellable(&path, 0.0, 2.0, Some(0), &cancel)
+        .expect("extract 5.1 waveform");
+    let max_peak = win.peaks.iter().copied().max().unwrap_or(0);
+    // Previously -ac 1 + linear produced ~11..15/255 (flat 1.5px line); now >= 140/255.
+    assert!(
+        max_peak >= 140,
+        "expected 5.1 -18dB center dialogue peak >= 140, got {max_peak}"
+    );
+    let _ = std::fs::remove_file(&cache_file);
+}
+
+#[test]
+fn test_scene_cut_detection_with_progress_end_to_end() {
+    use std::sync::Mutex;
+    use vmax_cut::engine::cli_tools::{resolve_ffmpeg, run_cancellable_command};
+    use vmax_cut::engine::content_detect::{DetectionKind, detect_content_with_progress};
+
+    let dir = TempTestDir::new("scene_cut_progress");
+    let path = dir.join("cuts.mp4");
+    let ffmpeg = resolve_ffmpeg();
+    let cancel = AtomicBool::new(false);
+
+    // 4s clip: first 2s testsrc2, next 2s inverted/blue solid -> clear cut at 2.0s
+    let args: Vec<String> = [
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=640x360:r=24:d=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "smptebars=s=640x360:r=24:d=2",
+        "-filter_complex",
+        "[0:v][1:v]concat=n=2:v=1:a=0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain([path.to_string_lossy().into_owned()])
+    .collect();
+
+    let out = run_cancellable_command(&ffmpeg, &args, &cancel, "canceled")
+        .expect("generate scene cut fixture");
+    assert!(out.status.success(), "ffmpeg scene cut fixture failed");
+
+    let seen_progress = Mutex::new(Vec::new());
+    let segs = detect_content_with_progress(&path, DetectionKind::SceneCuts, 4.0, &cancel, &|p| {
+        if let Ok(mut guard) = seen_progress.lock() {
+            guard.push(p);
+        }
+    })
+    .expect("scene cut detection");
+
+    assert_eq!(
+        segs.len(),
+        2,
+        "expected 2 shots split at 2.0s, got {segs:?}"
+    );
+    assert!((segs[0].end_sec - 2.0).abs() < 0.25);
+    assert!((segs[1].start_sec - 2.0).abs() < 0.25);
+    let last_p = seen_progress.lock().unwrap().last().copied().unwrap_or(0.0);
+    assert!(
+        (last_p - 1.0).abs() < 1e-4,
+        "expected final progress 1.0, got {last_p}"
+    );
 }

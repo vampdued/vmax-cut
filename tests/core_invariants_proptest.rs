@@ -328,6 +328,7 @@ fn test_timecode_and_model_error_edge_cases() {
         color: None,
         name: None,
         enabled: true,
+        auto_detected: false,
     };
     assert!(Segment::from_record(&bad_rec, 24.0).is_err());
 
@@ -340,6 +341,7 @@ fn test_timecode_and_model_error_edge_cases() {
         color: None,
         name: None,
         enabled: true,
+        auto_detected: false,
     };
     assert!(Segment::from_record(&legacy_zero_fps, 0.0).is_err());
 }
