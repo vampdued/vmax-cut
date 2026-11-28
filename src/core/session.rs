@@ -414,6 +414,49 @@ impl EditingSession {
         Ok(added)
     }
 
+    /// Import auto-detected candidate segments as a single undoable batch.
+    pub fn import_detected_segments(
+        &mut self,
+        items: &[(f64, f64, String)],
+        duration: f64,
+        batch_label: &str,
+    ) -> Result<usize, String> {
+        let mut cmds = Vec::new();
+        for (start_sec, end_sec, name) in items {
+            let s = clamp_time(*start_sec, duration);
+            let e = clamp_time(*end_sec, duration);
+            if e - s < MIN_SEGMENT_DURATION {
+                continue;
+            }
+            let already_present = self
+                .store
+                .segments()
+                .iter()
+                .any(|seg| (seg.start_sec - s).abs() < 0.25 && (seg.end_sec - e).abs() < 0.25);
+            if already_present {
+                continue;
+            }
+            let color = self.store.next_color();
+            let seg = Segment::new(s, e, color, name);
+            cmds.push(UndoCommand::Add {
+                segment: seg,
+                index: None,
+            });
+        }
+        let added = cmds.len();
+        if added == 0 {
+            return Ok(0);
+        }
+        self.undo.push(
+            UndoCommand::Batch {
+                label: batch_label.to_string(),
+                commands: cmds,
+            },
+            &mut self.store,
+        )?;
+        Ok(added)
+    }
+
     /// Mark an In point (optionally snapped to the nearest preceding keyframe).
     pub fn mark_in(
         &mut self,

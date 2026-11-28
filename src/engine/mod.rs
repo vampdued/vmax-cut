@@ -3,6 +3,7 @@
 
 pub mod cli_tools;
 pub mod container_index;
+pub mod content_detect;
 pub mod coordinator;
 pub mod export_plan;
 pub mod export_runner;
@@ -42,6 +43,11 @@ pub enum WorkerMessage {
     GopBatchLoaded {
         generation: MediaGenerationId,
         frames: Vec<probe::DecodedGopFrame>,
+    },
+    ContentDetected {
+        generation: MediaGenerationId,
+        kind: content_detect::DetectionKind,
+        result: Result<Vec<content_detect::DetectedSegment>, String>,
     },
     ExportProgress {
         fraction: f32,

@@ -5,6 +5,8 @@ mod common;
 
 use std::sync::atomic::AtomicBool;
 
+use vmax_cut::engine::cli_tools::{resolve_ffmpeg, run_cancellable_command};
+use vmax_cut::engine::content_detect::{DetectionKind, detect_content_cancellable};
 use vmax_cut::engine::probe::{
     detect_black_bars_cancellable, find_next_keyframe_cancellable,
     find_preceding_keyframe_cancellable, probe_media_cancellable, query_keyframes_near_cancellable,
@@ -145,4 +147,85 @@ fn test_cropdetect_finds_letterbox_bars() {
         "expected ~64px top bar, got {}",
         rect.y
     );
+}
+
+#[test]
+fn test_content_detection_black_frames_and_silence() {
+    let dir = TempTestDir::new("detect_black_silence");
+    let path = dir.join("black_silence_gap.mp4");
+    let cancel = AtomicBool::new(false);
+
+    // 4s synthetic clip: [0..1.5s] content+tone, [1.5..2.5s] black+silence, [2.5..4.0s] content+tone
+    let ffmpeg = resolve_ffmpeg();
+    let args: Vec<String> = vec![
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=24:duration=1.5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=1.5",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=320x240:r=24:d=1.0",
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=48000:cl=mono:d=1.0",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=24:duration=1.5",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=660:sample_rate=48000:duration=1.5",
+        "-filter_complex",
+        "[0:v][1:a][2:v][3:a][4:v][5:a]concat=n=3:v=1:a=1[v][a]",
+        "-map",
+        "[v]",
+        "-map",
+        "[a]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        path.to_str().expect("utf8 path"),
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let out = run_cancellable_command(&ffmpeg, &args, &cancel, "canceled")
+        .expect("generate black+silence fixture");
+    assert!(out.status.success(), "ffmpeg fixture failed");
+
+    let black_segs = detect_content_cancellable(&path, DetectionKind::BlackFrames, 4.0, &cancel)
+        .expect("blackdetect");
+    assert_eq!(
+        black_segs.len(),
+        2,
+        "expected 2 non-black segments, got {black_segs:?}"
+    );
+    assert!((black_segs[0].end_sec - 1.5).abs() < 0.25);
+    assert!((black_segs[1].start_sec - 2.5).abs() < 0.25);
+
+    let silence_segs = detect_content_cancellable(&path, DetectionKind::Silence, 4.0, &cancel)
+        .expect("silencedetect");
+    assert_eq!(
+        silence_segs.len(),
+        2,
+        "expected 2 non-silent segments, got {silence_segs:?}"
+    );
+    assert!((silence_segs[0].end_sec - 1.5).abs() < 0.25);
+    assert!((silence_segs[1].start_sec - 2.5).abs() < 0.25);
 }

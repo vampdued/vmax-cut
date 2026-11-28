@@ -898,6 +898,40 @@ impl VmaxCutApp {
                     }
                 }
                 CoordinatorEvent::GopBatchLoaded(_) => {}
+                CoordinatorEvent::ContentDetected { kind, result } => match result {
+                    Ok(detected) => {
+                        let dur = self.duration();
+                        let items: Vec<(f64, f64, String)> = detected
+                            .into_iter()
+                            .map(|d| (d.start_sec, d.end_sec, d.label))
+                            .collect();
+                        let batch_label = format!("Detect {}", kind.label());
+                        match self
+                            .session
+                            .import_detected_segments(&items, dur, &batch_label)
+                        {
+                            Ok(0) => {
+                                self.set_status_toast(format!(
+                                    "No new segments found ({})",
+                                    kind.label()
+                                ));
+                            }
+                            Ok(n) => {
+                                let noun = if n == 1 { "segment" } else { "segments" };
+                                self.set_status_toast(format!(
+                                    "Added {n} {noun} from {}",
+                                    kind.label()
+                                ));
+                            }
+                            Err(e) => {
+                                self.set_status_toast(format!("Detection import failed: {e}"));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.set_status_toast(e);
+                    }
+                },
                 CoordinatorEvent::ExportProgress { fraction, status } => {
                     self.progress_modal.fraction = fraction;
                     self.progress_modal.status = status;
@@ -1327,6 +1361,14 @@ impl VmaxCutApp {
                 if self.media.is_some() {
                     self.export_modal.audio_only = true;
                     self.export_modal.open = true;
+                }
+            }
+            TopBarAction::DetectContent(kind) => {
+                if let Some(path) = self.current_video_path.clone() {
+                    let dur = self.duration();
+                    self.coordinator
+                        .request_content_detection(path, kind, dur, ctx.clone());
+                    self.set_status_toast(format!("Detecting {}...", kind.label()));
                 }
             }
             TopBarAction::ImportChapters => self.import_chapters(),

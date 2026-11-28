@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use egui::{CornerRadius, Stroke, Vec2};
 
 use crate::core::models::MediaInfo;
+use crate::engine::content_detect::DetectionKind;
 use crate::theme::{self, Icon};
 use crate::ui::shortcuts::ShortcutAction;
 use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
@@ -33,6 +34,7 @@ pub struct TopBarView<'a> {
 #[derive(Debug, Clone)]
 pub enum TopBarAction {
     OpenAudioOnlyExport,
+    DetectContent(DetectionKind),
     ImportChapters,
     CheckAll,
     CheckNone,
@@ -154,6 +156,16 @@ pub fn show_top_bar(
                     }
                     if theme::menu_item(ui, "Audio-only extraction...", "", view.can_export) {
                         actions.push(TopBarAction::OpenAudioOnlyExport);
+                    }
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Detect segments (silence)", "", view.has_media) {
+                        actions.push(TopBarAction::DetectContent(DetectionKind::Silence));
+                    }
+                    if theme::menu_item(ui, "Detect segments (black frames)", "", view.has_media) {
+                        actions.push(TopBarAction::DetectContent(DetectionKind::BlackFrames));
+                    }
+                    if theme::menu_item(ui, "Detect scene cuts", "", view.has_media) {
+                        actions.push(TopBarAction::DetectContent(DetectionKind::SceneCuts));
                     }
                 });
 

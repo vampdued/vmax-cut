@@ -10,6 +10,7 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::core::models::{ExportJobConfig, MediaGenerationId, MediaInfo};
 use crate::engine::WorkerMessage;
+use crate::engine::content_detect::{DetectedSegment, DetectionKind, detect_content_cancellable};
 use crate::engine::export_runner::spawn_export_worker;
 use crate::engine::probe::{
     DecodedGopFrame, FrameMeta, decode_gop_frames_cancellable,
@@ -32,6 +33,10 @@ pub enum CoordinatorEvent {
         rgba: Vec<u8>,
     },
     GopBatchLoaded(Vec<DecodedGopFrame>),
+    ContentDetected {
+        kind: DetectionKind,
+        result: Result<Vec<DetectedSegment>, String>,
+    },
     ExportProgress {
         fraction: f32,
         status: String,
@@ -94,6 +99,7 @@ pub struct MediaCoordinator {
     frame_window_cancel: Mutex<Arc<AtomicBool>>,
     anchor_frame_cancel: Mutex<Arc<AtomicBool>>,
     gop_batch_cancel: Mutex<Arc<AtomicBool>>,
+    detect_cancel: Mutex<Arc<AtomicBool>>,
     keyframe_cache: Arc<Mutex<KeyframeWindowCache>>,
     export_cancel: Arc<AtomicBool>,
     worker_tx: Sender<WorkerMessage>,
@@ -117,6 +123,7 @@ impl MediaCoordinator {
             frame_window_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             anchor_frame_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             gop_batch_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            detect_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             keyframe_cache: Arc::new(Mutex::new(KeyframeWindowCache::default())),
             export_cancel: Arc::new(AtomicBool::new(false)),
             worker_tx,
@@ -150,6 +157,10 @@ impl MediaCoordinator {
         if let Ok(mut gop_cancel) = self.gop_batch_cancel.lock() {
             gop_cancel.store(true, Ordering::Release);
             *gop_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut det_cancel) = self.detect_cancel.lock() {
+            det_cancel.store(true, Ordering::Release);
+            *det_cancel = Arc::new(AtomicBool::new(false));
         }
         if let Ok(mut cache) = self.keyframe_cache.lock() {
             cache.clear();
@@ -402,6 +413,34 @@ impl MediaCoordinator {
     }
 
     /// Request cancellation of the active export job.
+    /// Spawn an opt-in single-pass FFmpeg content detection worker (silence, black frames, or scene cuts).
+    pub fn request_content_detection(
+        &self,
+        path: PathBuf,
+        kind: DetectionKind,
+        duration_sec: f64,
+        ctx: egui::Context,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.detect_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            *guard = Arc::clone(&cancel);
+        }
+        let gen_id = self.generation;
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            let result = detect_content_cancellable(&path, kind, duration_sec, &cancel);
+            if !cancel.load(Ordering::Acquire) {
+                let _ = tx.send(WorkerMessage::ContentDetected {
+                    generation: gen_id,
+                    kind,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     pub fn cancel_export(&self) {
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -423,6 +462,9 @@ impl MediaCoordinator {
         }
         if let Ok(gop_cancel) = self.gop_batch_cancel.lock() {
             gop_cancel.store(true, Ordering::Release);
+        }
+        if let Ok(det_cancel) = self.detect_cancel.lock() {
+            det_cancel.store(true, Ordering::Release);
         }
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -491,6 +533,16 @@ impl MediaCoordinator {
                         continue;
                     }
                     events.push(CoordinatorEvent::GopBatchLoaded(frames));
+                }
+                WorkerMessage::ContentDetected {
+                    generation,
+                    kind,
+                    result,
+                } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::ContentDetected { kind, result });
                 }
                 WorkerMessage::ExportProgress { fraction, status } => {
                     events.push(CoordinatorEvent::ExportProgress { fraction, status });
