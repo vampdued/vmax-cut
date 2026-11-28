@@ -95,6 +95,8 @@ pub struct VmaxCutApp {
 
     brand_lockup: Option<egui::TextureHandle>,
     demo_frame: Option<egui::TextureHandle>,
+    ui_state: UiState,
+    resolved_recent_files: Vec<PathBuf>,
     sidebar_open: bool,
     sidebar_filter_query: String,
     timeline: TimelineState,
@@ -131,6 +133,7 @@ impl VmaxCutApp {
         let loaded_settings = load_settings_with_status();
         let settings = loaded_settings.settings;
         let ui_state = load_ui_state();
+        let resolved_recent_files = ui_state.resolve_recent_files();
 
         let (status_toast, initial_toast_at) = match loaded_settings.warning {
             Some(warn) => (warn, Some(Instant::now())),
@@ -205,6 +208,8 @@ impl VmaxCutApp {
             brand_lockup,
             demo_frame: None,
             sidebar_open: ui_state.sidebar_open,
+            ui_state,
+            resolved_recent_files,
             sidebar_filter_query: String::new(),
             timeline: TimelineState::default(),
             segment_editor: SegmentInlineEditor::default(),
@@ -743,6 +748,34 @@ impl VmaxCutApp {
         }
     }
 
+    fn refresh_recent_files(&mut self) {
+        self.resolved_recent_files = self.ui_state.resolve_recent_files();
+    }
+
+    fn record_recent_file(&mut self, path: &Path) {
+        self.ui_state.record_recent_file(path);
+        self.refresh_recent_files();
+        let _ = save_ui_state(&self.ui_state);
+    }
+
+    fn open_recent_entry(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if !path.exists() {
+            self.ui_state.remove_recent_file(&path);
+            self.refresh_recent_files();
+            let _ = save_ui_state(&self.ui_state);
+            self.set_status_toast("File not found — removed from recent files");
+            return;
+        }
+        self.request_open_path(ctx, path);
+    }
+
+    fn clear_recent_files(&mut self) {
+        self.ui_state.clear_recent_files();
+        self.refresh_recent_files();
+        let _ = save_ui_state(&self.ui_state);
+        self.set_status_toast("Cleared recent files");
+    }
+
     /// Guard interactive file open and drag-and-drop behind the unsaved-changes confirmation modal
     /// when the current project has unsaved edits.
     fn request_open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
@@ -805,10 +838,11 @@ impl VmaxCutApp {
         self.set_status_toast(format!("Loading {}...", path.display()));
         self.sync_window_title(ctx);
 
-        if let Some(mpv) = self.mpv.as_mut()
-            && let Err(e) = mpv.load_file(&path)
-        {
+        let load_err = self.mpv.as_mut().and_then(|mpv| mpv.load_file(&path).err());
+        if let Some(e) = load_err {
             self.set_status_toast(e);
+        } else if reset_segments {
+            self.record_recent_file(&path);
         }
 
         self.coordinator.begin_media_load(path, ctx.clone());
@@ -840,6 +874,7 @@ impl VmaxCutApp {
                     }
                 };
                 self.load_video(ctx, resolved, false);
+                self.record_recent_file(path);
                 self.set_status_toast(format!("Loaded project {}", path.display()));
             }
             Err(e) => self.set_status_toast(e),
@@ -1376,9 +1411,8 @@ impl VmaxCutApp {
             ShortcutAction::QuickSnapshot => self.take_quick_snapshot(),
             ShortcutAction::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
-                if let Err(e) = save_ui_state(&UiState {
-                    sidebar_open: self.sidebar_open,
-                }) {
+                self.ui_state.sidebar_open = self.sidebar_open;
+                if let Err(e) = save_ui_state(&self.ui_state) {
                     self.set_status_toast(format!("Could not save layout state: {e}"));
                 }
             }
@@ -1444,6 +1478,8 @@ impl VmaxCutApp {
             TopBarAction::CheckInvert => {
                 let _ = self.session.invert_enabled();
             }
+            TopBarAction::OpenRecent(path) => self.open_recent_entry(ctx, path),
+            TopBarAction::ClearRecentFiles => self.clear_recent_files(),
             TopBarAction::Shortcut(sa) => self.handle_shortcut(ctx, sa),
         }
     }
@@ -1998,6 +2034,7 @@ impl eframe::App for VmaxCutApp {
                 source_bytes: self.source_bytes,
                 playback_video_width: self.playback.video_width,
                 playback_video_height: self.playback.video_height,
+                recent_files: &self.resolved_recent_files,
             },
             &mut self.export_modal.selected_track_ids,
             &mut self.export_modal.lang_order_csv,
@@ -2331,12 +2368,14 @@ impl eframe::App for VmaxCutApp {
                     self.session.pending_in(),
                     is_hovering_files,
                     trim_view.as_ref(),
+                    &self.resolved_recent_files,
                 ) {
                     ViewportAction::OpenVideoDialog => {
                         self.spawn_file_dialog(ctx, || {
                             FileDialogResult::OpenFile(rfd::FileDialog::new().pick_file())
                         });
                     }
+                    ViewportAction::OpenRecent(path) => self.open_recent_entry(ctx, path),
                     ViewportAction::TogglePlay => {
                         self.handle_shortcut(ctx, ShortcutAction::TogglePlay);
                     }

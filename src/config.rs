@@ -149,18 +149,125 @@ fn resolve_configured_dir(raw: &str, default_fn: impl FnOnce() -> PathBuf) -> Pa
     }
 }
 
+pub const MAX_RECENT_FILES: usize = 8;
+
 /// Ephemeral workspace UI state stored separately from `settings.json` so panel toggles
 /// never rewrite user preferences.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiState {
     pub sidebar_open: bool,
+    pub recent_files: Vec<String>,
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        Self { sidebar_open: true }
+        Self {
+            sidebar_open: true,
+            recent_files: Vec::new(),
+        }
     }
+}
+
+impl UiState {
+    /// Record an opened video or project in MRU order (index 0 = most recent, capped at `MAX_RECENT_FILES`),
+    /// normalizing paths inside `app_root()` to relative entries in Portable Mode.
+    pub fn record_recent_file(&mut self, path: &Path) {
+        self.record_recent_file_with_root(path, &app_root(), is_portable_mode());
+    }
+
+    pub fn record_recent_file_with_root(&mut self, path: &Path, root: &Path, portable: bool) {
+        let entry = normalize_recent_entry(path, root, portable);
+        if entry.is_empty() {
+            return;
+        }
+        let target_raw_key = recent_cmp_key(&entry);
+        let target_resolved_key =
+            recent_cmp_key(&resolve_recent_entry(&entry, root).to_string_lossy());
+        self.recent_files.retain(|existing| {
+            let k = recent_cmp_key(existing);
+            let rk = recent_cmp_key(&resolve_recent_entry(existing, root).to_string_lossy());
+            k != target_raw_key && rk != target_resolved_key
+        });
+        self.recent_files.insert(0, entry);
+        self.recent_files.truncate(MAX_RECENT_FILES);
+    }
+
+    /// Resolve stored recent entries into paths in MRU order, anchoring relative entries against `app_root()`.
+    pub fn resolve_recent_files(&self) -> Vec<PathBuf> {
+        self.resolve_recent_files_with_root(&app_root())
+    }
+
+    pub fn resolve_recent_files_with_root(&self, root: &Path) -> Vec<PathBuf> {
+        self.recent_files
+            .iter()
+            .filter_map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(resolve_recent_entry(trimmed, root))
+                }
+            })
+            .collect()
+    }
+
+    /// Remove any recent entry matching `path` (case-insensitively across portable/absolute forms).
+    pub fn remove_recent_file(&mut self, path: &Path) {
+        self.remove_recent_file_with_root(path, &app_root(), is_portable_mode());
+    }
+
+    pub fn remove_recent_file_with_root(&mut self, path: &Path, root: &Path, portable: bool) {
+        let entry = normalize_recent_entry(path, root, portable);
+        let target_raw_key = recent_cmp_key(&entry);
+        let target_resolved_key =
+            recent_cmp_key(&resolve_recent_entry(&entry, root).to_string_lossy());
+        let direct_key = recent_cmp_key(&path.to_string_lossy());
+        self.recent_files.retain(|existing| {
+            let k = recent_cmp_key(existing);
+            let rk = recent_cmp_key(&resolve_recent_entry(existing, root).to_string_lossy());
+            k != target_raw_key && k != direct_key && rk != target_resolved_key && rk != direct_key
+        });
+    }
+
+    /// Clear all persisted recent file entries.
+    pub fn clear_recent_files(&mut self) {
+        self.recent_files.clear();
+    }
+}
+
+fn normalize_recent_entry(path: &Path, root: &Path, portable: bool) -> String {
+    if portable && path.is_absolute() {
+        if let Ok(rel) = path.strip_prefix(root)
+            && !rel.as_os_str().is_empty()
+        {
+            return rel.to_string_lossy().into_owned();
+        }
+        let path_str = path.to_string_lossy();
+        let root_str = root.to_string_lossy();
+        let root_norm = root_str.trim_end_matches(['/', '\\']);
+        if path_str.len() > root_norm.len() {
+            let (prefix, rest) = path_str.split_at(root_norm.len());
+            if prefix.eq_ignore_ascii_case(root_norm)
+                && (rest.starts_with('/') || rest.starts_with('\\'))
+            {
+                let rel = rest.trim_start_matches(['/', '\\']);
+                if !rel.is_empty() {
+                    return rel.to_string();
+                }
+            }
+        }
+    }
+    path.to_string_lossy().trim().to_string()
+}
+
+fn resolve_recent_entry(entry: &str, root: &Path) -> PathBuf {
+    let p = PathBuf::from(entry.trim());
+    if p.is_relative() { root.join(p) } else { p }
+}
+
+fn recent_cmp_key(raw: &str) -> String {
+    raw.trim().replace('\\', "/").to_ascii_lowercase()
 }
 
 /// Outcome of loading `settings.json`, carrying a non-blocking warning when a file was unreadable

@@ -5,6 +5,7 @@
 //! - Right: Primary Export N CTA, Help, Segments Panel toggle, Settings
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use egui::{CornerRadius, Stroke, Vec2};
 
@@ -29,6 +30,7 @@ pub struct TopBarView<'a> {
     pub source_bytes: Option<u64>,
     pub playback_video_width: u32,
     pub playback_video_height: u32,
+    pub recent_files: &'a [PathBuf],
 }
 
 /// Typed actions emitted by the Menu Bar and Variant C Context Strip.
@@ -41,6 +43,8 @@ pub enum TopBarAction {
     CheckAll,
     CheckNone,
     CheckInvert,
+    OpenRecent(PathBuf),
+    ClearRecentFiles,
     Shortcut(ShortcutAction),
 }
 
@@ -71,6 +75,33 @@ pub fn show_top_bar(
                     }
                     if theme::menu_item(ui, "Save project", "Ctrl+S", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::SaveProject));
+                    }
+                    theme::divider_h(ui);
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Open recent")
+                                .small()
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                    });
+                    if view.recent_files.is_empty() {
+                        let _ = theme::menu_item(ui, "No recent files", "", false);
+                    } else {
+                        for path in view.recent_files {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| path.display().to_string());
+                            let label = theme::truncate_middle(&name, 30);
+                            if theme::menu_item(ui, &label, "", true) {
+                                actions.push(TopBarAction::OpenRecent(path.clone()));
+                            }
+                        }
+                        if theme::menu_item(ui, "Clear recent files", "", true) {
+                            actions.push(TopBarAction::ClearRecentFiles);
+                        }
                     }
                     theme::divider_h(ui);
                     if theme::menu_item(ui, "Export segments...", "Ctrl+E", view.can_export) {

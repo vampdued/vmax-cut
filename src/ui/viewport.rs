@@ -1,6 +1,7 @@
 //! Video viewport: VMAX Brand Kit dropzone, optional synthetic demo preview (for `vmax-cut-shots`),
 //! full-viewport zero-copy `libmpv2` OpenGL FBO, or Layout A Contextual 2-Up Trim & Split Viewer.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
@@ -40,6 +41,7 @@ pub struct TrimFocusView<'a> {
 pub enum ViewportAction {
     None,
     OpenVideoDialog,
+    OpenRecent(PathBuf),
     TogglePlay,
     TrimNudge(i32),
     PlayAroundCut,
@@ -602,6 +604,102 @@ fn show_trim_focus_2up(
     action
 }
 
+fn recent_file_display_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn recent_file_parent_hint(path: &Path) -> String {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn paint_recent_files_panel(
+    ui: &mut egui::Ui,
+    panel_rect: Rect,
+    visible_recent: &[PathBuf],
+) -> Option<PathBuf> {
+    let painter = ui.painter_at(panel_rect);
+    painter.rect_filled(
+        panel_rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        theme::BG_PANEL,
+    );
+    painter.rect_stroke(
+        panel_rect,
+        CornerRadius::same(theme::RADIUS_LG),
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut opened = None;
+    let inner_rect = panel_rect.shrink2(Vec2::new(16.0, 12.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(
+            egui::RichText::new("Recent files")
+                .size(12.0)
+                .color(theme::TEXT_SECONDARY),
+        );
+        let row_w = ui.available_width().max(120.0);
+        for path in visible_recent {
+            let (row_rect, resp) =
+                ui.allocate_exact_size(Vec2::new(row_w, 28.0), egui::Sense::click());
+            let fill = if resp.hovered() {
+                theme::BG_CONTROL_HOVER
+            } else {
+                theme::BG_CONTROL
+            };
+            ui.painter()
+                .rect_filled(row_rect, CornerRadius::same(theme::RADIUS_SM), fill);
+            let stroke = if resp.has_focus() {
+                Stroke::new(1.5_f32, theme::FOCUS_RING)
+            } else {
+                Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
+            };
+            ui.painter().rect_stroke(
+                row_rect,
+                CornerRadius::same(theme::RADIUS_SM),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+
+            let file_name = recent_file_display_name(path);
+            let display_name = theme::truncate_middle(&file_name, 48);
+            ui.painter().text(
+                Pos2::new(row_rect.left() + 10.0, row_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                display_name,
+                egui::FontId::proportional(12.5),
+                theme::TEXT_PRIMARY,
+            );
+
+            let accessible_name = file_name.clone();
+            let row_enabled = ui.is_enabled();
+            resp.widget_info(move || {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    row_enabled,
+                    accessible_name.clone(),
+                )
+            });
+
+            let parent_hint = recent_file_parent_hint(path);
+            if theme::tooltip(resp, &parent_hint, None).clicked() {
+                opened = Some(path.clone());
+            }
+        }
+    });
+    opened
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn show_viewport(
     ui: &mut egui::Ui,
@@ -612,6 +710,7 @@ pub fn show_viewport(
     pending_in: Option<f64>,
     is_dragging_file: bool,
     trim_focus: Option<&TrimFocusView<'_>>,
+    recent_files: &[PathBuf],
 ) -> ViewportAction {
     let available = ui.available_rect_before_wrap();
     let painter = ui.painter_at(available);
@@ -619,8 +718,49 @@ pub fn show_viewport(
 
     if !has_video {
         let mut action = ViewportAction::None;
-        let card_size = Vec2::new(444.0, 252.0);
-        let card_rect = Rect::from_center_size(available.center(), card_size);
+        let card_w = 444.0_f32;
+        let drop_h = 252.0_f32;
+        let row_h = 28.0_f32;
+        let row_gap = 4.0_f32;
+        let list_chrome_h = 46.0_f32;
+        let gap_cards = 12.0_f32;
+        let max_rows = if !recent_files.is_empty()
+            && available.height() > drop_h + gap_cards + list_chrome_h + row_h + 16.0
+        {
+            (((available.height() - drop_h - gap_cards - list_chrome_h - 16.0 + row_gap)
+                / (row_h + row_gap))
+                .floor() as usize)
+                .min(6)
+        } else {
+            0
+        };
+        let visible_recent = &recent_files[..recent_files.len().min(max_rows)];
+
+        let (card_rect, recent_rect) = if visible_recent.is_empty() {
+            (
+                Rect::from_center_size(available.center(), Vec2::new(card_w, drop_h)),
+                None,
+            )
+        } else {
+            let recent_h = list_chrome_h
+                + (visible_recent.len() as f32) * row_h
+                + (visible_recent.len().saturating_sub(1) as f32) * row_gap;
+            let stack_h = drop_h + gap_cards + recent_h;
+            let stack_top = (available.center().y - stack_h * 0.5).max(available.top() + 12.0);
+            let card_rect = Rect::from_min_size(
+                Pos2::new(available.center().x - card_w * 0.5, stack_top),
+                Vec2::new(card_w, drop_h),
+            );
+            let recent_rect = Rect::from_min_size(
+                Pos2::new(
+                    available.center().x - card_w * 0.5,
+                    card_rect.bottom() + gap_cards,
+                ),
+                Vec2::new(card_w, recent_h),
+            );
+            (card_rect, Some(recent_rect))
+        };
+
         painter.rect_filled(
             card_rect,
             CornerRadius::same(theme::RADIUS_LG),
@@ -678,6 +818,12 @@ pub fn show_viewport(
                 });
             },
         );
+
+        if let Some(panel_rect) = recent_rect
+            && let Some(path) = paint_recent_files_panel(ui, panel_rect, visible_recent)
+        {
+            action = ViewportAction::OpenRecent(path);
+        }
 
         if is_dragging_file {
             paint_drag_overlay(ui, available);

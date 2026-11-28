@@ -360,6 +360,7 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
                 source_bytes: Some(50_000_000),
                 playback_video_width: 1920,
                 playback_video_height: 1080,
+                recent_files: &[],
             },
             &mut selected_tracks,
             &mut lang_csv,
@@ -633,6 +634,7 @@ fn test_headless_egui_render_2up_trim_focus_viewport_no_panic() {
                 None,
                 false,
                 Some(&tf),
+                &[],
             );
         });
     });
@@ -656,4 +658,96 @@ fn test_frame_quantization_and_interval_floor_prevent_subframe_drift() {
     let vfr_pts = [0.0, 0.033, 0.083, 0.116];
     assert!((quantize_to_pts(0.079, 10.0, 30.0, &vfr_pts) - 0.083).abs() < 1e-6);
     assert!(min_frame_duration(24.0) > 0.041);
+}
+
+#[test]
+fn test_ui_state_recent_files_dedup_mru_and_cap() {
+    use std::path::PathBuf;
+    use vmax_cut::config::{MAX_RECENT_FILES, UiState};
+
+    let root = tempfile::TempDir::new().unwrap();
+    let mut state = UiState::default();
+
+    for i in 0..10 {
+        let p = root.path().join("clips").join(format!("clip_{i:02}.mp4"));
+        state.record_recent_file_with_root(&p, root.path(), true);
+    }
+
+    assert_eq!(state.recent_files.len(), MAX_RECENT_FILES);
+    assert_eq!(
+        PathBuf::from(&state.recent_files[0]),
+        PathBuf::from("clips").join("clip_09.mp4"),
+        "most recently opened file inside portable app_root must normalize to relative path at index 0"
+    );
+    assert!(
+        state
+            .recent_files
+            .iter()
+            .all(|s| !s.contains("clip_00") && !s.contains("clip_01")),
+        "oldest entries beyond cap 8 must be evicted: {:?}",
+        state.recent_files
+    );
+
+    // Re-open clip_04 with uppercase variation: must deduplicate case-insensitively and move to index 0
+    let reopened = root.path().join("CLIPS").join("CLIP_04.MP4");
+    state.record_recent_file_with_root(&reopened, root.path(), true);
+    assert_eq!(state.recent_files.len(), MAX_RECENT_FILES);
+    assert_eq!(
+        state
+            .recent_files
+            .iter()
+            .filter(|s| s.to_ascii_lowercase().contains("clip_04"))
+            .count(),
+        1
+    );
+
+    let resolved = state.resolve_recent_files_with_root(root.path());
+    assert_eq!(resolved.len(), MAX_RECENT_FILES);
+    assert_eq!(resolved[0], reopened);
+
+    state.remove_recent_file_with_root(&reopened, root.path(), true);
+    assert_eq!(state.recent_files.len(), MAX_RECENT_FILES - 1);
+
+    state.clear_recent_files();
+    assert!(state.recent_files.is_empty());
+}
+
+#[test]
+fn test_ui_state_json_roundtrip_and_legacy_defaults() {
+    use vmax_cut::config::UiState;
+
+    let original = UiState {
+        sidebar_open: false,
+        recent_files: vec![
+            "clips/alpha.mp4".to_string(),
+            "D:/Archive/beta_project.json".to_string(),
+        ],
+    };
+    let json = serde_json::to_string_pretty(&original).unwrap();
+    let decoded: UiState = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.sidebar_open, original.sidebar_open);
+    assert_eq!(decoded.recent_files, original.recent_files);
+
+    // Legacy ui_state.json written before `recent_files` existed must load cleanly
+    let legacy_json = r#"{ "sidebar_open": false }"#;
+    let legacy: UiState = serde_json::from_str(legacy_json).unwrap();
+    assert!(!legacy.sidebar_open);
+    assert!(legacy.recent_files.is_empty());
+}
+
+#[test]
+fn test_headless_egui_render_empty_viewport_with_recent_files_no_panic() {
+    use std::path::PathBuf;
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let recents: Vec<PathBuf> = (0..7)
+        .map(|i| PathBuf::from(format!("D:/Videos/very_long_movie_title_part_{i:02}.mkv")))
+        .collect();
+    let _ = ctx.run(egui::RawInput::default(), |c| {
+        egui::CentralPanel::default().show(c, |ui| {
+            let _ = vmax_cut::ui::viewport::show_viewport(
+                ui, false, None, None, None, None, false, None, &recents,
+            );
+        });
+    });
 }
