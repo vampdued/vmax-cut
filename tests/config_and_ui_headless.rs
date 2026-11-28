@@ -823,3 +823,81 @@ fn test_headless_egui_render_scene_detect_modal_no_panic() {
         let _ = show_scene_detect_dialog(c, &mut modal);
     });
 }
+
+#[test]
+fn test_sidebar_scrolled_long_list_never_bleeds_into_footer() {
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+
+    let segs: Vec<Segment> = (0..66)
+        .map(|i| {
+            let label = if i == 45 {
+                "Target Clip".to_string()
+            } else {
+                format!("Shot {}", i + 1)
+            };
+            Segment::new(f64::from(i) * 4.0, f64::from(i + 1) * 4.0, "#2F5BFF", label)
+        })
+        .collect();
+    let selected_uids: HashSet<String> = [segs[45].uid.clone()].into_iter().collect();
+    let mut editor = SegmentInlineEditor::default();
+    let mut filter_query = String::new();
+
+    for frame in 0..8 {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        if frame > 0 {
+            raw.events
+                .push(egui::Event::PointerMoved(egui::pos2(1100.0, 320.0)));
+            raw.events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -310.0),
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+
+        let out = ctx.run(raw, |c| {
+            egui::TopBottomPanel::top("sb_test_top").show(c, |ui| ui.set_height(68.0));
+            egui::TopBottomPanel::bottom("sb_test_bot").show(c, |ui| ui.set_height(180.0));
+            egui::SidePanel::right("sb_test_panel")
+                .default_width(392.0)
+                .show(c, |ui| {
+                    let mut sb_view = SidebarView {
+                        filter_query: &mut filter_query,
+                        chapter_count: 0,
+                        source_bytes: Some(500_000_000),
+                        media_duration: 264.0,
+                        effective_export_duration: 260.0,
+                        cut_mode: CutMode::Keep,
+                    };
+                    let _ =
+                        show_sidebar(ui, &segs, &selected_uids, &mut editor, &mut sb_view, true);
+                });
+        });
+
+        if frame > 0 {
+            let mut footer_top: Option<f32> = None;
+            let mut max_row_clip_bottom: f32 = 0.0;
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                    let txt = t.galley.text();
+                    if txt == "Editing" {
+                        footer_top = Some(clipped.clip_rect.top());
+                    } else if txt.starts_with("Shot ") {
+                        max_row_clip_bottom = max_row_clip_bottom.max(clipped.clip_rect.bottom());
+                    }
+                }
+            }
+            let ft = footer_top.expect("footer Editing label must be rendered");
+            assert!(
+                max_row_clip_bottom <= ft + 0.5,
+                "frame {frame}: scrolled segment row clip_rect bottom ({max_row_clip_bottom}) bled past footer top ({ft})"
+            );
+        }
+    }
+}

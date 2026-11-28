@@ -284,7 +284,7 @@ fn show_segment_pill(
             .max_rect(body_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    body_ui.set_clip_rect(body_rect);
+    body_ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
     if is_renaming {
         let te = theme::text_input(
             &mut body_ui,
@@ -341,7 +341,7 @@ fn show_segment_pill(
                 .max_rect(name_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        name_ui.set_clip_rect(name_rect);
+        name_ui.set_clip_rect(body_ui.clip_rect().intersect(name_rect));
         name_ui.add(
             egui::Label::new(egui::RichText::new(&display_name).size(12.0).color(
                 if seg.enabled || is_sel {
@@ -721,7 +721,7 @@ pub fn show_sidebar(
             .max_rect(list_rect)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
-    list_ui.set_clip_rect(list_rect);
+    list_ui.set_clip_rect(ui.clip_rect().intersect(list_rect));
     list_ui.spacing_mut().item_spacing.y = 0.0;
     {
         let ui = &mut list_ui;
@@ -856,7 +856,11 @@ pub fn show_sidebar(
             .max_rect(footer_rect)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
-    footer_ui.set_clip_rect(footer_rect);
+    let footer_clip = ui.clip_rect().intersect(footer_rect);
+    footer_ui.set_clip_rect(footer_clip);
+    footer_ui
+        .painter()
+        .rect_filled(footer_rect, 0.0, theme::BG_PANEL);
     footer_ui.spacing_mut().item_spacing.y = 0.0;
     let ui = &mut footer_ui;
     ui.add_space(4.0);
