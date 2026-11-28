@@ -860,14 +860,28 @@ fn blocks_l1_mean(a: &[f32; GRID_BLOCKS * 3], b: &[f32; GRID_BLOCKS * 3]) -> f32
     sum / (GRID_BLOCKS as f32)
 }
 
-/// Extract ordered `pts_time` values emitted by FFmpeg's `showinfo` filter on `stderr`.
+/// Extract ordered frame PTS timestamps emitted by FFmpeg's `showinfo` filter on `stderr`.
+/// Uses `time_base:<num>/<den>` + integer `pts:` when present so `%g` `pts_time:` truncation
+/// never drops sub-millisecond precision, falling back to `pts_time:` otherwise.
 pub fn parse_showinfo_pts_times(stderr: &str) -> Vec<f64> {
     let mut pts = Vec::new();
+    let mut time_base: Option<(i64, i64)> = None;
     for line in stderr.lines() {
         if !line.contains("showinfo") {
             continue;
         }
-        if let Some(t) = parse_float_after(line, "pts_time:") {
+        if let Some((num, den)) = parse_rational_after(line, "time_base:")
+            && num > 0
+            && den > 0
+        {
+            time_base = Some((num, den));
+        }
+        let exact = time_base.and_then(|(num, den)| {
+            parse_i64_after(line, "pts:")
+                .filter(|&raw_pts| raw_pts >= 0)
+                .map(|raw_pts| (raw_pts as f64) * (num as f64) / (den as f64))
+        });
+        if let Some(t) = exact.or_else(|| parse_float_after(line, "pts_time:")) {
             pts.push(t.max(0.0));
         }
     }
@@ -935,6 +949,31 @@ fn parse_float_after(line: &str, needle: &str) -> Option<f64> {
         .take_while(|c| c.is_ascii_digit() || matches!(*c, '.' | '-' | '+' | 'e' | 'E'))
         .collect();
     token.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_i64_after(line: &str, needle: &str) -> Option<i64> {
+    let idx = line.find(needle)?;
+    let rest = line[idx + needle.len()..].trim_start();
+    let token: String = rest
+        .chars()
+        .enumerate()
+        .take_while(|&(i, c)| c.is_ascii_digit() || (i == 0 && c == '-'))
+        .map(|(_, c)| c)
+        .collect();
+    token.parse::<i64>().ok()
+}
+
+fn parse_rational_after(line: &str, needle: &str) -> Option<(i64, i64)> {
+    let idx = line.find(needle)?;
+    let rest = line[idx + needle.len()..].trim_start();
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '/')
+        .collect();
+    let (n_str, d_str) = token.split_once('/')?;
+    let num = n_str.parse::<i64>().ok()?;
+    let den = d_str.parse::<i64>().ok()?;
+    Some((num, den))
 }
 
 pub fn parse_silencedetect_stderr(stderr: &str, duration_sec: f64) -> Vec<DetectedSegment> {
@@ -1190,5 +1229,23 @@ mod tests {
         let cpu = build_video_detect_args("in.mp4", "blackdetect=d=0.4", DetectBackend::Cpu, 3);
         assert!(cpu.contains(&"-threads".to_string()));
         assert!(cpu.contains(&"3".to_string()));
+    }
+
+    #[test]
+    fn test_parse_showinfo_pts_times_uses_exact_time_base_and_fallback() {
+        let log = "\
+[Parsed_showinfo_0 @ 0x1] config in time_base: 1/24, frame_rate: 24/1
+[Parsed_showinfo_0 @ 0x1] config out time_base: 0/0, frame_rate: 0/0
+[Parsed_showinfo_0 @ 0x1] n: 239 pts:    239 pts_time:9.958333 duration:      1
+[Parsed_showinfo_0 @ 0x1] n:3599 pts:   3599 pts_time:149.958 duration:      1
+";
+        let pts = parse_showinfo_pts_times(log);
+        assert_eq!(pts.len(), 2);
+        assert!((pts[0] - (239.0 / 24.0)).abs() < 1e-12);
+        assert!((pts[1] - (3599.0 / 24.0)).abs() < 1e-12);
+
+        // Fallback to pts_time when time_base or integer pts is absent
+        let fallback_log = "[Parsed_showinfo_0 @ 0x1] n:0 pts_time:2.500 pos:12\n";
+        assert_eq!(parse_showinfo_pts_times(fallback_log), vec![2.5]);
     }
 }

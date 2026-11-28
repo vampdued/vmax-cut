@@ -415,6 +415,7 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
 #[ignore = "Requires libmpv-2.dll runtime (run via `cargo test -- --ignored`)"]
 fn test_libmpv_engine_init_and_load_smoke() {
     use common::{FixtureSpec, TempTestDir, generate_synthetic_fixture};
+    use std::time::Duration;
     use vmax_cut::player::mpv_engine::MpvEngine;
 
     let dir = TempTestDir::new("mpv_smoke");
@@ -423,8 +424,37 @@ fn test_libmpv_engine_init_and_load_smoke() {
 
     let mut engine = MpvEngine::new().expect("MpvEngine::new");
     engine.load_file(&src).expect("MpvEngine::load_file");
+    // Seeking immediately before MPV_EVENT_FILE_LOADED must queue cleanly without async error.
     engine.seek_exact(2.0);
-    engine.drain_events();
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(20));
+        engine.flush_pending_scrub();
+        let snap = engine.poll_snapshot();
+        assert!(
+            snap.last_error.is_none(),
+            "unexpected mpv error: {:?}",
+            snap.last_error
+        );
+        if snap.duration > 0.0 && !engine.is_seek_pending() {
+            break;
+        }
+    }
+    let dur = engine.poll_snapshot().duration;
+    // Boundary seeks and frame steps at start/end must not produce MPV_ERROR_COMMAND.
+    engine.seek_exact(0.0);
+    engine.frame_step(false);
+    engine.seek_exact(dur);
+    engine.frame_step(true);
+    for _ in 0..25 {
+        std::thread::sleep(Duration::from_millis(20));
+        engine.flush_pending_scrub();
+        let snap = engine.poll_snapshot();
+        assert!(
+            snap.last_error.is_none(),
+            "unexpected mpv boundary error: {:?}",
+            snap.last_error
+        );
+    }
 }
 
 #[test]
@@ -952,10 +982,9 @@ fn test_context_menu_single_and_multi_select_sidebar_and_timeline() {
 
     let ctx = egui::Context::default();
     vmax_cut::theme::apply_theme(&ctx);
-    let segs = vec![
-        Segment::new(10.0, 20.0, "#2F5BFF", "Shot Alpha"),
-        Segment::new(30.0, 45.0, "#22C55E", "Shot Beta"),
-    ];
+    let mut shot_beta = Segment::new(30.0, 45.0, "#22C55E", "Shot Beta");
+    shot_beta.auto_detected = true;
+    let segs = vec![Segment::new(10.0, 20.0, "#2F5BFF", "Shot Alpha"), shot_beta];
     let mut selected_uids: HashSet<String> = HashSet::new();
     let mut editor = SegmentInlineEditor::default();
     let mut filter_query = String::new();
@@ -1262,7 +1291,69 @@ fn test_context_menu_single_and_multi_select_sidebar_and_timeline() {
             TimelineAction::ContextMenu(SegmentContextAction::JumpTo(t))
                 if (*t - (45.0 - 1.0 / 24.0)).abs() < 1e-4
         )),
-        "expected JumpTo(end_sec - 1/fps), got {tl_click_actions:?}"
+        "expected JumpTo(end_sec - 1/fps) for auto-detected shot, got {tl_click_actions:?}"
+    );
+
+    // Manual segment (auto_detected == false, e.g. 6.88..8.28 at 25fps): "Jump to end" seeks directly to 8.28
+    ctx.memory_mut(|m| m.close_popup());
+    let mut manual_seg = Segment::new(6.88, 8.28, "#2F5BFF", "Segment 6.88s–8.28s");
+    manual_seg.auto_detected = false;
+    let manual_segs = vec![manual_seg];
+    let manual_sel: HashSet<String> = HashSet::from([manual_segs[0].uid.clone()]);
+    let _ = ctx.run(base_input(), |c| {
+        vmax_cut::ui::context_menu::open_segment_context_menu(
+            c,
+            egui::Id::new("vmax_manual_end_ctx"),
+            &manual_segs[0].uid,
+            egui::pos2(120.0, 120.0),
+        );
+        let _ = vmax_cut::ui::context_menu::render_segment_context_menu(
+            c,
+            egui::Id::new("vmax_manual_end_ctx"),
+            &manual_segs,
+            &manual_sel,
+            CutMode::Keep,
+            7.0,
+            25.0,
+            true,
+        );
+    });
+    let out_manual = ctx.run(base_input(), |c| {
+        let _ = vmax_cut::ui::context_menu::render_segment_context_menu(
+            c,
+            egui::Id::new("vmax_manual_end_ctx"),
+            &manual_segs,
+            &manual_sel,
+            CutMode::Keep,
+            7.0,
+            25.0,
+            true,
+        );
+    });
+    let manual_end_pos = collect_texts(&out_manual)
+        .into_iter()
+        .find(|(t, _)| t == "Jump to end")
+        .map(|(_, p)| egui::pos2(p.x + 10.0, p.y + 4.0))
+        .expect("Jump to end in manual segment menu");
+    let mut manual_actions = Vec::new();
+    let _ = mouse_btn_frames(&ctx, manual_end_pos, egui::PointerButton::Primary, |c| {
+        manual_actions = vmax_cut::ui::context_menu::render_segment_context_menu(
+            c,
+            egui::Id::new("vmax_manual_end_ctx"),
+            &manual_segs,
+            &manual_sel,
+            CutMode::Keep,
+            7.0,
+            25.0,
+            true,
+        );
+    });
+    assert!(
+        manual_actions.iter().any(|a| matches!(
+            a,
+            vmax_cut::ui::context_menu::SegmentContextAction::JumpTo(t) if (*t - 8.28).abs() < 1e-6
+        )),
+        "expected manual JumpTo(8.28), got {manual_actions:?}"
     );
 }
 

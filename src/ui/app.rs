@@ -432,6 +432,27 @@ impl VmaxCutApp {
         self.trim_focus_pinned || self.trim_focus_auto
     }
 
+    fn inferred_trim_side_for_time(&self, t: f64) -> TrimFocusSide {
+        if let Some(uid) = self.session.first_selected_uid()
+            && let Some(seg) = self.session.get_segment(uid)
+            && (t - seg.start_sec).abs() <= (seg.end_sec - t).abs()
+        {
+            return TrimFocusSide::Incoming;
+        }
+        TrimFocusSide::Outgoing
+    }
+
+    fn jump_to_segment_boundary(&mut self, t: f64) {
+        self.seek_manual_exact(t, true);
+        if self.is_trim_focus_active() {
+            self.trim_focus_origin_sec = t;
+            self.trim_focus_side = self.inferred_trim_side_for_time(t);
+            self.last_anchor_req_sec = None;
+            let fps = self.active_fps();
+            self.sync_anchor_exact(t, fps);
+        }
+    }
+
     fn anchor_time_for(&self, effective_t: f64, fps: f64) -> f64 {
         let frame_step = 1.0 / fps.max(1.0);
         let dur = self.duration();
@@ -1190,7 +1211,7 @@ impl VmaxCutApp {
                     if self.trim_focus_pinned {
                         let effective_t = self.timeline.effective_time(self.playback.time_pos);
                         self.trim_focus_origin_sec = effective_t;
-                        self.trim_focus_side = TrimFocusSide::Outgoing;
+                        self.trim_focus_side = self.inferred_trim_side_for_time(effective_t);
                         self.last_anchor_req_sec = None;
                         if let Some(mpv) = self.mpv.as_mut() {
                             mpv.set_paused(true);
@@ -1495,7 +1516,7 @@ impl VmaxCutApp {
     fn handle_segment_context_action(&mut self, ctx: &egui::Context, action: SegmentContextAction) {
         match action {
             SegmentContextAction::PlaySegment(uid) => self.play_segment(&uid),
-            SegmentContextAction::JumpTo(t) => self.seek_manual_exact(t, true),
+            SegmentContextAction::JumpTo(t) => self.jump_to_segment_boundary(t),
             SegmentContextAction::RenameSegment(uid) => {
                 if let Some(seg) = self.session.get_segment(&uid).cloned() {
                     self.sidebar_open = true;
@@ -2389,7 +2410,7 @@ impl eframe::App for VmaxCutApp {
                             }
                             SidebarAction::ImportChapters => self.import_chapters(),
                             SidebarAction::JumpTo(t) => {
-                                self.seek_manual_exact(t, true);
+                                self.jump_to_segment_boundary(t);
                             }
                             SidebarAction::PlaySegment(uid) => self.play_segment(&uid),
                             SidebarAction::ToggleSelectedEnabled => {

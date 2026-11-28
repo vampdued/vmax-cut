@@ -158,7 +158,11 @@ pub fn render_segment_context_menu(
             } else {
                 1.0 / 30.0
             };
-            let end_frame_t = (seg.end_sec - frame_step).max(seg.start_sec);
+            let end_frame_t = if seg.auto_detected {
+                (seg.end_sec - frame_step).max(seg.start_sec)
+            } else {
+                seg.end_sec
+            };
             if theme::menu_item(ui, "Jump to end", "", has_media) {
                 actions.push(SegmentContextAction::JumpTo(end_frame_t));
             }

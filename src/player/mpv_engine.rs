@@ -9,8 +9,24 @@ use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
 
+const TAG_LOAD_FILE: u64 = 1000;
 const TAG_SCRUB_SEEK: u64 = 1001;
 const TAG_EXACT_SEEK: u64 = 1002;
+const TAG_FRAME_STEP: u64 = 1003;
+const TAG_BACK_STEP: u64 = 1004;
+const TAG_SNAPSHOT: u64 = 1005;
+
+fn command_tag_name(tag: u64) -> &'static str {
+    match tag {
+        TAG_LOAD_FILE => "loadfile",
+        TAG_SCRUB_SEEK => "seek (scrub)",
+        TAG_EXACT_SEEK => "seek (exact)",
+        TAG_FRAME_STEP => "frame-step",
+        TAG_BACK_STEP => "frame-back-step",
+        TAG_SNAPSHOT => "screenshot-to-file",
+        _ => "command",
+    }
+}
 
 const PROP_TIME_POS: u64 = 1;
 const PROP_PAUSE: u64 = 2;
@@ -56,6 +72,8 @@ impl Default for PlaybackSnapshot {
 
 pub struct MpvEngine {
     mpv: Mpv,
+    preview_only: bool,
+    file_loaded: bool,
     wakeup_ptr: Option<*mut egui::Context>,
     pending_scrub_target: Option<(f64, bool)>,
     last_scrub_target: Option<f64>,
@@ -213,6 +231,8 @@ impl MpvEngine {
 
         Ok(Self {
             mpv,
+            preview_only,
+            file_loaded: false,
             wakeup_ptr: None,
             pending_scrub_target: None,
             last_scrub_target: None,
@@ -301,10 +321,6 @@ impl MpvEngine {
             return Err("Could not complete the playback command.".to_string());
         }
         Ok(())
-    }
-
-    fn exec_cmd_async(&self, args: &[&str]) -> Result<(), String> {
-        self.exec_cmd_async_tagged(0, args)
     }
 
     fn set_flag_async(&self, name: &CStr, value: bool) {
@@ -461,7 +477,11 @@ impl MpvEngine {
                         }
                     }
                     libmpv2_sys::mpv_event_id_MPV_EVENT_FILE_LOADED => {
+                        self.file_loaded = true;
                         self.last_error = None;
+                        if !self.seek_in_flight {
+                            self.dispatch_next_pending();
+                        }
                     }
                     libmpv2_sys::mpv_event_id_MPV_EVENT_END_FILE => {
                         let ef = (*ev).data as *const libmpv2_sys::mpv_event_end_file;
@@ -469,6 +489,7 @@ impl MpvEngine {
                             && (*ef).reason
                                 == libmpv2_sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
                         {
+                            self.file_loaded = false;
                             eprintln!(
                                 "[VMAX Cut] mpv failed to load/play file: {}",
                                 mpv_error_str((*ef).error)
@@ -484,23 +505,49 @@ impl MpvEngine {
                     }
                     libmpv2_sys::mpv_event_id_MPV_EVENT_COMMAND_REPLY => {
                         let tag = (*ev).reply_userdata;
-                        if tag == TAG_SCRUB_SEEK || tag == TAG_EXACT_SEEK {
+                        if tag == TAG_SCRUB_SEEK || tag == TAG_EXACT_SEEK || tag == TAG_BACK_STEP {
                             self.seek_in_flight = false;
-                            if self.pending_exact_target.is_none()
-                                && self.pending_scrub_target.is_none()
-                                && self.pending_back_steps == 0
+                            if (*ev).error < 0
+                                || (self.pending_exact_target.is_none()
+                                    && self.pending_scrub_target.is_none()
+                                    && self.pending_back_steps == 0)
                             {
                                 self.awaiting_seek_restart = false;
                             }
-                            self.dispatch_next_pending();
+                            if self.file_loaded {
+                                self.dispatch_next_pending();
+                            }
                         }
                         if (*ev).error < 0 {
-                            eprintln!(
-                                "[VMAX Cut] mpv async command error: {}",
-                                mpv_error_str((*ev).error)
-                            );
-                            self.last_error =
-                                Some("Playback command failed. Try seeking again.".to_string());
+                            let role = if self.preview_only { "preview" } else { "main" };
+                            let cmd = command_tag_name(tag);
+                            if tag == TAG_BACK_STEP {
+                                // `frame-back-step` can return MPV_ERROR_COMMAND near GOP/stream start;
+                                // fall back gracefully with a 1-frame exact seek when above t=0.
+                                let fps = if self.cached_fps > 1.0 {
+                                    self.cached_fps
+                                } else {
+                                    24.0
+                                };
+                                let fallback_t = (self.cached_time_pos - (1.0 / fps)).max(0.0);
+                                if self.file_loaded
+                                    && self.cached_time_pos > 1e-3
+                                    && !self.seek_in_flight
+                                {
+                                    self.dispatch_exact_seek(fallback_t);
+                                }
+                            } else if tag == TAG_FRAME_STEP {
+                                // Benign at stream end when stepping forward past final frame.
+                                self.awaiting_seek_restart = false;
+                            } else {
+                                eprintln!(
+                                    "[VMAX Cut] mpv ({role}) async {cmd} error ({}): {}",
+                                    (*ev).error,
+                                    mpv_error_str((*ev).error)
+                                );
+                                self.last_error =
+                                    Some("Playback command failed. Try seeking again.".to_string());
+                            }
                         }
                     }
                     _ => {}
@@ -511,6 +558,7 @@ impl MpvEngine {
 
     pub fn load_file(&mut self, path: &Path) -> Result<(), String> {
         let path_str = path.to_string_lossy();
+        self.file_loaded = false;
         self.pending_scrub_target = None;
         self.last_scrub_target = None;
         self.pending_exact_target = None;
@@ -529,7 +577,7 @@ impl MpvEngine {
         self.cached_speed = 1.0;
         self.set_double_async(c"speed", 1.0);
         self.set_flag_async(c"pause", true);
-        self.exec_cmd_async(&["loadfile", path_str.as_ref(), "replace"])?;
+        self.exec_cmd_async_tagged(TAG_LOAD_FILE, &["loadfile", path_str.as_ref(), "replace"])?;
         Ok(())
     }
 
@@ -554,15 +602,64 @@ impl MpvEngine {
         }
     }
 
+    /// Keep seek targets passed to `mpv` strictly inside decodable media bounds so
+    /// `absolute+exact` seeks at exact `duration` don't overshoot EOF and fail with `-13`.
+    fn clamp_mpv_seek_target(&self, target_sec: f64) -> f64 {
+        let t = target_sec.max(0.0);
+        if self.cached_duration > 0.05 {
+            let end_margin = if self.cached_fps > 1.0 {
+                (0.5 / self.cached_fps).clamp(0.005, 0.025)
+            } else {
+                0.01
+            };
+            t.min((self.cached_duration - end_margin).max(0.0))
+        } else {
+            t
+        }
+    }
+
+    fn exact_seek_mpv_target(&self, target_sec: f64) -> f64 {
+        let t = target_sec.max(0.0);
+        let biased = if t > 0.0 {
+            let bias = if self.cached_fps > 1.0 {
+                (0.15 / self.cached_fps).clamp(0.0005, 0.002)
+            } else {
+                0.001
+            };
+            t + bias
+        } else {
+            0.0
+        };
+        self.clamp_mpv_seek_target(biased)
+    }
+
     /// Frame step forward (instant decoder-queue pop) or backward (single-flight coalesced to prevent GOP pileup).
     pub fn frame_step(&mut self, forward: bool) {
         self.cached_paused = true;
+        if !self.file_loaded {
+            return;
+        }
         if forward {
             self.pending_back_steps = 0;
-            let _ = self.exec_cmd_async(&["frame-step"]);
+            let frame_step = 1.0 / self.cached_fps.max(24.0);
+            if self.cached_eof
+                || (self.cached_duration > 0.05
+                    && self.cached_time_pos >= self.cached_duration - frame_step * 0.5)
+            {
+                return;
+            }
+            let _ = self.exec_cmd_async_tagged(TAG_FRAME_STEP, &["frame-step"]);
             return;
         }
         self.pending_scrub_target = None;
+        if self.cached_eof {
+            let frame_step = 1.0 / self.cached_fps.max(24.0);
+            self.seek_exact((self.cached_time_pos - frame_step).max(0.0));
+            return;
+        }
+        if !self.seek_in_flight && self.cached_time_pos <= 1e-4 {
+            return;
+        }
         if !self.seek_in_flight {
             self.dispatch_back_step();
         } else {
@@ -585,15 +682,21 @@ impl MpvEngine {
     }
 
     fn dispatch_back_step(&mut self) {
+        if !self.file_loaded || self.cached_time_pos <= 1e-4 {
+            return;
+        }
         self.set_hr_seek_framedrop(false);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
         self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
-        let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["frame-back-step"]);
+        let _ = self.exec_cmd_async_tagged(TAG_BACK_STEP, &["frame-back-step"]);
     }
 
     fn dispatch_next_pending(&mut self) {
+        if !self.file_loaded {
+            return;
+        }
         if let Some(exact_t) = self.pending_exact_target.take() {
             self.pending_back_steps = 0;
             self.dispatch_exact_seek(exact_t);
@@ -628,39 +731,57 @@ impl MpvEngine {
 
     fn dispatch_scrub_seek(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        if !self.file_loaded {
+            self.pending_scrub_target = Some((t, false));
+            return;
+        }
+        let mpv_t = self.clamp_mpv_seek_target(t);
         self.set_hr_seek_framedrop(true);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
+        self.cached_eof = false;
         self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
         self.last_scrub_target = Some(t);
         self.cached_time_pos = t;
-        let arg = format!("{t:.6}");
+        let arg = format!("{mpv_t:.6}");
         let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+keyframes"]);
     }
 
     fn dispatch_exact_seek_scrub(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        if !self.file_loaded {
+            self.pending_scrub_target = Some((t, true));
+            return;
+        }
+        let mpv_t = self.exact_seek_mpv_target(t);
         self.set_hr_seek_framedrop(true);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
+        self.cached_eof = false;
         self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
         self.last_scrub_target = Some(t);
         self.cached_time_pos = t;
-        let arg = format!("{t:.6}");
+        let arg = format!("{mpv_t:.9}");
         let _ = self.exec_cmd_async_tagged(TAG_SCRUB_SEEK, &["seek", &arg, "absolute+exact"]);
     }
 
     fn dispatch_exact_seek(&mut self, target_sec: f64) {
         let t = target_sec.max(0.0);
+        if !self.file_loaded {
+            self.pending_exact_target = Some(t);
+            return;
+        }
+        let mpv_t = self.exact_seek_mpv_target(t);
         self.set_hr_seek_framedrop(false);
         self.seek_in_flight = true;
         self.awaiting_seek_restart = true;
+        self.cached_eof = false;
         self.seek_generation = self.seek_generation.wrapping_add(1);
         self.last_seek_sent = Instant::now();
         self.cached_time_pos = t;
-        let arg = format!("{t:.6}");
+        let arg = format!("{mpv_t:.9}");
         let _ = self.exec_cmd_async_tagged(TAG_EXACT_SEEK, &["seek", &arg, "absolute+exact"]);
     }
 
@@ -674,21 +795,24 @@ impl MpvEngine {
         {
             return;
         }
-        if !self.seek_in_flight {
+        if !self.file_loaded || self.seek_in_flight {
+            self.pending_scrub_target = Some((t, exact_intra_gop));
+        } else {
             self.pending_scrub_target = None;
             if exact_intra_gop {
                 self.dispatch_exact_seek_scrub(t);
             } else {
                 self.dispatch_scrub_seek(t);
             }
-        } else {
-            self.pending_scrub_target = Some((t, exact_intra_gop));
         }
     }
 
     /// Flush any pending scrub or exact seek when in-flight seek clears or hits safety timeout.
     pub fn flush_pending_scrub(&mut self) {
-        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(180) {
+        if !self.file_loaded {
+            return;
+        }
+        if self.seek_in_flight && self.last_seek_sent.elapsed() > Duration::from_millis(450) {
             self.seek_in_flight = false;
             self.awaiting_seek_restart = false;
         }
@@ -704,9 +828,11 @@ impl MpvEngine {
         self.last_scrub_target = None;
         self.pending_back_steps = 0;
         self.cached_time_pos = t;
-        if self.seek_in_flight {
+        if !self.file_loaded || self.seek_in_flight {
             self.pending_exact_target = Some(t);
-            self.awaiting_seek_restart = true;
+            if self.file_loaded {
+                self.awaiting_seek_restart = true;
+            }
         } else {
             self.pending_exact_target = None;
             self.dispatch_exact_seek(t);
@@ -748,8 +874,14 @@ impl MpvEngine {
     }
 
     pub fn save_snapshot(&self, output_path: &Path) -> Result<(), String> {
+        if !self.file_loaded {
+            return Err("Load a video before saving a snapshot.".to_string());
+        }
         let path_str = output_path.to_string_lossy();
-        self.exec_cmd_async(&["screenshot-to-file", path_str.as_ref(), "video"])
+        self.exec_cmd_async_tagged(
+            TAG_SNAPSHOT,
+            &["screenshot-to-file", path_str.as_ref(), "video"],
+        )
     }
 
     /// Zero-blocking snapshot read: drains async property-change events and returns cached state.

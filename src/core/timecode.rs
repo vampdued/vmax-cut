@@ -200,13 +200,15 @@ impl Rational {
     }
 }
 
-/// Convert PTS seconds to frame index using interval floor `[N/fps, (N+1)/fps)` with 1 us
-/// tolerance so a frame `N` timestamp never flickers to `N+1` mid-frame.
+/// Convert PTS seconds to frame index using interval floor `[N/fps, (N+1)/fps)` with
+/// millisecond-quantization tolerance `(0.1 / fps).min(0.001)` so MKV `1 ms` rounding
+/// never drops a frame boundary back to `N-1`.
 pub fn seconds_to_frame(seconds: f64, fps: f64) -> u64 {
     if fps <= 0.0 || !seconds.is_finite() {
         return 0;
     }
-    ((seconds.max(0.0) + 1e-6) * fps).floor() as u64
+    let tol = (0.1 / fps).min(0.001);
+    ((seconds.max(0.0) + tol) * fps).floor() as u64
 }
 
 /// Convert a frame index to PTS seconds.
@@ -357,6 +359,11 @@ mod tests {
         let ntsc_fps = 24000.0 / 1001.0;
         let t = frame_to_seconds(100, ntsc_fps);
         assert_eq!(seconds_to_frame(t, ntsc_fps), 100);
+        // MKV 1 ms container quantization at 24 fps: 3599/24 = 149.958333... stored as 149.958
+        assert_eq!(seconds_to_frame(149.958, 24.0), 3599);
+        assert_eq!(seconds_to_frame(9.958, 24.0), 239);
+        // High-fps boundary safety (120 fps frame duration = 8.33 ms, tol <= 0.833 ms)
+        assert_eq!(seconds_to_frame(frame_to_seconds(50, 120.0), 120.0), 50);
     }
 
     #[test]
