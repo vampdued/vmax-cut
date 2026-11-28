@@ -17,6 +17,7 @@ use crate::engine::probe::{
     extract_single_frame_rgba_cancellable, query_keyframes_near_cancellable,
     query_local_frame_window_cancellable, spawn_probe_worker,
 };
+use crate::engine::waveform::{WaveformWindow, extract_waveform_window_cancellable};
 
 /// Generation-verified events delivered from `MediaCoordinator::poll` to the UI shell.
 #[derive(Debug)]
@@ -37,6 +38,7 @@ pub enum CoordinatorEvent {
         kind: DetectionKind,
         result: Result<Vec<DetectedSegment>, String>,
     },
+    WaveformWindowLoaded(WaveformWindow),
     ExportProgress {
         fraction: f32,
         status: String,
@@ -89,6 +91,39 @@ impl KeyframeWindowCache {
     }
 }
 
+#[derive(Default)]
+struct WaveformCache {
+    track_id: Option<usize>,
+    windows: Vec<WaveformWindow>,
+}
+
+impl WaveformCache {
+    fn clear(&mut self) {
+        self.track_id = None;
+        self.windows.clear();
+    }
+
+    fn covers(&self, start: f64, end: f64, track_id: Option<usize>) -> bool {
+        self.track_id == track_id
+            && self
+                .windows
+                .iter()
+                .any(|w| w.start_sec <= start && w.end_sec >= end)
+    }
+
+    fn insert(&mut self, track_id: Option<usize>, window: WaveformWindow) {
+        if self.track_id != track_id {
+            self.windows.clear();
+            self.track_id = track_id;
+        }
+        self.windows.push(window);
+        if self.windows.len() > 24 {
+            let excess = self.windows.len() - 24;
+            self.windows.drain(0..excess);
+        }
+    }
+}
+
 /// Owns background media worker orchestration under Zero-Full-Scan (ADR-0004):
 /// opening a file triggers only a header+chapters probe, never full-file scans.
 pub struct MediaCoordinator {
@@ -100,7 +135,9 @@ pub struct MediaCoordinator {
     anchor_frame_cancel: Mutex<Arc<AtomicBool>>,
     gop_batch_cancel: Mutex<Arc<AtomicBool>>,
     detect_cancel: Mutex<Arc<AtomicBool>>,
+    waveform_cancel: Mutex<Arc<AtomicBool>>,
     keyframe_cache: Arc<Mutex<KeyframeWindowCache>>,
+    waveform_cache: Arc<Mutex<WaveformCache>>,
     export_cancel: Arc<AtomicBool>,
     worker_tx: Sender<WorkerMessage>,
     worker_rx: Receiver<WorkerMessage>,
@@ -124,7 +161,9 @@ impl MediaCoordinator {
             anchor_frame_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             gop_batch_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             detect_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            waveform_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             keyframe_cache: Arc::new(Mutex::new(KeyframeWindowCache::default())),
+            waveform_cache: Arc::new(Mutex::new(WaveformCache::default())),
             export_cancel: Arc::new(AtomicBool::new(false)),
             worker_tx,
             worker_rx,
@@ -162,8 +201,15 @@ impl MediaCoordinator {
             det_cancel.store(true, Ordering::Release);
             *det_cancel = Arc::new(AtomicBool::new(false));
         }
+        if let Ok(mut wf_cancel) = self.waveform_cancel.lock() {
+            wf_cancel.store(true, Ordering::Release);
+            *wf_cancel = Arc::new(AtomicBool::new(false));
+        }
         if let Ok(mut cache) = self.keyframe_cache.lock() {
             cache.clear();
+        }
+        if let Ok(mut wf_cache) = self.waveform_cache.lock() {
+            wf_cache.clear();
         }
         self.generation = self.generation.next();
         self.media_cancel = Arc::new(AtomicBool::new(false));
@@ -441,6 +487,82 @@ impl MediaCoordinator {
         });
     }
 
+    /// Returns `true` if `[start_sec .. end_sec]` for `audio_track_id` is already covered in RAM.
+    pub fn covers_waveform_window(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        audio_track_id: Option<usize>,
+    ) -> bool {
+        self.waveform_cache
+            .lock()
+            .is_ok_and(|c| c.covers(start_sec.max(0.0), end_sec.max(start_sec), audio_track_id))
+    }
+
+    /// Clear in-RAM waveform peaks (e.g. when switching preview audio track).
+    pub fn clear_waveform_cache(&self) {
+        if let Ok(mut wf_cancel) = self.waveform_cancel.lock() {
+            wf_cancel.store(true, Ordering::Release);
+            *wf_cancel = Arc::new(AtomicBool::new(false));
+        }
+        if let Ok(mut cache) = self.waveform_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    /// Return a snapshot of cached waveform windows for timeline rendering.
+    pub fn cached_waveforms_snapshot(&self) -> Vec<WaveformWindow> {
+        self.waveform_cache
+            .lock()
+            .map(|c| c.windows.clone())
+            .unwrap_or_default()
+    }
+
+    /// Spawn a cancellable, windowed audio waveform extraction for the visible timeline range.
+    pub fn request_waveform_window(
+        &self,
+        path: PathBuf,
+        start_sec: f64,
+        end_sec: f64,
+        audio_track_id: Option<usize>,
+        ctx: egui::Context,
+    ) {
+        let win_start = start_sec.max(0.0);
+        let win_end = end_sec.max(win_start + 1.0);
+        if self.covers_waveform_window(win_start, win_end, audio_track_id) {
+            return;
+        }
+        let generation = self.generation;
+        let wf_cancel = if let Ok(mut guard) = self.waveform_cancel.lock() {
+            guard.store(true, Ordering::Release);
+            let next = Arc::new(AtomicBool::new(false));
+            *guard = Arc::clone(&next);
+            next
+        } else {
+            Arc::clone(&self.media_cancel)
+        };
+        let media_cancel = Arc::clone(&self.media_cancel);
+        let cache_arc = Arc::clone(&self.waveform_cache);
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            if let Ok(window) = extract_waveform_window_cancellable(
+                &path,
+                win_start,
+                win_end,
+                audio_track_id,
+                &wf_cancel,
+            ) && !wf_cancel.load(Ordering::Acquire)
+                && !media_cancel.load(Ordering::Acquire)
+            {
+                if let Ok(mut cache) = cache_arc.lock() {
+                    cache.insert(audio_track_id, window.clone());
+                }
+                let _ = tx.send(WorkerMessage::WaveformWindowLoaded { generation, window });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     pub fn cancel_export(&self) {
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -465,6 +587,9 @@ impl MediaCoordinator {
         }
         if let Ok(det_cancel) = self.detect_cancel.lock() {
             det_cancel.store(true, Ordering::Release);
+        }
+        if let Ok(wf_cancel) = self.waveform_cancel.lock() {
+            wf_cancel.store(true, Ordering::Release);
         }
         self.export_cancel.store(true, Ordering::Release);
     }
@@ -543,6 +668,12 @@ impl MediaCoordinator {
                         continue;
                     }
                     events.push(CoordinatorEvent::ContentDetected { kind, result });
+                }
+                WorkerMessage::WaveformWindowLoaded { generation, window } => {
+                    if generation != self.generation {
+                        continue;
+                    }
+                    events.push(CoordinatorEvent::WaveformWindowLoaded(window));
                 }
                 WorkerMessage::ExportProgress { fraction, status } => {
                     events.push(CoordinatorEvent::ExportProgress { fraction, status });

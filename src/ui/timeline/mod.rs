@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use egui::{Pos2, Rect, Vec2};
 
 use crate::core::models::{ChapterInfo, CutMode, Segment};
+use crate::engine::waveform::WaveformWindow;
 
 const SETTLE_HOLD_MS: u64 = 220;
 
@@ -377,9 +378,12 @@ impl TimelineState {
         keyframes: &[f64],
         snap_keyframes_active: bool,
         fps: f64,
+        show_waveform: bool,
+        waveforms: &[WaveformWindow],
     ) -> Vec<TimelineAction> {
         let mut actions = Vec::new();
         ui.spacing_mut().item_spacing.y = 0.0;
+        self.track_layout.waveform_lane_h = if show_waveform { 34.0 } else { 0.0 };
         let avail_w = ui.available_width().max(200.0);
         self.last_view_w = avail_w;
 
@@ -429,6 +433,7 @@ impl TimelineState {
             keyframes,
             snap_keyframes_active,
             fps,
+            waveforms,
             &mut actions,
         );
 

@@ -355,6 +355,7 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
                 selected_count: 2,
                 can_split: true,
                 sidebar_open: true,
+                show_waveform: false,
                 media: None,
                 source_bytes: Some(50_000_000),
                 playback_video_width: 1920,

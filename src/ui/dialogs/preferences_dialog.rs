@@ -449,6 +449,13 @@ pub fn show_preferences_dialog(
                                 "Snap Lossless Copy trim starts to nearest keyframe (N toggles during editing)",
                                 true,
                             );
+                            ui.add_space(4.0);
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.show_waveform,
+                                "Show audio waveform lane in timeline (zoom <= 3 min)",
+                                true,
+                            );
 
                             ui.add_space(10.0);
                             theme::divider_h(ui);

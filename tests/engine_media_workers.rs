@@ -229,3 +229,56 @@ fn test_content_detection_black_frames_and_silence() {
     assert!((silence_segs[0].end_sec - 1.5).abs() < 0.25);
     assert!((silence_segs[1].start_sec - 2.5).abs() < 0.25);
 }
+
+#[test]
+fn test_waveform_window_extraction_and_cache() {
+    use vmax_cut::config::waveform_cache_dir;
+    use vmax_cut::engine::media_cache_key;
+    use vmax_cut::engine::waveform::{
+        WAVEFORM_BUCKETS_PER_SEC, extract_waveform_window_cancellable,
+    };
+
+    let dir = TempTestDir::new("waveform_window");
+    let path = dir.join("sample_h264.mp4");
+    generate_synthetic_fixture(&path, &FixtureSpec::h264_mp4_dual_audio())
+        .expect("generate h264 fixture");
+
+    let cache_file = waveform_cache_dir().join(format!("{}_a0_0_3.peaks", media_cache_key(&path)));
+    let _ = std::fs::remove_file(&cache_file);
+
+    let cancel = AtomicBool::new(false);
+    let w1 = extract_waveform_window_cancellable(&path, 0.0, 3.0, Some(0), &cancel)
+        .expect("extract waveform window [0..3]");
+    assert_eq!(w1.buckets_per_sec, WAVEFORM_BUCKETS_PER_SEC);
+    assert!(
+        w1.peaks.len() >= 100,
+        "expected >= 100 peak buckets for 3s at 40 Hz, got {}",
+        w1.peaks.len()
+    );
+    let max_peak = w1.peaks.iter().copied().max().unwrap_or(0);
+    assert!(
+        max_peak >= 20,
+        "expected synthetic sine audio peak >= 20 (lavfi sine defaults to 0.125 amplitude), got {max_peak}"
+    );
+    assert!(
+        cache_file.exists(),
+        "expected disk cache file to be written at {}",
+        cache_file.display()
+    );
+
+    let mtime_before = std::fs::metadata(&cache_file)
+        .and_then(|m| m.modified())
+        .expect("cache mtime");
+    let w2 = extract_waveform_window_cancellable(&path, 0.0, 3.0, Some(0), &cancel)
+        .expect("read cached waveform window [0..3]");
+    let mtime_after = std::fs::metadata(&cache_file)
+        .and_then(|m| m.modified())
+        .expect("cache mtime after");
+    assert_eq!(w1.peaks, w2.peaks);
+    assert_eq!(
+        mtime_before, mtime_after,
+        "second call should hit disk cache"
+    );
+
+    let _ = std::fs::remove_file(&cache_file);
+}

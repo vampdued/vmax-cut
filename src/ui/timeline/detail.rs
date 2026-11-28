@@ -8,6 +8,7 @@ use crate::core::timecode::{
     SnapDirection, clamp_time, format_timecode, min_frame_duration, quantize_to_frame,
     snap_to_nearest_keyframe,
 };
+use crate::engine::waveform::{WAVEFORM_MAX_WINDOW_SEC, WaveformWindow};
 use crate::theme;
 
 use super::trim_hud::{paint_trim_hud, trim_hud_avoid_range};
@@ -30,13 +31,14 @@ impl TimelineState {
         keyframes: &[f64],
         snap_keyframes_active: bool,
         fps: f64,
+        waveforms: &[WaveformWindow],
         actions: &mut Vec<TimelineAction>,
     ) {
         // 2. LOWER DETAIL & TRIM TIMELINE (process input FIRST, then paint)
         let detail_h = self.track_layout.detail_total_h();
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(avail_w, detail_h), Sense::click_and_drag());
-        let (ruler_rect, lane_rect, _waveform_rect) = self.track_layout.partition_detail(rect);
+        let (ruler_rect, lane_rect, waveform_rect) = self.track_layout.partition_detail(rect);
 
         // Wheel zoom (Ctrl+Wheel, Alt+Wheel, or trackpad pinch — cursor-anchored) & horizontal pan
         if resp.hovered() && duration > 0.0 {
@@ -394,6 +396,13 @@ impl TimelineState {
         let painter = ui.painter_at(rect);
         painter.rect_filled(ruler_rect, 0.0, theme::BG_TIMELINE_RULER);
         painter.rect_filled(lane_rect, 0.0, theme::BG_TIMELINE_LANE);
+        if self.track_layout.waveform_lane_h > 0.0 && waveform_rect.height() > 1.0 {
+            painter.rect_filled(waveform_rect, 0.0, theme::BG_RECESSED);
+            painter.line_segment(
+                [lane_rect.left_bottom(), lane_rect.right_bottom()],
+                Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+            );
+        }
         painter.line_segment(
             [ruler_rect.left_bottom(), ruler_rect.right_bottom()],
             Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
@@ -825,6 +834,21 @@ impl TimelineState {
                 painter.circle_filled(Pos2::new(cx, lane_rect.top() + 3.0), 3.0, ch_color);
             }
 
+            // Opt-in Audio Waveform Strip (below segment lane)
+            if self.track_layout.waveform_lane_h > 0.0 && waveform_rect.height() > 4.0 {
+                let wf_painter = ui.painter_at(waveform_rect);
+                paint_waveform_lane(
+                    &wf_painter,
+                    waveform_rect,
+                    rect,
+                    vis_dur,
+                    cut_mode,
+                    segments,
+                    waveforms,
+                    &x_to_time,
+                );
+            }
+
             // Pending In marker
             if let Some(in_sec) = pending_in {
                 let ix = time_to_x(in_sec, rect);
@@ -930,6 +954,83 @@ impl TimelineState {
                 format!("Detail timeline, {}", format_timecode(eff_time, true)),
             )
         });
+    }
+}
+
+fn is_time_in_export(t: f64, cut_mode: CutMode, segments: &[Segment]) -> bool {
+    let inside_enabled = segments
+        .iter()
+        .any(|s| s.enabled && t >= s.start_sec && t <= s.end_sec);
+    match cut_mode {
+        CutMode::Keep => inside_enabled,
+        CutMode::Cut => !inside_enabled,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_waveform_lane(
+    painter: &egui::Painter,
+    waveform_rect: Rect,
+    timeline_rect: Rect,
+    vis_dur: f64,
+    cut_mode: CutMode,
+    segments: &[Segment],
+    waveforms: &[WaveformWindow],
+    x_to_time: &impl Fn(f32, Rect) -> f64,
+) {
+    if vis_dur > WAVEFORM_MAX_WINDOW_SEC {
+        painter.text(
+            waveform_rect.center(),
+            Align2::CENTER_CENTER,
+            "Zoom in (<= 3 min) to view waveform",
+            FontId::proportional(11.0),
+            theme::TEXT_SECONDARY,
+        );
+        return;
+    }
+
+    let cy = waveform_rect.center().y;
+    painter.line_segment(
+        [
+            Pos2::new(waveform_rect.left(), cy),
+            Pos2::new(waveform_rect.right(), cy),
+        ],
+        Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+    );
+
+    if waveforms.is_empty() {
+        return;
+    }
+
+    let max_half = (waveform_rect.height() * 0.5 - 3.0).max(2.0);
+    let mut x = waveform_rect.left() + 1.0;
+    while x <= waveform_rect.right() - 1.0 {
+        let t0 = x_to_time(x - 1.0, timeline_rect);
+        let t1 = x_to_time(x + 1.0, timeline_rect);
+        let t_mid = (t0 + t1) * 0.5;
+        let mut amp: Option<u8> = None;
+        for w in waveforms {
+            if let Some(p) = w.sample_range_max(t0, t1) {
+                amp = Some(amp.map_or(p, |cur| cur.max(p)));
+            }
+        }
+        if let Some(a) = amp {
+            let col = if is_time_in_export(t_mid, cut_mode, segments) {
+                theme::WAVEFORM_ACTIVE
+            } else {
+                theme::WAVEFORM_IDLE
+            };
+            let half_h = if a == 0 {
+                1.0
+            } else {
+                ((f32::from(a) / 255.0) * max_half).max(1.5)
+            };
+            painter.line_segment(
+                [Pos2::new(x, cy - half_h), Pos2::new(x, cy + half_h)],
+                Stroke::new(1.5_f32, col),
+            );
+        }
+        x += 2.0;
     }
 }
 

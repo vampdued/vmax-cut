@@ -9,6 +9,7 @@ pub mod export_plan;
 pub mod export_runner;
 pub mod probe;
 pub mod smart_cut;
+pub mod waveform;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,10 @@ pub enum WorkerMessage {
         generation: MediaGenerationId,
         kind: content_detect::DetectionKind,
         result: Result<Vec<content_detect::DetectedSegment>, String>,
+    },
+    WaveformWindowLoaded {
+        generation: MediaGenerationId,
+        window: waveform::WaveformWindow,
     },
     ExportProgress {
         fraction: f32,

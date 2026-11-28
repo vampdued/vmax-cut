@@ -25,6 +25,7 @@ use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
 };
 use crate::engine::probe::{FrameMeta, FrameType};
+use crate::engine::waveform::{WAVEFORM_MAX_WINDOW_SEC, WaveformWindow};
 use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
 use crate::theme;
@@ -83,6 +84,8 @@ pub struct VmaxCutApp {
     coordinator: MediaCoordinator,
     keyframe_index: KeyframeIndex,
     last_kf_window_req: Option<(f64, f64, Instant)>,
+    waveforms: Vec<WaveformWindow>,
+    last_waveform_req: Option<(f64, f64, Instant)>,
 
     media: Option<Arc<MediaInfo>>,
     current_video_path: Option<PathBuf>,
@@ -192,6 +195,8 @@ impl VmaxCutApp {
             coordinator: MediaCoordinator::new(),
             keyframe_index: KeyframeIndex::new(),
             last_kf_window_req: None,
+            waveforms: Vec::new(),
+            last_waveform_req: None,
             media: None,
             current_video_path: None,
             source_bytes: None,
@@ -327,6 +332,46 @@ impl VmaxCutApp {
         self.last_kf_window_req = Some((req_start, req_end, now));
         self.coordinator
             .request_keyframe_window(path, req_start, req_end, ctx.clone());
+    }
+
+    fn maybe_request_viewport_waveform(&mut self, ctx: &egui::Context) {
+        if !self.settings.show_waveform || self.timeline.is_dragging() {
+            return;
+        }
+        let Some(path) = self.current_video_path.clone() else {
+            return;
+        };
+        let dur = self.duration();
+        let Some((vis_start, vis_end)) = self.timeline.visible_time_range(dur) else {
+            return;
+        };
+        if (vis_end - vis_start) > WAVEFORM_MAX_WINDOW_SEC {
+            return;
+        }
+        let track_id = self
+            .selected_audio_track
+            .and_then(|id| usize::try_from(id).ok());
+        if self
+            .coordinator
+            .covers_waveform_window(vis_start, vis_end, track_id)
+        {
+            return;
+        }
+        let now = Instant::now();
+        if let Some((last_start, last_end, last_at)) = self.last_waveform_req {
+            if now.duration_since(last_at) < Duration::from_millis(150) {
+                ctx.request_repaint_after(Duration::from_millis(160));
+                return;
+            }
+            if vis_start >= last_start && vis_end <= last_end {
+                return;
+            }
+        }
+        let req_start = (vis_start - 10.0).max(0.0);
+        let req_end = (vis_end + 10.0).min(dur.max(vis_end));
+        self.last_waveform_req = Some((req_start, req_end, now));
+        self.coordinator
+            .request_waveform_window(path, req_start, req_end, track_id, ctx.clone());
     }
 
     fn active_fps(&self) -> f64 {
@@ -728,6 +773,8 @@ impl VmaxCutApp {
         self.media = None;
         self.keyframe_index.clear();
         self.last_kf_window_req = None;
+        self.waveforms.clear();
+        self.last_waveform_req = None;
         self.trim_focus_pinned = false;
         self.trim_focus_auto = false;
         self.active_trim_target = None;
@@ -898,6 +945,10 @@ impl VmaxCutApp {
                     }
                 }
                 CoordinatorEvent::GopBatchLoaded(_) => {}
+                CoordinatorEvent::WaveformWindowLoaded(_) => {
+                    self.waveforms = self.coordinator.cached_waveforms_snapshot();
+                    ctx.request_repaint();
+                }
                 CoordinatorEvent::ContentDetected { kind, result } => match result {
                     Ok(detected) => {
                         let dur = self.duration();
@@ -1371,6 +1422,18 @@ impl VmaxCutApp {
                     self.set_status_toast(format!("Detecting {}...", kind.label()));
                 }
             }
+            TopBarAction::ToggleWaveform => {
+                self.settings.show_waveform = !self.settings.show_waveform;
+                if let Err(e) = save_settings(&self.settings) {
+                    self.set_status_toast(format!("Could not save settings: {e}"));
+                } else {
+                    self.set_status_toast(if self.settings.show_waveform {
+                        "Audio waveform: on"
+                    } else {
+                        "Audio waveform: off"
+                    });
+                }
+            }
             TopBarAction::ImportChapters => self.import_chapters(),
             TopBarAction::CheckAll => {
                 let _ = self.session.set_all_enabled(true);
@@ -1396,6 +1459,9 @@ impl VmaxCutApp {
             TransportAction::Shortcut(sa) => self.handle_shortcut(ctx, sa),
             TransportAction::SetAudioTrack(id) => {
                 self.selected_audio_track = id;
+                self.waveforms.clear();
+                self.last_waveform_req = None;
+                self.coordinator.clear_waveform_cache();
                 if let Some(mpv) = &self.mpv {
                     mpv.set_track("aid", id);
                 }
@@ -1927,6 +1993,7 @@ impl eframe::App for VmaxCutApp {
                         self.duration(),
                     ),
                 sidebar_open: self.sidebar_open,
+                show_waveform: self.settings.show_waveform,
                 media: self.media.as_deref(),
                 source_bytes: self.source_bytes,
                 playback_video_width: self.playback.video_width,
@@ -1991,8 +2058,11 @@ impl eframe::App for VmaxCutApp {
                     kfs,
                     snap_active,
                     fps,
+                    self.settings.show_waveform,
+                    &self.waveforms,
                 );
                 self.maybe_request_viewport_keyframes(ctx);
+                self.maybe_request_viewport_waveform(ctx);
                 for act in tl_actions {
                     match act {
                         TimelineAction::PausePlayback => {

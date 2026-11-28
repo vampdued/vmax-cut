@@ -24,6 +24,7 @@ pub struct TopBarView<'a> {
     pub selected_count: usize,
     pub can_split: bool,
     pub sidebar_open: bool,
+    pub show_waveform: bool,
     pub media: Option<&'a MediaInfo>,
     pub source_bytes: Option<u64>,
     pub playback_video_width: u32,
@@ -35,6 +36,7 @@ pub struct TopBarView<'a> {
 pub enum TopBarAction {
     OpenAudioOnlyExport,
     DetectContent(DetectionKind),
+    ToggleWaveform,
     ImportChapters,
     CheckAll,
     CheckNone,
@@ -147,6 +149,15 @@ pub fn show_top_bar(
                     }
                     if theme::menu_item(ui, "Reset zoom / fit", "Ctrl+0", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::ZoomReset));
+                    }
+                    theme::divider_h(ui);
+                    let wf_lbl = if view.show_waveform {
+                        "✓ Show audio waveform"
+                    } else {
+                        "Show audio waveform"
+                    };
+                    if theme::menu_item(ui, wf_lbl, "", true) {
+                        actions.push(TopBarAction::ToggleWaveform);
                     }
                 });
 

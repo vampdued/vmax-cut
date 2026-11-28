@@ -94,6 +94,8 @@ pub struct AppSettings {
     pub lang_priority: Vec<String>,
     pub default_encoder: VideoEncoder,
     pub default_crf: u8,
+    #[serde(default)]
+    pub show_waveform: bool,
 }
 
 impl Default for AppSettings {
@@ -115,6 +117,7 @@ impl Default for AppSettings {
             lang_priority: vec!["eng".to_string(), "jpn".to_string()],
             default_encoder: VideoEncoder::Libx264,
             default_crf: 18,
+            show_waveform: false,
         }
     }
 }
