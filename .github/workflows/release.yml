@@ -57,6 +57,28 @@ jobs:
             choco install -y innosetup
           }
 
+      - name: Cache smartcut CLI
+        uses: actions/cache@v4
+        with:
+          path: C:\vmax-native-tools
+          key: vmax-smartcut-v1.7
+
+      - name: Ensure smartcut CLI in PATH
+        shell: pwsh
+        run: |
+          $toolsDir = "C:\vmax-native-tools"
+          $smartcutExe = Join-Path $toolsDir "smartcut.exe"
+          $expectedSha = "cdbb23d8a772ebdbf0d3bae65ce4b87f083c86f2d8501ed5bf5a18668fb2b67a"
+          if (-not (Test-Path $smartcutExe) -or ((Get-FileHash $smartcutExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedSha)) {
+            New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+            Invoke-WebRequest -Uri "https://github.com/skeskinen/smartcut/releases/download/v1.7/smartcut.exe" -OutFile $smartcutExe
+            $actualSha = (Get-FileHash $smartcutExe -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $expectedSha) {
+              throw "smartcut.exe SHA-256 mismatch: expected $expectedSha, got $actualSha"
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $toolsDir
+
       - name: Verify Cargo.toml version matches tag (on tag push)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
