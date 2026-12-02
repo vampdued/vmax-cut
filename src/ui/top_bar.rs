@@ -18,6 +18,8 @@ use crate::ui::track_selector::{TrackSelectorOpts, show_track_selector};
 /// Read-only view snapshot required to render the Desktop Menu Bar and Variant C Context Strip.
 pub struct TopBarView<'a> {
     pub has_media: bool,
+    pub is_dirty: bool,
+    pub project_name: Option<&'a str>,
     pub can_export: bool,
     pub cut_mode: CutMode,
     pub checked_export_count: usize,
@@ -84,6 +86,9 @@ pub fn show_top_bar(
                     }
                     if theme::menu_item(ui, "Save project", "Ctrl+S", view.has_media) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::SaveProject));
+                    }
+                    if theme::menu_item(ui, "Save project as...", "Ctrl+Shift+S", view.has_media) {
+                        actions.push(TopBarAction::Shortcut(ShortcutAction::SaveProjectAs));
                     }
                     theme::divider_h(ui);
                     ui.horizontal(|ui| {
@@ -289,17 +294,26 @@ pub fn show_top_bar(
                     Icon::Save,
                     "Save",
                     theme::BTN_H_MD,
-                    false,
+                    view.has_media && view.is_dirty,
                     false,
                     view.has_media,
                 );
+                let save_tip = if !view.has_media {
+                    "Open a video first".to_string()
+                } else if let Some(proj) = view.project_name {
+                    if view.is_dirty {
+                        format!("Save {proj} (unsaved changes)")
+                    } else {
+                        format!("Saved {proj}")
+                    }
+                } else if view.is_dirty {
+                    "Save project (unsaved changes)".to_string()
+                } else {
+                    "Save project".to_string()
+                };
                 if theme::tooltip(
                     save_r,
-                    if view.has_media {
-                        "Save project"
-                    } else {
-                        "Open a video first"
-                    },
+                    &save_tip,
                     if view.has_media { Some("Ctrl+S") } else { None },
                 )
                 .clicked()

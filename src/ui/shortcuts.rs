@@ -50,6 +50,7 @@ pub enum ShortcutAction {
     Redo,
     OpenFile,
     SaveProject,
+    SaveProjectAs,
     OpenExport,
     OpenPreferences,
     OpenShortcuts,
@@ -91,7 +92,11 @@ pub fn poll_shortcuts(ctx: &egui::Context) -> Option<ShortcutAction> {
             return Some(ShortcutAction::OpenFile);
         }
         if ctrl && i.key_pressed(Key::S) {
-            return Some(ShortcutAction::SaveProject);
+            return Some(if shift {
+                ShortcutAction::SaveProjectAs
+            } else {
+                ShortcutAction::SaveProject
+            });
         }
         if ctrl && i.key_pressed(Key::E) {
             return Some(ShortcutAction::OpenExport);

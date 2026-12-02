@@ -15,7 +15,10 @@ use egui::{Color32, CornerRadius, Stroke};
 
 use crate::theme;
 
-pub use about_dialog::{UnsavedChangesOutcome, show_about_dialog, show_unsaved_changes_dialog};
+pub use about_dialog::{
+    RecoveryOutcome, UnsavedChangesOutcome, show_about_dialog, show_recovery_dialog,
+    show_unsaved_changes_dialog,
+};
 pub use export_dialog::{ExportDialogOutcome, ExportModalState, ExportTab, show_export_dialog};
 pub use preferences_dialog::{
     PreferencesDialogOutcome, PreferencesModalState, PrefsTab, show_preferences_dialog,

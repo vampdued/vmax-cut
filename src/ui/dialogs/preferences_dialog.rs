@@ -477,6 +477,13 @@ pub fn show_preferences_dialog(
                                 "Automatically check for updates on startup (once per 24 hours)",
                                 true,
                             );
+                            ui.add_space(4.0);
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.auto_save_project,
+                                "Auto-save project file alongside video (<name>.vmaxcut)",
+                                true,
+                            );
 
                             ui.add_space(10.0);
                             theme::divider_h(ui);

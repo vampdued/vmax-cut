@@ -112,8 +112,8 @@ pub fn show_about_dialog(
                                         "Select previous / next · play segment / preview all",
                                     ),
                                     (
-                                        "Ctrl+O / S / E / Enter / Q",
-                                        "Open / save / export / quick export / quit",
+                                        "Ctrl+O / S / Shift+S / E / Q",
+                                        "Open / save / save as / export / quit",
                                     ),
                                     ("Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", "Undo / redo"),
                                     (
@@ -230,6 +230,85 @@ pub fn show_unsaved_changes_dialog(
         outcome = UnsavedChangesOutcome::Cancel;
     }
     if !matches!(outcome, UnsavedChangesOutcome::None) {
+        *open = false;
+    }
+    outcome
+}
+
+pub enum RecoveryOutcome {
+    None,
+    Restore,
+    Discard,
+}
+
+pub fn show_recovery_dialog(
+    ctx: &egui::Context,
+    open: &mut bool,
+    video_name: &str,
+    segment_count: usize,
+) -> RecoveryOutcome {
+    if !*open {
+        return RecoveryOutcome::None;
+    }
+    let mut outcome = RecoveryOutcome::None;
+    let mut keep_open = *open;
+
+    theme::modal_window(
+        ctx,
+        "vmax_recovery_modal",
+        "Recover unsaved session",
+        Vec2::new(440.0, 184.0),
+        true,
+        &mut keep_open,
+        |ui| {
+            let panel_w = (ui.available_width() - 26.0).max(260.0);
+            let seg_noun = if segment_count == 1 {
+                "segment"
+            } else {
+                "segments"
+            };
+            egui::Frame::new()
+                .fill(theme::BG_ELEVATED)
+                .corner_radius(CornerRadius::same(theme::RADIUS_MD))
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(panel_w);
+                    ui.label(
+                        egui::RichText::new("An unsaved editing session was found.")
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Restore {segment_count} {seg_noun} for {video_name}?"
+                        ))
+                        .small()
+                        .color(theme::TEXT_SECONDARY),
+                    );
+                });
+
+            ui.add_space(8.0);
+            theme::divider_h(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::danger_tonal_button(ui, "Discard", theme::BTN_H_LG).clicked() {
+                    outcome = RecoveryOutcome::Discard;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::primary_button(ui, "Restore edits").clicked() {
+                        outcome = RecoveryOutcome::Restore;
+                    }
+                });
+            });
+        },
+    );
+
+    if !keep_open && matches!(outcome, RecoveryOutcome::None) {
+        outcome = RecoveryOutcome::Discard;
+    }
+    if !matches!(outcome, RecoveryOutcome::None) {
         *open = false;
     }
     outcome

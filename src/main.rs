@@ -1,4 +1,5 @@
 //! VMAX Cut v3 entry point — pinned to `eframe::Renderer::Glow` for zero-copy `libmpv2` FBO compositing.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 

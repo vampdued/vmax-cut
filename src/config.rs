@@ -20,7 +20,7 @@ use crate::core::models::{
 pub const APP_NAME: &str = "VMAX Cut";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_SLUG: &str = "vmax-cut";
-pub const PROJECT_SCHEMA_VERSION: u32 = 2;
+pub const PROJECT_SCHEMA_VERSION: u32 = 3;
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// Prefixes of all intermediate export temp artifacts owned by VMAX Cut.
@@ -97,6 +97,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub show_waveform: bool,
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_save_project: bool,
     #[serde(default)]
     pub scene_detect: SceneDetectSettings,
 }
@@ -195,6 +197,7 @@ impl Default for AppSettings {
             default_crf: 18,
             show_waveform: false,
             auto_check_updates: true,
+            auto_save_project: false,
             scene_detect: SceneDetectSettings::default(),
         }
     }
@@ -484,6 +487,31 @@ pub fn update_cache_dir() -> PathBuf {
     let dir = cache_root().join("updates");
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+/// Returns the isolated directory for debounced crash-recovery project snapshots.
+pub fn recovery_dir() -> PathBuf {
+    let dir = match storage_mode() {
+        StorageMode::Portable { data_dir } => data_dir.join("recovery"),
+        StorageMode::Installed | StorageMode::PortableFallback { .. } => {
+            cache_root().join("recovery")
+        }
+    };
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Path to the active session's crash-recovery `.vmaxcut` snapshot.
+pub fn recovery_file_path() -> PathBuf {
+    recovery_dir().join("autosave.vmaxcut")
+}
+
+/// Best-effort removal of any pending crash-recovery snapshot.
+pub fn clear_recovery_file() {
+    let path = recovery_file_path();
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Returns the isolated temp directory for intermediate export artifacts (concat segments,

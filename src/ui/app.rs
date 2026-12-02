@@ -10,11 +10,15 @@ use crossbeam_channel::{Receiver, Sender};
 use egui::{ColorImage, TextureOptions};
 
 use crate::config::{
-    AppSettings, UiState, WorkspaceLayoutMode, load_settings_with_status, load_ui_state,
-    probe_dir_writable, save_settings, save_ui_state,
+    AppSettings, UiState, WorkspaceLayoutMode, clear_recovery_file, load_settings_with_status,
+    load_ui_state, probe_dir_writable, recovery_file_path, save_settings, save_ui_state,
 };
 use crate::core::models::{
-    ConflictPolicy, CutMode, ExportMode, MediaInfo, OutputDirMode, Segment, VideoEncoder,
+    ConflictPolicy, CutMode, ExportMode, MediaInfo, OutputDirMode, PROJECT_EXTENSION,
+    ProjectEditorState, ProjectExtras, Segment, VideoEncoder, is_project_file_path,
+};
+use crate::core::segment_store::{
+    LoadedProject, SegmentStore, default_project_save_target, sibling_project_path_for_video,
 };
 use crate::core::session::{EditingSession, QueueStep};
 use crate::core::timecode::{
@@ -39,11 +43,12 @@ use crate::theme;
 use crate::ui::context_menu::SegmentContextAction;
 use crate::ui::dialogs::{
     ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab,
-    PreferencesDialogOutcome, PreferencesModalState, PrefsTab, SceneDetectDialogOutcome,
-    SceneDetectModalState, UnsavedChangesOutcome, UpdateDialogOutcome, UpdateModalState,
-    UpdatePhase, show_about_dialog, show_export_dialog, show_export_progress_dialog,
-    show_modal_backdrop, show_preferences_dialog, show_scene_detect_dialog,
-    show_unsaved_changes_dialog, show_update_dialog,
+    PreferencesDialogOutcome, PreferencesModalState, PrefsTab, RecoveryOutcome,
+    SceneDetectDialogOutcome, SceneDetectModalState, UnsavedChangesOutcome, UpdateDialogOutcome,
+    UpdateModalState, UpdatePhase, show_about_dialog, show_export_dialog,
+    show_export_progress_dialog, show_modal_backdrop, show_preferences_dialog,
+    show_recovery_dialog, show_scene_detect_dialog, show_unsaved_changes_dialog,
+    show_update_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -65,9 +70,39 @@ struct PlayAroundLoop {
 
 enum FileDialogResult {
     OpenFile(Option<PathBuf>),
+    SaveProject(Option<PathBuf>),
     ExportOutputDir(Option<PathBuf>),
     PrefsOutputDir(Option<PathBuf>),
     PrefsSnapshotDir(Option<PathBuf>),
+}
+
+#[derive(Debug, Clone)]
+enum PendingPostSave {
+    OpenPath(PathBuf),
+    InstallUpdate(PathBuf),
+    CloseWindow,
+}
+
+/// Format the window title bar with dirty indicator (`• `) and active project or video name.
+pub fn format_window_title(
+    project_path: Option<&Path>,
+    video_path: Option<&Path>,
+    is_dirty: bool,
+) -> String {
+    let label = project_path
+        .and_then(|p| p.file_name())
+        .or_else(|| video_path.and_then(|p| p.file_name()))
+        .and_then(|s| s.to_str());
+    match label {
+        Some(name) => {
+            let dirty_prefix = if is_dirty { "\u{2022} " } else { "" };
+            format!(
+                "{dirty_prefix}{name} \u{2014} VMAX Cut {}",
+                crate::config::APP_VERSION
+            )
+        }
+        None => format!("VMAX Cut {}", crate::config::APP_VERSION),
+    }
 }
 
 pub struct VmaxCutApp {
@@ -127,6 +162,13 @@ pub struct VmaxCutApp {
     confirm_close_open: bool,
     pending_open_path: Option<PathBuf>,
     pending_update_installer: Option<PathBuf>,
+    pending_post_save: Option<PendingPostSave>,
+    pending_project_extras: Option<ProjectExtras>,
+    recovery_modal_open: bool,
+    recovery_candidate: Option<(PathBuf, LoadedProject)>,
+    last_persisted_revision: u64,
+    last_edit_seen_revision: u64,
+    last_edit_seen_at: Option<Instant>,
     allow_close: bool,
     startup_frame_count: u8,
     did_initial_maximize: bool,
@@ -206,6 +248,23 @@ impl VmaxCutApp {
         let scene_detect_modal =
             SceneDetectModalState::from_defaults(&settings.scene_detect, settings.snap_keyframes);
 
+        let mut recovery_modal_open = false;
+        let mut recovery_candidate = None;
+        if initial_path.is_none() {
+            let rec_path = recovery_file_path();
+            if rec_path.is_file() {
+                match SegmentStore::load_project_json(&rec_path, 30.0) {
+                    Ok(loaded)
+                        if !loaded.segments.is_empty() || loaded.cut_mode != CutMode::Keep =>
+                    {
+                        recovery_candidate = Some((rec_path, loaded));
+                        recovery_modal_open = true;
+                    }
+                    _ => clear_recovery_file(),
+                }
+            }
+        }
+
         Self {
             settings,
             gl_renderer,
@@ -257,6 +316,13 @@ impl VmaxCutApp {
             confirm_close_open: false,
             pending_open_path: None,
             pending_update_installer: None,
+            pending_post_save: None,
+            pending_project_extras: None,
+            recovery_modal_open,
+            recovery_candidate,
+            last_persisted_revision: 0,
+            last_edit_seen_revision: 0,
+            last_edit_seen_at: None,
             allow_close: false,
             startup_frame_count: 0,
             did_initial_maximize: false,
@@ -515,6 +581,19 @@ impl VmaxCutApp {
                     self.request_open_path(ctx, path);
                 }
                 FileDialogResult::OpenFile(None) => {}
+                FileDialogResult::SaveProject(Some(mut path)) => {
+                    if path.extension().is_none() {
+                        path.set_extension(PROJECT_EXTENSION);
+                    }
+                    let saved = self.write_project_to_path(ctx, &path);
+                    let post = self.pending_post_save.take();
+                    if saved && let Some(action) = post {
+                        self.execute_post_save(ctx, action);
+                    }
+                }
+                FileDialogResult::SaveProject(None) => {
+                    self.pending_post_save = None;
+                }
                 FileDialogResult::ExportOutputDir(Some(dir)) => {
                     self.apply_export_output_dir(dir);
                 }
@@ -924,15 +1003,11 @@ impl VmaxCutApp {
     }
 
     fn sync_window_title(&mut self, ctx: &egui::Context) {
-        let desired = if let Some(p) = &self.current_video_path {
-            let name = p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Source Video");
-            format!("{name} — VMAX Cut {}", crate::config::APP_VERSION)
-        } else {
-            format!("VMAX Cut {}", crate::config::APP_VERSION)
-        };
+        let desired = format_window_title(
+            self.session.current_project_path(),
+            self.current_video_path.as_deref(),
+            self.session.is_dirty(),
+        );
         if desired != self.last_window_title {
             self.last_window_title = desired.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired));
@@ -979,19 +1054,29 @@ impl VmaxCutApp {
     }
 
     fn open_path(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.eq_ignore_ascii_case("json"))
-            == Some(true)
-        {
+        if is_project_file_path(&path) {
             self.load_project(ctx, &path);
             return;
         }
         self.load_video(ctx, path, true);
     }
 
-    fn load_video(&mut self, ctx: &egui::Context, path: PathBuf, reset_segments: bool) {
+    fn load_video(&mut self, ctx: &egui::Context, path: PathBuf, mut reset_segments: bool) {
+        let mut auto_loaded_sibling: Option<PathBuf> = None;
+        if reset_segments
+            && let Some(sibling) = sibling_project_path_for_video(&path)
+            && sibling.is_file()
+            && let Ok(loaded) = self
+                .session
+                .load_project_from_file_with_extras(&sibling, 30.0)
+        {
+            self.pending_project_extras = Some(loaded.extras);
+            reset_segments = false;
+            auto_loaded_sibling = Some(sibling);
+        } else if reset_segments {
+            self.pending_project_extras = None;
+        }
+
         self.source_bytes = std::fs::metadata(&path).ok().map(|m| m.len());
         self.current_video_path = Some(path.clone());
         self.media = None;
@@ -1022,17 +1107,30 @@ impl VmaxCutApp {
         self.demo_frame = None;
         self.timeline.reset_zoom();
         self.session.reset_for_new_media(reset_segments);
+        self.last_persisted_revision = self.session.edit_revision();
+        self.last_edit_seen_revision = self.last_persisted_revision;
+        self.last_edit_seen_at = None;
         if let Some(renderer) = &self.gl_renderer
             && let Ok(guard) = renderer.lock()
         {
             guard.invalidate();
         }
-        self.set_status_toast(format!("Loading {}...", path.display()));
+        if let Some(sibling) = &auto_loaded_sibling {
+            let name = sibling
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("project");
+            self.set_status_toast(format!("Loaded project {name}"));
+        } else {
+            self.set_status_toast(format!("Loading {}...", path.display()));
+        }
         self.sync_window_title(ctx);
 
         let load_err = self.mpv.as_mut().and_then(|mpv| mpv.load_file(&path).err());
         if let Some(e) = load_err {
             self.set_status_toast(e);
+        } else if let Some(sibling) = &auto_loaded_sibling {
+            self.record_recent_file(sibling);
         } else if reset_segments {
             self.record_recent_file(&path);
         }
@@ -1042,12 +1140,14 @@ impl VmaxCutApp {
 
     fn load_project(&mut self, ctx: &egui::Context, path: &Path) {
         let fps = self.media.as_ref().map(|m| m.avg_fps).unwrap_or(30.0);
-        match self.session.load_project_from_file(path, fps) {
-            Ok((video_path, video_exists)) => {
-                let resolved = if video_exists {
-                    video_path
+        match self.session.load_project_from_file_with_extras(path, fps) {
+            Ok(loaded) => {
+                self.pending_project_extras = Some(loaded.extras);
+                let resolved = if loaded.video_exists {
+                    loaded.video_path
                 } else {
-                    let missing_name = video_path
+                    let missing_name = loaded
+                        .video_path
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("source video");
@@ -1059,12 +1159,13 @@ impl VmaxCutApp {
                         None => {
                             self.set_status_toast(format!(
                                 "Loaded segments, but source video was not found: {}",
-                                video_path.display()
+                                loaded.video_path.display()
                             ));
                             return;
                         }
                     }
                 };
+                clear_recovery_file();
                 self.load_video(ctx, resolved, false);
                 self.record_recent_file(path);
                 self.set_status_toast(format!("Loaded project {}", path.display()));
@@ -1073,33 +1174,169 @@ impl VmaxCutApp {
         }
     }
 
-    /// Save the active project. Returns `true` only when the project file was actually written,
-    /// so "Save & continue" never closes or discards edits if the user cancels or disk write fails.
-    fn save_project(&mut self) -> bool {
+    fn build_project_extras(&self) -> ProjectExtras {
+        ProjectExtras {
+            media_duration_sec: self.media.as_ref().map(|m| m.duration),
+            editor_state: Some(ProjectEditorState {
+                playhead_sec: self.playback.time_pos,
+                snap_to_keyframes: self.export_modal.snap_to_keyframes,
+                selected_audio_track: self.selected_audio_track,
+                selected_sub_track: self.selected_sub_track,
+            }),
+            export_settings: Some(self.export_modal.to_project_export_state()),
+            recovery_source_project: None,
+        }
+    }
+
+    fn write_project_to_path(&mut self, ctx: &egui::Context, path: &Path) -> bool {
         let Some(video_path) = self.current_video_path.clone() else {
             return false;
         };
-        let target = self
+        let extras = self.build_project_extras();
+        match self
             .session
-            .current_project_path()
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                rfd::FileDialog::new()
-                    .add_filter("VMAX Project", &["json"])
-                    .set_file_name("project.json")
-                    .save_file()
-            });
-        let Some(path) = target else {
-            return false;
-        };
-        match self.session.save_project_to_file(&path, &video_path) {
+            .save_project_to_file_with_extras(path, &video_path, &extras)
+        {
             Ok(()) => {
+                clear_recovery_file();
+                let rev = self.session.edit_revision();
+                self.last_persisted_revision = rev;
+                self.last_edit_seen_revision = rev;
+                self.last_edit_seen_at = None;
+                self.record_recent_file(path);
+                self.sync_window_title(ctx);
                 self.set_status_toast(format!("Saved {}", path.display()));
                 true
             }
             Err(e) => {
                 self.set_status_toast(e);
                 false
+            }
+        }
+    }
+
+    fn execute_post_save(&mut self, ctx: &egui::Context, action: PendingPostSave) {
+        match action {
+            PendingPostSave::OpenPath(next_path) => self.open_path(ctx, next_path),
+            PendingPostSave::InstallUpdate(installer_path) => {
+                self.launch_update_installer_and_exit(ctx, &installer_path);
+            }
+            PendingPostSave::CloseWindow => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Save the active project (or open the non-blocking Save / Save As dialog).
+    /// When `post_save` is provided, chains the pending action only after the write succeeds.
+    fn request_save_project(
+        &mut self,
+        ctx: &egui::Context,
+        force_save_as: bool,
+        post_save: Option<PendingPostSave>,
+    ) {
+        let Some(video_path) = self.current_video_path.clone() else {
+            return;
+        };
+        if !force_save_as {
+            let direct_target = self
+                .session
+                .current_project_path()
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    self.settings
+                        .auto_save_project
+                        .then(|| sibling_project_path_for_video(&video_path))
+                        .flatten()
+                });
+            if let Some(path) = direct_target {
+                if self.write_project_to_path(ctx, &path)
+                    && let Some(action) = post_save
+                {
+                    self.execute_post_save(ctx, action);
+                }
+                return;
+            }
+        }
+
+        let (default_dir, default_name) = default_project_save_target(
+            &video_path,
+            self.session.current_project_path(),
+            force_save_as,
+        );
+        self.pending_post_save = post_save;
+        self.spawn_file_dialog(ctx, move || {
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(if force_save_as {
+                    "Save project as"
+                } else {
+                    "Save project"
+                })
+                .add_filter("VMAX Cut Project", &[PROJECT_EXTENSION])
+                .add_filter("Legacy JSON Project", &["json"])
+                .set_file_name(&default_name);
+            if let Some(dir) = default_dir.filter(|d| d.is_dir()) {
+                dlg = dlg.set_directory(dir);
+            }
+            FileDialogResult::SaveProject(dlg.save_file())
+        });
+    }
+
+    fn tick_autosave_and_recovery(&mut self, ctx: &egui::Context) {
+        if self.demo_frame.is_some() || self.recovery_modal_open {
+            return;
+        }
+        let Some(video_path) = self.current_video_path.clone() else {
+            return;
+        };
+        let rev = self.session.edit_revision();
+        if !self.session.is_dirty() {
+            self.last_edit_seen_revision = rev;
+            self.last_edit_seen_at = None;
+            return;
+        }
+        if rev != self.last_edit_seen_revision {
+            self.last_edit_seen_revision = rev;
+            self.last_edit_seen_at = Some(Instant::now());
+            ctx.request_repaint_after(Duration::from_secs(2));
+            return;
+        }
+        if self.timeline.is_dragging() || self.last_persisted_revision == rev {
+            return;
+        }
+        let Some(edited_at) = self.last_edit_seen_at else {
+            return;
+        };
+        let elapsed = edited_at.elapsed();
+        if elapsed < Duration::from_secs(2) {
+            ctx.request_repaint_after(Duration::from_secs(2).saturating_sub(elapsed));
+            return;
+        }
+
+        if self.settings.auto_save_project {
+            let target = self
+                .session
+                .current_project_path()
+                .map(Path::to_path_buf)
+                .or_else(|| sibling_project_path_for_video(&video_path));
+            if let Some(path) = target
+                && self.write_project_to_path(ctx, &path)
+            {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("project");
+                self.set_status_toast(format!("Auto-saved {name}"));
+            }
+        } else {
+            let extras = self.build_project_extras();
+            if self
+                .session
+                .save_recovery_snapshot(&recovery_file_path(), &video_path, &extras)
+                .is_ok()
+            {
+                self.last_persisted_revision = rev;
             }
         }
     }
@@ -1121,19 +1358,72 @@ impl VmaxCutApp {
                         .map(|t| t.track_id as i64);
                     self.export_modal =
                         ExportModalState::from_defaults(&self.settings, Some(&info));
+                    let restored_extras = self.pending_project_extras.take();
+                    if let Some(extras) = &restored_extras {
+                        if let Some(exp) = &extras.export_settings {
+                            self.export_modal
+                                .apply_project_export_state(exp, Some(&info));
+                        }
+                        if let Some(ed) = &extras.editor_state {
+                            if let Some(aid) = ed.selected_audio_track
+                                && info
+                                    .tracks
+                                    .iter()
+                                    .any(|t| t.codec_type == "audio" && t.track_id as i64 == aid)
+                            {
+                                self.selected_audio_track = Some(aid);
+                                if let Some(mpv) = &self.mpv {
+                                    mpv.set_track("aid", Some(aid));
+                                }
+                            }
+                            if let Some(sid) = ed.selected_sub_track
+                                && info
+                                    .tracks
+                                    .iter()
+                                    .any(|t| t.codec_type == "subtitle" && t.track_id as i64 == sid)
+                            {
+                                self.selected_sub_track = Some(sid);
+                                if let Some(mpv) = &self.mpv {
+                                    mpv.set_track("sid", Some(sid));
+                                }
+                            }
+                            self.export_modal.snap_to_keyframes = ed.snap_to_keyframes;
+                            if self.export_modal.video_mode == ExportMode::Copy {
+                                self.settings.snap_keyframes = ed.snap_to_keyframes;
+                            }
+                            if ed.playhead_sec.is_finite() && ed.playhead_sec > 0.0 {
+                                let target_t = clamp_time(ed.playhead_sec, info.duration);
+                                if let Some(mpv) = self.mpv.as_mut() {
+                                    mpv.seek_exact(target_t);
+                                }
+                                self.timeline.ensure_time_visible(target_t, info.duration);
+                            }
+                        }
+                    }
                     self.session.resolve_pending_v1_fps(info.avg_fps);
                     self.session.set_media_fps(info.avg_fps);
                     if !info.keyframes.is_empty() {
                         self.keyframe_index.replace(info.keyframes.clone());
                     }
                     self.timeline.init_detail_zoom(info.duration);
+                    let duration_mismatch = restored_extras
+                        .as_ref()
+                        .and_then(|e| e.media_duration_sec)
+                        .filter(|d| *d > 0.0 && (*d - info.duration).abs() > 2.0);
                     self.media = Some(info);
                     let ch_noun = if ch_count == 1 { "chapter" } else { "chapters" };
-                    self.set_status_toast(if ch_count > 0 {
-                        format!("Opened instantly ({ch_count} {ch_noun})")
+                    if let Some(expected_dur) = duration_mismatch {
+                        let actual_dur = self.duration();
+                        self.set_status_toast(format!(
+                            "Opened with duration mismatch ({expected_dur:.1}s saved vs {actual_dur:.1}s)"
+                        ));
                     } else {
-                        "Opened instantly".to_string()
-                    });
+                        self.set_status_toast(if ch_count > 0 {
+                            format!("Opened instantly ({ch_count} {ch_noun})")
+                        } else {
+                            "Opened instantly".to_string()
+                        });
+                    }
                 }
                 CoordinatorEvent::ProbeFailed(e) => {
                     self.set_status_toast(format!("Could not read video header: {e}"));
@@ -1611,12 +1901,54 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::OpenFile => {
-                self.spawn_file_dialog(ctx, || {
-                    FileDialogResult::OpenFile(rfd::FileDialog::new().pick_file())
+                let start_dir = self
+                    .session
+                    .current_project_path()
+                    .and_then(|p| p.parent())
+                    .or_else(|| self.current_video_path.as_deref().and_then(|p| p.parent()))
+                    .filter(|d| d.is_dir())
+                    .map(Path::to_path_buf);
+                self.spawn_file_dialog(ctx, move || {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title("Open video or project")
+                        .add_filter(
+                            "Videos & VMAX Projects",
+                            &[
+                                "mp4",
+                                "mkv",
+                                "mov",
+                                "webm",
+                                "avi",
+                                "ts",
+                                "m2ts",
+                                "mts",
+                                "m4v",
+                                "flv",
+                                "wmv",
+                                PROJECT_EXTENSION,
+                                "json",
+                            ],
+                        )
+                        .add_filter("VMAX Cut Projects", &[PROJECT_EXTENSION, "json"])
+                        .add_filter(
+                            "Video Files",
+                            &[
+                                "mp4", "mkv", "mov", "webm", "avi", "ts", "m2ts", "mts", "m4v",
+                                "flv", "wmv",
+                            ],
+                        )
+                        .add_filter("All Files", &["*"]);
+                    if let Some(dir) = start_dir {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    FileDialogResult::OpenFile(dlg.pick_file())
                 });
             }
             ShortcutAction::SaveProject => {
-                let _ = self.save_project();
+                self.request_save_project(ctx, false, None);
+            }
+            ShortcutAction::SaveProjectAs => {
+                self.request_save_project(ctx, true, None);
             }
             ShortcutAction::OpenExport => {
                 if self.media.is_some() {
@@ -2048,6 +2380,8 @@ impl VmaxCutApp {
         self.progress_modal.open = false;
         self.about_open = false;
         self.confirm_close_open = false;
+        self.recovery_modal_open = false;
+        self.recovery_candidate = None;
         self.trim_focus_pinned = false;
         self.trim_focus_auto = false;
         self.active_trim_target = None;
@@ -2202,11 +2536,15 @@ impl VmaxCutApp {
             || self.update_modal.open
             || self.about_open
             || self.confirm_close_open
+            || self.recovery_modal_open
     }
 }
 
 impl eframe::App for VmaxCutApp {
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        if !self.session.is_dirty() || self.allow_close {
+            clear_recovery_file();
+        }
         self.coordinator.cancel_all();
         if let (Some(renderer), Some(gl)) = (&self.gl_renderer, gl)
             && let Ok(mut guard) = renderer.lock()
@@ -2260,6 +2598,8 @@ impl eframe::App for VmaxCutApp {
 
         self.drain_file_dialogs(ctx);
         self.drain_update_events();
+        self.tick_autosave_and_recovery(ctx);
+        self.sync_window_title(ctx);
 
         // Drag-and-drop source video or project JSON
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -2282,6 +2622,11 @@ impl eframe::App for VmaxCutApp {
                     self.scene_detect_modal.open = false;
                     self.about_open = false;
                     self.confirm_close_open = false;
+                    if self.recovery_modal_open {
+                        self.recovery_modal_open = false;
+                        self.recovery_candidate = None;
+                        clear_recovery_file();
+                    }
                     self.pending_open_path = None;
                     self.pending_update_installer = None;
                     if !self.progress_modal.running {
@@ -2334,6 +2679,12 @@ impl eframe::App for VmaxCutApp {
             ctx,
             &TopBarView {
                 has_media,
+                is_dirty: self.session.is_dirty(),
+                project_name: self
+                    .session
+                    .current_project_path()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str()),
                 can_export,
                 cut_mode: self.session.cut_mode(),
                 checked_export_count,
@@ -3038,18 +3389,17 @@ impl eframe::App for VmaxCutApp {
         };
         match show_unsaved_changes_dialog(ctx, &mut self.confirm_close_open, pending_label) {
             UnsavedChangesOutcome::SaveAndClose => {
-                if self.save_project() {
-                    if let Some(next_path) = self.pending_open_path.take() {
-                        self.open_path(ctx, next_path);
-                    } else if let Some(installer_path) = self.pending_update_installer.take() {
-                        self.launch_update_installer_and_exit(ctx, &installer_path);
-                    } else {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+                let post = if let Some(next_path) = self.pending_open_path.take() {
+                    PendingPostSave::OpenPath(next_path)
+                } else if let Some(installer_path) = self.pending_update_installer.take() {
+                    PendingPostSave::InstallUpdate(installer_path)
+                } else {
+                    PendingPostSave::CloseWindow
+                };
+                self.request_save_project(ctx, false, Some(post));
             }
             UnsavedChangesOutcome::DiscardAndClose => {
+                clear_recovery_file();
                 if let Some(next_path) = self.pending_open_path.take() {
                     self.open_path(ctx, next_path);
                 } else if let Some(installer_path) = self.pending_update_installer.take() {
@@ -3064,6 +3414,65 @@ impl eframe::App for VmaxCutApp {
                 self.pending_update_installer = None;
             }
             UnsavedChangesOutcome::None => {}
+        }
+
+        let (rec_video_name, rec_seg_count) = self
+            .recovery_candidate
+            .as_ref()
+            .map(|(_, loaded)| {
+                let name = loaded
+                    .video_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("source video")
+                    .to_string();
+                (name, loaded.segments.len())
+            })
+            .unwrap_or_else(|| ("source video".to_string(), 0));
+        match show_recovery_dialog(
+            ctx,
+            &mut self.recovery_modal_open,
+            &rec_video_name,
+            rec_seg_count,
+        ) {
+            RecoveryOutcome::Restore => {
+                if let Some((rec_path, _)) = self.recovery_candidate.take() {
+                    match self.session.load_recovery_snapshot(&rec_path, 30.0) {
+                        Ok(loaded) => {
+                            self.pending_project_extras = Some(loaded.extras);
+                            let resolved = if loaded.video_exists {
+                                Some(loaded.video_path)
+                            } else {
+                                let missing_name = loaded
+                                    .video_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("source video");
+                                rfd::FileDialog::new()
+                                    .set_title(format!("Locate missing video: {missing_name}"))
+                                    .pick_file()
+                            };
+                            if let Some(video_path) = resolved {
+                                self.load_video(ctx, video_path, false);
+                                self.set_status_toast("Restored unsaved editing session");
+                            } else {
+                                self.set_status_toast(
+                                    "Restored segments, but source video was not found",
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            clear_recovery_file();
+                            self.set_status_toast(e);
+                        }
+                    }
+                }
+            }
+            RecoveryOutcome::Discard => {
+                self.recovery_candidate = None;
+                clear_recovery_file();
+            }
+            RecoveryOutcome::None => {}
         }
     }
 }

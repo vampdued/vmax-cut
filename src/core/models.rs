@@ -1,6 +1,6 @@
 //! Pure-Rust domain models using exact `f64` PTS seconds (VFR-safe, never truncated integer frames).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -354,6 +354,84 @@ pub struct SegmentRecord {
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+pub const PROJECT_EXTENSION: &str = "vmaxcut";
+
+/// Return `true` when `path` has a VMAX Cut project extension (`.vmaxcut` or legacy `.json`).
+pub fn is_project_file_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case(PROJECT_EXTENSION) || ext.eq_ignore_ascii_case("json")
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProjectEditorState {
+    pub playhead_sec: f64,
+    pub snap_to_keyframes: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_audio_track: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_sub_track: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectExportState {
+    pub video_mode: ExportMode,
+    pub video_encoder: VideoEncoder,
+    pub crf: u8,
+    pub export_checked_only: bool,
+    pub merge: bool,
+    pub autocrop: bool,
+    pub snap_to_keyframes: bool,
+    pub output_template: String,
+    pub lang_priority: Vec<String>,
+    pub selected_track_ids: Vec<usize>,
+    pub container_format: ContainerFormat,
+    pub avoid_negative_ts: AvoidNegativeTs,
+    pub mov_faststart: bool,
+    pub preserve_metadata: bool,
+    pub preserve_chapters: bool,
+    pub segments_to_chapters: bool,
+    pub conflict_policy: ConflictPolicy,
+    pub audio_only: bool,
+}
+
+impl Default for ProjectExportState {
+    fn default() -> Self {
+        Self {
+            video_mode: ExportMode::Copy,
+            video_encoder: VideoEncoder::Libx264,
+            crf: 18,
+            export_checked_only: true,
+            merge: true,
+            autocrop: false,
+            snap_to_keyframes: true,
+            output_template: "{filename}_cut".to_string(),
+            lang_priority: Vec::new(),
+            selected_track_ids: Vec::new(),
+            container_format: ContainerFormat::KeepSource,
+            avoid_negative_ts: AvoidNegativeTs::MakeZero,
+            mov_faststart: true,
+            preserve_metadata: true,
+            preserve_chapters: true,
+            segments_to_chapters: false,
+            conflict_policy: ConflictPolicy::AutoRename,
+            audio_only: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProjectExtras {
+    pub media_duration_sec: Option<f64>,
+    pub editor_state: Option<ProjectEditorState>,
+    pub export_settings: Option<ProjectExportState>,
+    pub recovery_source_project: Option<PathBuf>,
 }
 
 /// Fully validated export job passed to `export_runner` (holds `Arc<MediaInfo>` to prevent double-probing).

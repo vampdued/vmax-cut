@@ -234,6 +234,10 @@ fn test_shortcuts_key_dispatch_and_modifier_combinations() {
         Some(ShortcutAction::SaveProject)
     );
     assert_eq!(
+        send_key(egui::Key::S, ctrl_shift),
+        Some(ShortcutAction::SaveProjectAs)
+    );
+    assert_eq!(
         send_key(egui::Key::E, ctrl),
         Some(ShortcutAction::OpenExport)
     );
@@ -348,6 +352,8 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
             c,
             &TopBarView {
                 has_media: true,
+                is_dirty: true,
+                project_name: Some("clip.vmaxcut"),
                 can_export: true,
                 cut_mode: CutMode::Keep,
                 checked_export_count: 2,
@@ -1507,4 +1513,164 @@ fn test_headless_update_dialog_zero_shift_across_phases() {
         });
         assert!(!out.shapes.is_empty());
     }
+}
+
+#[test]
+fn test_vmaxcut_v3_roundtrip_validation_and_save_defaults() {
+    use std::path::{Path, PathBuf};
+    use vmax_cut::config::AppSettings;
+    use vmax_cut::core::models::{
+        ContainerFormat, ExportMode, ProjectEditorState, ProjectExportState, ProjectExtras,
+        VideoEncoder, is_project_file_path,
+    };
+    use vmax_cut::core::segment_store::{
+        SegmentStore, default_project_save_target, sibling_project_path_for_video,
+    };
+
+    assert!(is_project_file_path(Path::new("demo.vmaxcut")));
+    assert!(is_project_file_path(Path::new("legacy.JSON")));
+    assert!(!is_project_file_path(Path::new("video.mp4")));
+
+    // Default Save target points to source video's folder and <video_stem>.vmaxcut
+    let video = Path::new("D:/Videos/Flow/holiday_vlog.mp4");
+    let (dir, fname) = default_project_save_target(video, None, false);
+    assert_eq!(dir.as_deref(), Some(Path::new("D:/Videos/Flow")));
+    assert_eq!(fname, "holiday_vlog.vmaxcut");
+    assert_eq!(
+        sibling_project_path_for_video(video),
+        Some(PathBuf::from("D:/Videos/Flow/holiday_vlog.vmaxcut"))
+    );
+
+    // Save As uses existing project's folder & stem
+    let existing = Path::new("D:/Projects/custom_cut.json");
+    let (as_dir, as_name) = default_project_save_target(video, Some(existing), true);
+    assert_eq!(as_dir.as_deref(), Some(Path::new("D:/Projects")));
+    assert_eq!(as_name, "custom_cut.vmaxcut");
+
+    // Full v3 roundtrip with editor_state and export_settings
+    let tmp = tempfile::TempDir::new().unwrap();
+    let vid_file = tmp.path().join("sample.mp4");
+    std::fs::write(&vid_file, b"video").unwrap();
+    let proj_file = tmp.path().join("sample.vmaxcut");
+
+    let mut store = SegmentStore::new();
+    store
+        .add(Segment::new(2.0, 8.5, "#2F5BFF", "Intro"), None)
+        .unwrap();
+    store.cut_mode = CutMode::Cut;
+
+    let extras = ProjectExtras {
+        media_duration_sec: Some(45.0),
+        editor_state: Some(ProjectEditorState {
+            playhead_sec: 12.25,
+            snap_to_keyframes: false,
+            selected_audio_track: Some(2),
+            selected_sub_track: Some(1),
+        }),
+        export_settings: Some(ProjectExportState {
+            video_mode: ExportMode::SmartCut,
+            video_encoder: VideoEncoder::H264Nvenc,
+            crf: 19,
+            container_format: ContainerFormat::Mkv,
+            selected_track_ids: vec![1, 3],
+            ..ProjectExportState::default()
+        }),
+        recovery_source_project: None,
+    };
+    store
+        .save_project_json_with_extras(&proj_file, &vid_file, &extras)
+        .unwrap();
+
+    let loaded = SegmentStore::load_project_json(&proj_file, 30.0).unwrap();
+    assert!(loaded.video_exists);
+    assert_eq!(loaded.cut_mode, CutMode::Cut);
+    assert_eq!(loaded.segments.len(), 1);
+    let ed = loaded.extras.editor_state.unwrap();
+    assert!((ed.playhead_sec - 12.25).abs() < 1e-6);
+    assert!(!ed.snap_to_keyframes);
+    assert_eq!(ed.selected_audio_track, Some(2));
+    assert_eq!(ed.selected_sub_track, Some(1));
+    let exp = loaded.extras.export_settings.unwrap();
+    assert_eq!(exp.video_mode, ExportMode::SmartCut);
+    assert_eq!(exp.video_encoder, VideoEncoder::H264Nvenc);
+    assert_eq!(exp.crf, 19);
+    assert_eq!(exp.container_format, ContainerFormat::Mkv);
+    assert_eq!(exp.selected_track_ids, vec![1, 3]);
+
+    // Rejects non-VMAX JSON and future schema versions
+    let bad_app = tmp.path().join("other.json");
+    std::fs::write(&bad_app, r#"{"app":"OtherApp","video_path":"x.mp4"}"#).unwrap();
+    assert!(SegmentStore::load_project_json(&bad_app, 30.0).is_err());
+
+    let missing_video = tmp.path().join("settings.json");
+    std::fs::write(&missing_video, r#"{"schema_version":1,"default_crf":18}"#).unwrap();
+    assert!(SegmentStore::load_project_json(&missing_video, 30.0).is_err());
+
+    let future_schema = tmp.path().join("future.vmaxcut");
+    std::fs::write(
+        &future_schema,
+        r#"{"schema_version":999,"app":"VMAX Cut","video_path":"x.mp4"}"#,
+    )
+    .unwrap();
+    assert!(SegmentStore::load_project_json(&future_schema, 30.0).is_err());
+
+    // AppSettings::auto_save_project defaults to false and roundtrips
+    let defaults = AppSettings::default();
+    assert!(!defaults.auto_save_project);
+    let parsed: AppSettings = serde_json::from_str(r#"{"auto_save_project":true}"#).unwrap();
+    assert!(parsed.auto_save_project);
+}
+
+#[test]
+fn test_crash_recovery_snapshot_and_window_title() {
+    use std::path::Path;
+    use vmax_cut::core::models::ProjectExtras;
+    use vmax_cut::core::session::EditingSession;
+    use vmax_cut::ui::app::format_window_title;
+    use vmax_cut::ui::dialogs::{RecoveryOutcome, show_recovery_dialog};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let vid = tmp.path().join("clip.mp4");
+    std::fs::write(&vid, b"video").unwrap();
+    let orig_proj = tmp.path().join("clip.vmaxcut");
+    let rec_file = tmp.path().join("autosave.vmaxcut");
+
+    let mut session = EditingSession::new();
+    session.mark_in(1.0, 30.0, false, &[]);
+    session.mark_out(5.0, 30.0).unwrap();
+    session.save_project_to_file(&orig_proj, &vid).unwrap();
+    assert!(!session.is_dirty());
+
+    // Subsequent unsaved edit written as crash-recovery snapshot keeps session dirty
+    session.mark_in(7.0, 30.0, false, &[]);
+    session.mark_out(10.0, 30.0).unwrap();
+    assert!(session.is_dirty());
+    let prev_rev = session.edit_revision();
+    session
+        .save_recovery_snapshot(&rec_file, &vid, &ProjectExtras::default())
+        .unwrap();
+    assert_eq!(session.edit_revision(), prev_rev);
+    assert!(session.is_dirty());
+
+    let mut restored = EditingSession::new();
+    let loaded = restored.load_recovery_snapshot(&rec_file, 30.0).unwrap();
+    assert_eq!(loaded.segments.len(), 2);
+    assert!(restored.is_dirty());
+    assert_eq!(restored.current_project_path(), Some(orig_proj.as_path()));
+
+    let clean_title = format_window_title(Some(Path::new("D:/clip.vmaxcut")), Some(&vid), false);
+    assert!(clean_title.starts_with("clip.vmaxcut"));
+    assert!(!clean_title.starts_with('\u{2022}'));
+
+    let dirty_title = format_window_title(None, Some(&vid), true);
+    assert!(dirty_title.starts_with("\u{2022} clip.mp4"));
+
+    // Headless render of recovery modal
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let mut open = true;
+    let _ = ctx.run(egui::RawInput::default(), |c| {
+        let out = show_recovery_dialog(c, &mut open, "clip.mp4", 2);
+        assert!(matches!(out, RecoveryOutcome::None));
+    });
 }

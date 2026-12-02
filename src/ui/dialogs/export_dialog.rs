@@ -6,7 +6,7 @@ use egui::{CornerRadius, Stroke, Vec2};
 use crate::config::AppSettings;
 use crate::core::models::{
     AvoidNegativeTs, ConflictPolicy, ContainerFormat, CutMode, ExportMode, MediaInfo,
-    OutputDirMode, Segment, VideoEncoder,
+    OutputDirMode, ProjectExportState, Segment, VideoEncoder,
 };
 use crate::core::timecode::format_timecode;
 use crate::engine::export_plan::{
@@ -125,6 +125,86 @@ impl ExportModalState {
         self.preserve_metadata = settings.preserve_metadata;
         self.preserve_chapters = settings.preserve_chapters;
         self.conflict_policy = settings.conflict_policy;
+    }
+
+    pub fn to_project_export_state(&self) -> ProjectExportState {
+        let mut selected_track_ids: Vec<usize> = self.selected_track_ids.iter().copied().collect();
+        selected_track_ids.sort_unstable();
+        let lang_priority: Vec<String> = self
+            .lang_order_csv
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        ProjectExportState {
+            video_mode: self.video_mode,
+            video_encoder: self.video_encoder,
+            crf: self.crf,
+            export_checked_only: self.export_checked_only,
+            merge: self.merge,
+            autocrop: self.autocrop,
+            snap_to_keyframes: self.snap_to_keyframes,
+            output_template: self.output_template.clone(),
+            lang_priority,
+            selected_track_ids,
+            container_format: self.container_format,
+            avoid_negative_ts: self.avoid_negative_ts,
+            mov_faststart: self.mov_faststart,
+            preserve_metadata: self.preserve_metadata,
+            preserve_chapters: self.preserve_chapters,
+            segments_to_chapters: self.segments_to_chapters,
+            conflict_policy: self.conflict_policy,
+            audio_only: self.audio_only,
+        }
+    }
+
+    pub fn apply_project_export_state(
+        &mut self,
+        state: &ProjectExportState,
+        media: Option<&MediaInfo>,
+    ) {
+        self.video_mode = state.video_mode;
+        self.video_encoder = state.video_encoder;
+        self.crf = state.crf.clamp(14, 28);
+        self.export_checked_only = state.export_checked_only;
+        self.merge = state.merge;
+        self.autocrop = state.autocrop;
+        self.snap_to_keyframes = state.snap_to_keyframes;
+        if !state.output_template.trim().is_empty() {
+            self.output_template = state.output_template.clone();
+        }
+        if !state.lang_priority.is_empty() {
+            self.lang_order_csv = state.lang_priority.join(",");
+        }
+        if !state.selected_track_ids.is_empty() {
+            if let Some(m) = media {
+                let valid: HashSet<usize> = m
+                    .tracks
+                    .iter()
+                    .filter(|t| matches!(t.codec_type.as_str(), "audio" | "subtitle"))
+                    .map(|t| t.stream_index)
+                    .collect();
+                let filtered: HashSet<usize> = state
+                    .selected_track_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| valid.contains(id))
+                    .collect();
+                if !filtered.is_empty() {
+                    self.selected_track_ids = filtered;
+                }
+            } else {
+                self.selected_track_ids = state.selected_track_ids.iter().copied().collect();
+            }
+        }
+        self.container_format = state.container_format;
+        self.avoid_negative_ts = state.avoid_negative_ts;
+        self.mov_faststart = state.mov_faststart;
+        self.preserve_metadata = state.preserve_metadata;
+        self.preserve_chapters = state.preserve_chapters;
+        self.segments_to_chapters = state.segments_to_chapters;
+        self.conflict_policy = state.conflict_policy;
+        self.audio_only = state.audio_only;
     }
 }
 

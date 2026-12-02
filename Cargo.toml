@@ -27,7 +27,7 @@ len_without_is_empty = "allow"
 
 [package]
 name = "vmax-cut"
-version = "3.0.0-alpha.0.0.13"
+version = "3.0.0-alpha.0.0.14"
 edition = "2024"
 description = "VMAX Cut — Native, PTS-accurate segment video trimmer built with egui (glow), libmpv2, and FFmpeg."
 license = "MIT"

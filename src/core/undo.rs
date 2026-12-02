@@ -188,6 +188,7 @@ pub struct UndoStack {
     commands: Vec<UndoCommand>,
     cursor: usize,
     clean_cursor: Option<usize>,
+    revision: u64,
 }
 
 impl Default for UndoStack {
@@ -196,6 +197,7 @@ impl Default for UndoStack {
             commands: Vec::new(),
             cursor: 0,
             clean_cursor: Some(0),
+            revision: 0,
         }
     }
 }
@@ -220,6 +222,7 @@ impl UndoStack {
             self.clean_cursor = self.clean_cursor.and_then(|c| c.checked_sub(overflow));
         }
         self.cursor = self.commands.len();
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -237,6 +240,7 @@ impl UndoStack {
         }
         self.cursor -= 1;
         self.commands[self.cursor].undo(store)?;
+        self.revision = self.revision.wrapping_add(1);
         Ok(Some(self.commands[self.cursor].label().to_string()))
     }
 
@@ -247,6 +251,7 @@ impl UndoStack {
         self.commands[self.cursor].redo(store)?;
         let label = self.commands[self.cursor].label().to_string();
         self.cursor += 1;
+        self.revision = self.revision.wrapping_add(1);
         Ok(Some(label))
     }
 
@@ -254,8 +259,17 @@ impl UndoStack {
         self.clean_cursor = Some(self.cursor);
     }
 
+    /// Force the stack dirty (e.g. after restoring an unsaved crash-recovery snapshot).
+    pub fn mark_dirty(&mut self) {
+        self.clean_cursor = None;
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.clean_cursor != Some(self.cursor)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn clear(&mut self) {

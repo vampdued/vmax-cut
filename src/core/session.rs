@@ -7,8 +7,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::core::models::{ChapterInfo, CutMode, Segment, SegmentRecord};
-use crate::core::segment_store::{MIN_SEGMENT_DURATION, SegmentStore};
+use crate::core::models::{ChapterInfo, CutMode, ProjectExtras, Segment, SegmentRecord};
+use crate::core::segment_store::{LoadedProject, MIN_SEGMENT_DURATION, SegmentStore};
 
 const DURATION_EPSILON: f64 = 1e-6;
 use crate::core::timecode::{
@@ -77,6 +77,10 @@ impl EditingSession {
 
     pub fn is_dirty(&self) -> bool {
         self.undo.is_dirty()
+    }
+
+    pub fn edit_revision(&self) -> u64 {
+        self.undo.revision()
     }
 
     pub fn set_cut_mode(&mut self, mode: CutMode) {
@@ -314,24 +318,56 @@ impl EditingSession {
         )
     }
 
-    /// Load a VMAX Cut JSON project file, replacing segments and returning `(video_path, video_exists)`.
+    /// Load a VMAX Cut `.vmaxcut` or legacy `.json` project file, returning the full
+    /// `LoadedProject` (resolved video path, v3 editor/export extras, and legacy v1 metadata).
+    pub fn load_project_from_file_with_extras(
+        &mut self,
+        path: &Path,
+        fallback_fps: f64,
+    ) -> Result<LoadedProject, String> {
+        let loaded = SegmentStore::load_project_json(path, fallback_fps)?;
+        self.current_project_path = Some(path.to_path_buf());
+        self.pending_v1_records = loaded.v1_frame_records.clone();
+        self.pending_in = None;
+        self.playback_queue.clear();
+        self.store.cut_mode = loaded.cut_mode;
+        self.store.replace_all(loaded.segments.clone());
+        self.undo.clear();
+        self.undo.mark_clean();
+        self.selected_uids.clear();
+        self.selection_anchor_uid = None;
+        Ok(loaded)
+    }
+
+    /// Load a VMAX Cut project file, replacing segments and returning `(video_path, video_exists)`.
     pub fn load_project_from_file(
         &mut self,
         path: &Path,
         fallback_fps: f64,
     ) -> Result<(PathBuf, bool), String> {
-        let loaded = SegmentStore::load_project_json(path, fallback_fps)?;
-        self.current_project_path = Some(path.to_path_buf());
-        self.pending_v1_records = loaded.v1_frame_records;
+        let loaded = self.load_project_from_file_with_extras(path, fallback_fps)?;
+        Ok((loaded.video_path, loaded.video_exists))
+    }
+
+    /// Restore an uncleaned crash-recovery snapshot, keeping the session dirty and pointing
+    /// `current_project_path` back to any previously saved project path.
+    pub fn load_recovery_snapshot(
+        &mut self,
+        recovery_path: &Path,
+        fallback_fps: f64,
+    ) -> Result<LoadedProject, String> {
+        let loaded = SegmentStore::load_project_json(recovery_path, fallback_fps)?;
+        self.current_project_path = loaded.extras.recovery_source_project.clone();
+        self.pending_v1_records = loaded.v1_frame_records.clone();
         self.pending_in = None;
         self.playback_queue.clear();
         self.store.cut_mode = loaded.cut_mode;
-        self.store.replace_all(loaded.segments);
+        self.store.replace_all(loaded.segments.clone());
         self.undo.clear();
-        self.undo.mark_clean();
+        self.undo.mark_dirty();
         self.selected_uids.clear();
         self.selection_anchor_uid = None;
-        Ok((loaded.video_path, loaded.video_exists))
+        Ok(loaded)
     }
 
     /// Recompute timestamps for cold-loaded legacy v1 frame-based projects once `ffprobe` returns
@@ -358,12 +394,36 @@ impl EditingSession {
         false
     }
 
-    /// Save the current project JSON and mark the undo stack clean.
-    pub fn save_project_to_file(&mut self, path: &Path, video_path: &Path) -> Result<(), String> {
-        self.store.save_project_json(path, video_path)?;
+    /// Save the current project file with full v3 extras and mark the undo stack clean.
+    pub fn save_project_to_file_with_extras(
+        &mut self,
+        path: &Path,
+        video_path: &Path,
+        extras: &ProjectExtras,
+    ) -> Result<(), String> {
+        self.store
+            .save_project_json_with_extras(path, video_path, extras)?;
         self.current_project_path = Some(path.to_path_buf());
         self.undo.mark_clean();
         Ok(())
+    }
+
+    /// Save the current project JSON and mark the undo stack clean.
+    pub fn save_project_to_file(&mut self, path: &Path, video_path: &Path) -> Result<(), String> {
+        self.save_project_to_file_with_extras(path, video_path, &ProjectExtras::default())
+    }
+
+    /// Write a crash-recovery snapshot without altering `current_project_path` or clean state.
+    pub fn save_recovery_snapshot(
+        &self,
+        recovery_path: &Path,
+        video_path: &Path,
+        extras: &ProjectExtras,
+    ) -> Result<(), String> {
+        let mut recovery_extras = extras.clone();
+        recovery_extras.recovery_source_project = self.current_project_path.clone();
+        self.store
+            .save_project_json_with_extras(recovery_path, video_path, &recovery_extras)
     }
 
     /// Import container chapters as named Segments via one undoable batch command,

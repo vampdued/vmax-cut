@@ -54,12 +54,14 @@ OutputBaseFilename={#OutputBaseFilename}
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "assocproject"; Description: "Associate .vmaxcut project files with VMAX Cut"; GroupDescription: "Windows Explorer integration:"
 Name: "openwithvideo"; Description: "Register ""Open with VMAX Cut"" for video files (.mp4, .mkv, .mov, .webm, .avi, .ts)"; GroupDescription: "Windows Explorer integration:"; Flags: unchecked
 
 [Files]
@@ -74,6 +76,10 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\.vmaxcut"; ValueType: string; ValueName: ""; ValueData: "VMAXCut.Project"; Flags: uninsdeletevalue; Tasks: assocproject
+Root: HKCU; Subkey: "Software\Classes\VMAXCut.Project"; ValueType: string; ValueName: ""; ValueData: "VMAX Cut Project"; Flags: uninsdeletekey; Tasks: assocproject
+Root: HKCU; Subkey: "Software\Classes\VMAXCut.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assocproject
+Root: HKCU; Subkey: "Software\Classes\VMAXCut.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assocproject
 Root: HKCU; Subkey: "Software\Classes\Applications\vmax-cut.exe"; Flags: uninsdeletekey; Tasks: openwithvideo
 Root: HKCU; Subkey: "Software\Classes\Applications\vmax-cut.exe\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: openwithvideo
 Root: HKCU; Subkey: "Software\Classes\Applications\vmax-cut.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: openwithvideo

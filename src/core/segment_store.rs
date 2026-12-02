@@ -3,11 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::PROJECT_SCHEMA_VERSION;
-use crate::core::models::{CutMode, Segment, SegmentRecord};
+use crate::config::{APP_VERSION, PROJECT_SCHEMA_VERSION};
+use crate::core::models::{
+    CutMode, PROJECT_EXTENSION, ProjectEditorState, ProjectExportState, ProjectExtras, Segment,
+    SegmentRecord,
+};
 use crate::core::timecode::clamp_time;
 
 /// High-contrast, VMAX-harmonized segment accent cycle.
@@ -49,19 +53,32 @@ fn split_numeric_suffix(name: &str) -> (&str, Option<usize>) {
 struct ProjectFile {
     #[serde(default = "default_schema_version")]
     schema_version: u32,
-    #[serde(default = "default_app_name")]
+    #[serde(default)]
     app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_at_unix: Option<u64>,
+    #[serde(default)]
     video_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     video_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_duration_sec: Option<f64>,
     #[serde(default)]
     cut_mode: CutMode,
     #[serde(default)]
     segments: Vec<SegmentRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editor_state: Option<ProjectEditorState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    export_settings: Option<ProjectExportState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_source_project: Option<String>,
 }
 
-/// Result of loading a `.json` project file, including resolved video path, existence flag,
-/// and any legacy v1 frame-only records that need exact FPS recomputation after probing.
+/// Result of loading a `.vmaxcut` or legacy `.json` project file, including resolved video path,
+/// existence flag, v3 editor/export state extras, and legacy v1 frame-only records.
 #[derive(Debug, Clone)]
 pub struct LoadedProject {
     pub video_path: PathBuf,
@@ -69,6 +86,42 @@ pub struct LoadedProject {
     pub cut_mode: CutMode,
     pub segments: Vec<Segment>,
     pub v1_frame_records: Option<Vec<SegmentRecord>>,
+    pub extras: ProjectExtras,
+}
+
+/// Compute the default directory and filename (`<stem>.vmaxcut`) for the Save / Save As dialog.
+pub fn default_project_save_target(
+    video_path: &Path,
+    current_project_path: Option<&Path>,
+    force_save_as: bool,
+) -> (Option<PathBuf>, String) {
+    let base_path = if force_save_as {
+        current_project_path.unwrap_or(video_path)
+    } else {
+        video_path
+    };
+    let dir = base_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    let stem = base_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project");
+    (dir, format!("{stem}.{PROJECT_EXTENSION}"))
+}
+
+/// Return the sibling `<video_stem>.vmaxcut` path next to `video_path`.
+pub fn sibling_project_path_for_video(video_path: &Path) -> Option<PathBuf> {
+    let stem = video_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let parent = video_path.parent().unwrap_or_else(|| Path::new(""));
+    Some(parent.join(format!("{stem}.{PROJECT_EXTENSION}")))
 }
 
 /// Compute a portable POSIX-style relative path from `base_dir` to `target` when both share
@@ -120,10 +173,6 @@ pub fn compute_relative_path(base_dir: &Path, target: &Path) -> Option<String> {
 
 fn default_schema_version() -> u32 {
     PROJECT_SCHEMA_VERSION
-}
-
-fn default_app_name() -> String {
-    "VMAX Cut".to_string()
 }
 
 #[derive(Debug, Default, Clone)]
@@ -473,17 +522,39 @@ impl SegmentStore {
     }
 
     pub fn save_project_json(&self, path: &Path, video_path: &Path) -> Result<(), String> {
+        self.save_project_json_with_extras(path, video_path, &ProjectExtras::default())
+    }
+
+    pub fn save_project_json_with_extras(
+        &self,
+        path: &Path,
+        video_path: &Path,
+        extras: &ProjectExtras,
+    ) -> Result<(), String> {
         let video_rel_path = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .and_then(|dir| compute_relative_path(dir, video_path));
+        let saved_at_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .ok();
         let payload = ProjectFile {
             schema_version: PROJECT_SCHEMA_VERSION,
             app: "VMAX Cut".to_string(),
+            app_version: Some(APP_VERSION.to_string()),
+            saved_at_unix,
             video_path: video_path.to_string_lossy().into_owned(),
             video_rel_path,
+            media_duration_sec: extras.media_duration_sec,
             cut_mode: self.cut_mode,
             segments: self.segments.iter().map(Segment::to_record).collect(),
+            editor_state: extras.editor_state.clone(),
+            export_settings: extras.export_settings.clone(),
+            recovery_source_project: extras
+                .recovery_source_project
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| format!("Failed to serialize project: {e}"))?;
@@ -493,8 +564,31 @@ impl SegmentStore {
 
     pub fn load_project_json(path: &Path, fallback_fps: f64) -> Result<LoadedProject, String> {
         let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read project: {e}"))?;
+        let trimmed = raw.trim_start_matches('\u{feff}');
         let parsed: ProjectFile =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid project JSON: {e}"))?;
+            serde_json::from_str(trimmed).map_err(|e| format!("Invalid project file: {e}"))?;
+
+        if parsed.schema_version == 0 || parsed.schema_version > PROJECT_SCHEMA_VERSION {
+            return Err(format!(
+                "This project requires a newer version of VMAX Cut (schema v{}, supported up to v{PROJECT_SCHEMA_VERSION}).",
+                parsed.schema_version
+            ));
+        }
+        if !parsed.app.trim().is_empty() && !parsed.app.trim().eq_ignore_ascii_case("VMAX Cut") {
+            return Err("Not a valid VMAX Cut project file.".to_string());
+        }
+        if parsed.video_path.trim().is_empty()
+            && parsed
+                .video_rel_path
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+        {
+            return Err(
+                "Not a valid VMAX Cut project file (missing source video path).".to_string(),
+            );
+        }
 
         let has_v1_frames = parsed
             .segments
@@ -531,6 +625,15 @@ impl SegmentStore {
                 Some(parsed.segments)
             } else {
                 None
+            },
+            extras: ProjectExtras {
+                media_duration_sec: parsed.media_duration_sec,
+                editor_state: parsed.editor_state,
+                export_settings: parsed.export_settings,
+                recovery_source_project: parsed
+                    .recovery_source_project
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from),
             },
         })
     }
