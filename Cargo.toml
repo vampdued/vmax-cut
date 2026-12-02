@@ -53,6 +53,9 @@ crossbeam-channel = "0.5"
 uuid = { version = "1", features = ["v4"] }
 open = "5"
 tempfile = "3"
+ureq = "2"
+sha2 = "0.10"
+semver = "1"
 
 [dev-dependencies]
 proptest = "1"

@@ -363,6 +363,7 @@ fn test_headless_egui_render_top_bar_sidebar_and_edit_dock_no_panic() {
                 playback_video_width: 1920,
                 playback_video_height: 1080,
                 recent_files: &[],
+                available_update_version: None,
             },
             &mut selected_tracks,
             &mut lang_csv,
@@ -756,6 +757,7 @@ fn test_ui_state_json_roundtrip_and_legacy_defaults() {
             "clips/alpha.mp4".to_string(),
             "D:/Archive/beta_project.json".to_string(),
         ],
+        ..UiState::default()
     };
     let json = serde_json::to_string_pretty(&original).unwrap();
     let decoded: UiState = serde_json::from_str(&json).unwrap();
@@ -767,6 +769,8 @@ fn test_ui_state_json_roundtrip_and_legacy_defaults() {
     let legacy: UiState = serde_json::from_str(legacy_json).unwrap();
     assert!(!legacy.sidebar_open);
     assert!(legacy.recent_files.is_empty());
+    assert_eq!(legacy.last_update_check_unix, 0);
+    assert!(legacy.skipped_update_version.is_empty());
 }
 
 #[test]
@@ -1452,4 +1456,55 @@ fn test_ux_audit_cut_mode_copy_labels_and_960x600_dock() {
         });
     });
     assert!(!out.shapes.is_empty());
+}
+
+#[test]
+fn test_headless_update_dialog_zero_shift_across_phases() {
+    use std::path::PathBuf;
+    use vmax_cut::engine::updater::{UpdateAsset, UpdateManifest};
+    use vmax_cut::ui::dialogs::{UpdateModalState, UpdatePhase, show_update_dialog};
+
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+
+    let manifest = UpdateManifest {
+        version: "3.0.1".to_string(),
+        published_at: "2026-12-02T12:00:00Z".to_string(),
+        release_url: "https://github.com/vampdued/vmax-cut/releases/tag/v3.0.1".to_string(),
+        notes: "Fixes and improvements".to_string(),
+        windows_x64_installer: Some(UpdateAsset {
+            url: "https://github.com/vampdued/vmax-cut/releases/download/v3.0.1/VMAXCut-v3.0.1-win64-setup.exe".to_string(),
+            sha256: "a".repeat(64),
+            size_bytes: 48_000_000,
+        }),
+        windows_x64_portable: None,
+    };
+
+    for phase in [
+        UpdatePhase::Checking,
+        UpdatePhase::UpToDate {
+            current: "3.0.0".to_string(),
+        },
+        UpdatePhase::Available(manifest.clone()),
+        UpdatePhase::Downloading {
+            manifest: manifest.clone(),
+            downloaded_bytes: 12_000_000,
+            total_bytes: Some(48_000_000),
+        },
+        UpdatePhase::ReadyToInstall {
+            manifest,
+            installer_path: PathBuf::from("VMAXCut-v3.0.1-win64-setup.exe"),
+        },
+    ] {
+        let mut state = UpdateModalState { open: true, phase };
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 800.0),
+        ));
+        let out = ctx.run(raw, |c| {
+            let _ = show_update_dialog(c, &mut state);
+        });
+        assert!(!out.shapes.is_empty());
+    }
 }

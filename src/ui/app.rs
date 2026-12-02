@@ -2,6 +2,7 @@
 //! to `EditingSession`, `MediaCoordinator`, `MpvEngine`, and `ExportPlan`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,12 +21,17 @@ use crate::core::timecode::{
     KeyframeIndex, clamp_time, format_timecode, quantize_to_frame, shuttle_faster_speed,
     shuttle_slower_speed,
 };
+use crate::engine::cli_tools::launch_detached_installer;
 use crate::engine::content_detect::{DetectionKind, SceneDetectParams};
 use crate::engine::coordinator::{CoordinatorEvent, MediaCoordinator};
 use crate::engine::export_plan::{
     DEFAULT_MERGED_TEMPLATE, DEFAULT_SEPARATE_TEMPLATE, ExportConfigInput, build_export_job_config,
 };
 use crate::engine::probe::{FrameMeta, FrameType};
+use crate::engine::updater::{
+    UpdateCheckOutcome, UpdateEvent, UpdateManifest, now_unix_secs, should_auto_check,
+    spawn_installer_download, spawn_update_check, validate_github_release_url,
+};
 use crate::engine::waveform::{WAVEFORM_MAX_WINDOW_SEC, WaveformWindow};
 use crate::player::gl_renderer::{MpvGlRenderer, platform_get_proc_address};
 use crate::player::mpv_engine::{MpvEngine, PlaybackSnapshot};
@@ -34,9 +40,10 @@ use crate::ui::context_menu::SegmentContextAction;
 use crate::ui::dialogs::{
     ExportDialogOutcome, ExportModalState, ExportProgressModal, ExportTab,
     PreferencesDialogOutcome, PreferencesModalState, PrefsTab, SceneDetectDialogOutcome,
-    SceneDetectModalState, UnsavedChangesOutcome, show_about_dialog, show_export_dialog,
-    show_export_progress_dialog, show_modal_backdrop, show_preferences_dialog,
-    show_scene_detect_dialog, show_unsaved_changes_dialog,
+    SceneDetectModalState, UnsavedChangesOutcome, UpdateDialogOutcome, UpdateModalState,
+    UpdatePhase, show_about_dialog, show_export_dialog, show_export_progress_dialog,
+    show_modal_backdrop, show_preferences_dialog, show_scene_detect_dialog,
+    show_unsaved_changes_dialog, show_update_dialog,
 };
 use crate::ui::shortcuts::{ShortcutAction, poll_shortcuts};
 use crate::ui::sidebar::{SegmentInlineEditor, SidebarAction, SidebarView, show_sidebar};
@@ -111,9 +118,15 @@ pub struct VmaxCutApp {
     prefs_modal: PreferencesModalState,
     scene_detect_modal: SceneDetectModalState,
     progress_modal: ExportProgressModal,
+    update_modal: UpdateModalState,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    update_cancel: Option<Arc<AtomicBool>>,
+    available_update: Option<UpdateManifest>,
     about_open: bool,
     confirm_close_open: bool,
     pending_open_path: Option<PathBuf>,
+    pending_update_installer: Option<PathBuf>,
     allow_close: bool,
     startup_frame_count: u8,
     did_initial_maximize: bool,
@@ -179,6 +192,14 @@ impl VmaxCutApp {
         };
 
         let (file_dialog_tx, file_dialog_rx) = crossbeam_channel::bounded(4);
+        let (update_tx, update_rx) = crossbeam_channel::unbounded();
+        if should_auto_check(
+            settings.auto_check_updates,
+            ui_state.last_update_check_unix,
+            now_unix_secs(),
+        ) {
+            spawn_update_check(false, update_tx.clone(), cc.egui_ctx.clone());
+        }
         let brand_lockup = Self::load_brand_lockup(&cc.egui_ctx);
         let export_modal = ExportModalState::from_defaults(&settings, None);
         let prefs_modal = PreferencesModalState::new(&settings);
@@ -227,9 +248,15 @@ impl VmaxCutApp {
             prefs_modal,
             scene_detect_modal,
             progress_modal: ExportProgressModal::default(),
+            update_modal: UpdateModalState::default(),
+            update_tx,
+            update_rx,
+            update_cancel: None,
+            available_update: None,
             about_open: false,
             confirm_close_open: false,
             pending_open_path: None,
+            pending_update_installer: None,
             allow_close: false,
             startup_frame_count: 0,
             did_initial_maximize: false,
@@ -500,6 +527,127 @@ impl VmaxCutApp {
                     self.prefs_modal.draft.quick_snapshot_dir = dir.to_string_lossy().into_owned();
                 }
                 FileDialogResult::PrefsSnapshotDir(None) => {}
+            }
+        }
+    }
+
+    fn drain_update_events(&mut self) {
+        while let Ok(evt) = self.update_rx.try_recv() {
+            match evt {
+                UpdateEvent::CheckFinished {
+                    manual,
+                    checked_at_unix,
+                    result,
+                } => {
+                    self.ui_state.last_update_check_unix = checked_at_unix;
+                    let _ = save_ui_state(&self.ui_state);
+                    match result {
+                        Ok(UpdateCheckOutcome::UpToDate { current }) => {
+                            self.available_update = None;
+                            if manual || self.update_modal.open {
+                                self.update_modal.phase = UpdatePhase::UpToDate { current };
+                            }
+                        }
+                        Ok(UpdateCheckOutcome::Available(manifest)) => {
+                            let skipped =
+                                !manual && manifest.version == self.ui_state.skipped_update_version;
+                            if !skipped {
+                                self.available_update = Some(manifest.clone());
+                            }
+                            if manual || self.update_modal.open {
+                                self.update_modal.phase = UpdatePhase::Available(manifest);
+                            }
+                        }
+                        Err(err) => {
+                            if manual || self.update_modal.open {
+                                self.update_modal.phase = UpdatePhase::Error {
+                                    message: err,
+                                    manifest: self.available_update.clone(),
+                                };
+                            }
+                        }
+                    }
+                }
+                UpdateEvent::DownloadProgress {
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if let UpdatePhase::Downloading { manifest, .. } = &self.update_modal.phase {
+                        self.update_modal.phase = UpdatePhase::Downloading {
+                            manifest: manifest.clone(),
+                            downloaded_bytes,
+                            total_bytes,
+                        };
+                    }
+                }
+                UpdateEvent::DownloadFinished { version, result } => {
+                    self.update_cancel = None;
+                    let manifest_opt = match &self.update_modal.phase {
+                        UpdatePhase::Downloading { manifest, .. } => Some(manifest.clone()),
+                        _ => self.available_update.clone(),
+                    };
+                    match result {
+                        Ok(installer_path) => {
+                            let manifest = manifest_opt.unwrap_or_else(|| UpdateManifest {
+                                version,
+                                published_at: String::new(),
+                                release_url: crate::engine::updater::RELEASES_PAGE_URL.to_string(),
+                                notes: String::new(),
+                                windows_x64_installer: None,
+                                windows_x64_portable: None,
+                            });
+                            self.update_modal.phase = UpdatePhase::ReadyToInstall {
+                                manifest,
+                                installer_path,
+                            };
+                        }
+                        Err(err) => {
+                            if err == "Update download canceled." {
+                                if let Some(m) = manifest_opt {
+                                    self.update_modal.phase = UpdatePhase::Available(m);
+                                } else {
+                                    self.update_modal.phase = UpdatePhase::Idle;
+                                }
+                            } else {
+                                self.update_modal.phase = UpdatePhase::Error {
+                                    message: err,
+                                    manifest: manifest_opt,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn trigger_manual_update_check(&mut self, ctx: &egui::Context) {
+        self.update_modal.open = true;
+        if matches!(
+            self.update_modal.phase,
+            UpdatePhase::Checking
+                | UpdatePhase::Downloading { .. }
+                | UpdatePhase::ReadyToInstall { .. }
+        ) {
+            return;
+        }
+        self.update_modal.phase = UpdatePhase::Checking;
+        spawn_update_check(true, self.update_tx.clone(), ctx.clone());
+    }
+
+    fn launch_update_installer_and_exit(&mut self, ctx: &egui::Context, installer_path: &Path) {
+        match launch_detached_installer(installer_path) {
+            Ok(()) => {
+                self.update_modal.open = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                self.update_modal.open = true;
+                self.update_modal.phase = UpdatePhase::Error {
+                    message: err,
+                    manifest: self.available_update.clone(),
+                };
             }
         }
     }
@@ -1614,6 +1762,20 @@ impl VmaxCutApp {
             }
             TopBarAction::OpenRecent(path) => self.open_recent_entry(ctx, path),
             TopBarAction::ClearRecentFiles => self.clear_recent_files(),
+            TopBarAction::CheckForUpdates => self.trigger_manual_update_check(ctx),
+            TopBarAction::OpenAvailableUpdate => {
+                if let Some(m) = self.available_update.clone() {
+                    self.update_modal.open = true;
+                    if !matches!(
+                        self.update_modal.phase,
+                        UpdatePhase::Downloading { .. } | UpdatePhase::ReadyToInstall { .. }
+                    ) {
+                        self.update_modal.phase = UpdatePhase::Available(m);
+                    }
+                } else {
+                    self.trigger_manual_update_check(ctx);
+                }
+            }
             TopBarAction::Shortcut(sa) => self.handle_shortcut(ctx, sa),
         }
     }
@@ -2037,6 +2199,7 @@ impl VmaxCutApp {
             || self.prefs_modal.open
             || self.scene_detect_modal.open
             || self.progress_modal.open
+            || self.update_modal.open
             || self.about_open
             || self.confirm_close_open
     }
@@ -2096,6 +2259,7 @@ impl eframe::App for VmaxCutApp {
         self.maybe_refresh_precision_data(ctx, cur_eff, cur_fps);
 
         self.drain_file_dialogs(ctx);
+        self.drain_update_events();
 
         // Drag-and-drop source video or project JSON
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -2119,8 +2283,15 @@ impl eframe::App for VmaxCutApp {
                     self.about_open = false;
                     self.confirm_close_open = false;
                     self.pending_open_path = None;
+                    self.pending_update_installer = None;
                     if !self.progress_modal.running {
                         self.progress_modal.open = false;
+                    }
+                    if !matches!(
+                        self.update_modal.phase,
+                        UpdatePhase::Checking | UpdatePhase::Downloading { .. }
+                    ) {
+                        self.update_modal.open = false;
                     }
                 }
             }
@@ -2135,6 +2306,7 @@ impl eframe::App for VmaxCutApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending_open_path = None;
+            self.pending_update_installer = None;
             self.confirm_close_open = true;
         }
 
@@ -2181,6 +2353,10 @@ impl eframe::App for VmaxCutApp {
                 playback_video_width: self.playback.video_width,
                 playback_video_height: self.playback.video_height,
                 recent_files: &self.resolved_recent_files,
+                available_update_version: self
+                    .available_update
+                    .as_ref()
+                    .map(|m| m.version.as_str()),
             },
             &mut self.export_modal.selected_track_ids,
             &mut self.export_modal.lang_order_csv,
@@ -2801,8 +2977,62 @@ impl eframe::App for VmaxCutApp {
 
         show_about_dialog(ctx, &mut self.about_open, self.brand_lockup.as_ref());
 
+        match show_update_dialog(ctx, &mut self.update_modal) {
+            UpdateDialogOutcome::None => {}
+            UpdateDialogOutcome::CheckNow => self.trigger_manual_update_check(ctx),
+            UpdateDialogOutcome::StartDownload(manifest) => {
+                if let Some(asset) = manifest.windows_x64_installer.clone() {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    self.update_cancel = Some(cancel.clone());
+                    self.update_modal.phase = UpdatePhase::Downloading {
+                        manifest: manifest.clone(),
+                        downloaded_bytes: 0,
+                        total_bytes: (asset.size_bytes > 0).then_some(asset.size_bytes),
+                    };
+                    spawn_installer_download(
+                        manifest.version,
+                        asset,
+                        cancel,
+                        self.update_tx.clone(),
+                        ctx.clone(),
+                    );
+                }
+            }
+            UpdateDialogOutcome::CancelDownload => {
+                if let Some(cancel) = &self.update_cancel {
+                    cancel.store(true, Ordering::Release);
+                }
+            }
+            UpdateDialogOutcome::InstallNow(installer_path) => {
+                if self.session.is_dirty() {
+                    self.pending_open_path = None;
+                    self.pending_update_installer = Some(installer_path);
+                    self.update_modal.open = false;
+                    self.confirm_close_open = true;
+                } else {
+                    self.launch_update_installer_and_exit(ctx, &installer_path);
+                }
+            }
+            UpdateDialogOutcome::SkipVersion(ver) => {
+                self.ui_state.skipped_update_version = ver.clone();
+                self.available_update = None;
+                let _ = save_ui_state(&self.ui_state);
+                self.set_status_toast(format!("Skipped update notification for v{ver}."));
+            }
+            UpdateDialogOutcome::OpenUrl(url) => match validate_github_release_url(&url) {
+                Ok(safe_url) => {
+                    if let Err(e) = open::that(safe_url) {
+                        self.set_status_toast(format!("Could not open browser: {e}"));
+                    }
+                }
+                Err(err) => self.set_status_toast(err),
+            },
+        }
+
         let pending_label = if self.pending_open_path.is_some() {
             "opening another file"
+        } else if self.pending_update_installer.is_some() {
+            "installing the update"
         } else {
             "closing VMAX Cut"
         };
@@ -2811,6 +3041,8 @@ impl eframe::App for VmaxCutApp {
                 if self.save_project() {
                     if let Some(next_path) = self.pending_open_path.take() {
                         self.open_path(ctx, next_path);
+                    } else if let Some(installer_path) = self.pending_update_installer.take() {
+                        self.launch_update_installer_and_exit(ctx, &installer_path);
                     } else {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2820,6 +3052,8 @@ impl eframe::App for VmaxCutApp {
             UnsavedChangesOutcome::DiscardAndClose => {
                 if let Some(next_path) = self.pending_open_path.take() {
                     self.open_path(ctx, next_path);
+                } else if let Some(installer_path) = self.pending_update_installer.take() {
+                    self.launch_update_installer_and_exit(ctx, &installer_path);
                 } else {
                     self.allow_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2827,6 +3061,7 @@ impl eframe::App for VmaxCutApp {
             }
             UnsavedChangesOutcome::Cancel => {
                 self.pending_open_path = None;
+                self.pending_update_installer = None;
             }
             UnsavedChangesOutcome::None => {}
         }

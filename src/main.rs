@@ -27,9 +27,10 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    // Resolve storage mode once and sweep any orphaned export temp files from prior crashes.
+    // Resolve storage mode once and sweep any orphaned export temp files or update installers from prior runs.
     let _ = config::storage_mode();
     let _ = config::sweep_stale_export_temps();
+    let _ = config::sweep_stale_updates();
 
     let title = format!("{} {}", config::APP_NAME, config::APP_VERSION);
 

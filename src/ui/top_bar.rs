@@ -33,6 +33,7 @@ pub struct TopBarView<'a> {
     pub playback_video_width: u32,
     pub playback_video_height: u32,
     pub recent_files: &'a [PathBuf],
+    pub available_update_version: Option<&'a str>,
 }
 
 /// Typed actions emitted by the Menu Bar and Variant C Context Strip.
@@ -48,6 +49,8 @@ pub enum TopBarAction {
     CheckInvert,
     OpenRecent(PathBuf),
     ClearRecentFiles,
+    CheckForUpdates,
+    OpenAvailableUpdate,
     Shortcut(ShortcutAction),
 }
 
@@ -222,6 +225,10 @@ pub fn show_top_bar(
                     if theme::menu_item(ui, "About VMAX Cut & shortcuts...", "F1", true) {
                         actions.push(TopBarAction::Shortcut(ShortcutAction::OpenShortcuts));
                     }
+                    theme::divider_h(ui);
+                    if theme::menu_item(ui, "Check for updates...", "", true) {
+                        actions.push(TopBarAction::CheckForUpdates);
+                    }
                 });
             });
         });
@@ -243,7 +250,11 @@ pub fn show_top_bar(
                 ui.allocate_exact_size(Vec2::new(strip_w, theme::BTN_H_MD), egui::Sense::hover());
 
             let left_w = 344.0_f32.min(strip_w * 0.36);
-            let right_w = 244.0_f32.min(strip_w * 0.28);
+            let right_w = if view.available_update_version.is_some() {
+                356.0_f32.min(strip_w * 0.42)
+            } else {
+                244.0_f32.min(strip_w * 0.28)
+            };
             let [left_rect, center_rect, right_rect] =
                 theme::split_h(strip_rect, [left_w, -1.0, right_w], 8.0);
 
@@ -578,6 +589,27 @@ pub fn show_top_bar(
                 };
                 if theme::tooltip(exp_r, exp_tip, exp_sc).clicked() {
                     actions.push(TopBarAction::Shortcut(ShortcutAction::OpenExport));
+                }
+
+                if let Some(upd_ver) = view.available_update_version {
+                    let upd_lbl = format!("Update v{upd_ver}");
+                    let upd_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(upd_lbl)
+                                .small()
+                                .strong()
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .fill(theme::accent_soft())
+                        .stroke(Stroke::new(1.0_f32, theme::ACCENT))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM))
+                        .min_size(Vec2::new(0.0, theme::BTN_H_MD - 2.0)),
+                    );
+                    if theme::tooltip(upd_btn, "A newer version of VMAX Cut is available", None)
+                        .clicked()
+                    {
+                        actions.push(TopBarAction::OpenAvailableUpdate);
+                    }
                 }
             }
         });

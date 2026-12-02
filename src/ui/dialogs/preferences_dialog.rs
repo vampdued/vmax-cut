@@ -470,6 +470,13 @@ pub fn show_preferences_dialog(
                                 "Show audio waveform lane in timeline (zoom <= 3 min)",
                                 true,
                             );
+                            ui.add_space(4.0);
+                            theme::checkbox(
+                                ui,
+                                &mut state.draft.auto_check_updates,
+                                "Automatically check for updates on startup (once per 24 hours)",
+                                true,
+                            );
 
                             ui.add_space(10.0);
                             theme::divider_h(ui);

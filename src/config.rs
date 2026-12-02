@@ -96,6 +96,7 @@ pub struct AppSettings {
     pub default_crf: u8,
     #[serde(default)]
     pub show_waveform: bool,
+    pub auto_check_updates: bool,
     #[serde(default)]
     pub scene_detect: SceneDetectSettings,
 }
@@ -193,6 +194,7 @@ impl Default for AppSettings {
             default_encoder: VideoEncoder::Libx264,
             default_crf: 18,
             show_waveform: false,
+            auto_check_updates: true,
             scene_detect: SceneDetectSettings::default(),
         }
     }
@@ -234,6 +236,8 @@ pub const MAX_RECENT_FILES: usize = 8;
 pub struct UiState {
     pub sidebar_open: bool,
     pub recent_files: Vec<String>,
+    pub last_update_check_unix: u64,
+    pub skipped_update_version: String,
 }
 
 impl Default for UiState {
@@ -241,6 +245,8 @@ impl Default for UiState {
         Self {
             sidebar_open: true,
             recent_files: Vec::new(),
+            last_update_check_unix: 0,
+            skipped_update_version: String::new(),
         }
     }
 }
@@ -473,6 +479,13 @@ pub fn mpv_shader_cache_dir() -> PathBuf {
     dir
 }
 
+/// Returns the isolated cache directory for downloaded update installers and partial `.part` staging.
+pub fn update_cache_dir() -> PathBuf {
+    let dir = cache_root().join("updates");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
 /// Returns the isolated temp directory for intermediate export artifacts (concat segments,
 /// FFMETADATA chapter manifests, and Smart Cut remux intermediates).
 pub fn export_temp_dir() -> PathBuf {
@@ -518,6 +531,31 @@ pub fn sweep_stale_export_temps_in(dir: &Path) -> usize {
 /// Best-effort startup cleanup of orphaned export temp artifacts in the active temp directory.
 pub fn sweep_stale_export_temps() -> usize {
     sweep_stale_export_temps_in(&export_temp_dir())
+}
+
+/// Remove completed or aborted update installer artifacts inside `dir` on startup.
+pub fn sweep_stale_updates_in(dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if (lower.ends_with(".exe") || lower.ends_with(".part")) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Best-effort startup cleanup of downloaded update installers in `update_cache_dir()`.
+pub fn sweep_stale_updates() -> usize {
+    sweep_stale_updates_in(&update_cache_dir())
 }
 
 pub fn settings_path() -> PathBuf {
@@ -912,5 +950,19 @@ mod tests {
         assert!(!dir.path().join("vmax_concat_abc123").exists());
         assert!(!dir.path().join("vmax_ch_def456.ffmeta").exists());
         assert!(!dir.path().join("vmax_sc_tmp_789.mkv").exists());
+    }
+
+    #[test]
+    fn test_sweep_stale_updates_removes_exe_and_part_only() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("VMAXCut-Setup-3.0.1.exe"), "bin").unwrap();
+        fs::write(dir.path().join("VMAXCut-Setup-3.0.1.exe.part"), "part").unwrap();
+        fs::write(dir.path().join("notes.txt"), "keep").unwrap();
+
+        let removed = sweep_stale_updates_in(dir.path());
+        assert_eq!(removed, 2);
+        assert!(dir.path().join("notes.txt").exists());
+        assert!(!dir.path().join("VMAXCut-Setup-3.0.1.exe").exists());
+        assert!(!dir.path().join("VMAXCut-Setup-3.0.1.exe.part").exists());
     }
 }

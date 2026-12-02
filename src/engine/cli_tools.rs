@@ -402,6 +402,37 @@ pub fn tail_error(stderr: &str) -> String {
     }
 }
 
+/// Launch a downloaded Inno Setup installer detached in silent upgrade mode (`/SILENT /SP-
+/// /CLOSEAPPLICATIONS /VMAXUPDATE`) so the running app can exit cleanly while Inno replaces
+/// binaries and relaunches VMAX Cut.
+pub fn launch_detached_installer(installer_path: &std::path::Path) -> Result<(), String> {
+    if !installer_path.is_file() {
+        return Err(format!(
+            "Update installer not found at {}",
+            installer_path.display()
+        ));
+    }
+    let mut cmd = Command::new(installer_path);
+    cmd.args(["/SILENT", "/SP-", "/CLOSEAPPLICATIONS", "/VMAXUPDATE"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        eprintln!(
+            "[VMAX Cut] Failed to launch installer '{}': {e}",
+            installer_path.display()
+        );
+        format!("Could not start the update installer: {e}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,100 @@
+name: Release (Windows Installer + Portable)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache libmpv dev libs
+        id: cache-native-libs
+        uses: actions/cache@v4
+        with:
+          path: C:\vmax-native-libs
+          key: vmax-native-libs-mpv-v2
+
+      - name: Download libmpv dev libs (on cache miss)
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\vmax-native-libs\mpv | Out-Null
+          choco install -y 7zip
+          $mpv7z = "$env:RUNNER_TEMP\mpv-dev.7z"
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $mpv7z
+          7z x $mpv7z -o"C:\vmax-native-libs\mpv" -y | Out-Null
+
+      - name: Ensure ffmpeg CLI and Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install -y ffmpeg
+          }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install -y innosetup
+          }
+
+      - name: Verify Cargo.toml version matches tag (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Failed to read version from Cargo.toml"
+          }
+          $pkgVer = $Matches[1]
+          if ($pkgVer -ne $tagVer) {
+            throw "Tag version ($tagVer) does not match Cargo.toml version ($pkgVer)"
+          }
+
+      - name: Run full guardrail (fmt, clippy, test, purity, subprocess seam)
+        shell: pwsh
+        env:
+          MPV_LIB_DIR: C:\vmax-native-libs\mpv
+        run: |
+          $env:PATH = "C:\vmax-native-libs\mpv;$env:PATH"
+          .\scripts\check.ps1
+
+      - name: Build Portable .zip and Inno Setup .exe
+        shell: pwsh
+        env:
+          MPV_LIB_DIR: C:\vmax-native-libs\mpv
+        run: |
+          .\build_portable.ps1 -Clean -SkipTests -MpvLibDir C:\vmax-native-libs\mpv
+          .\build_installer.ps1 -SkipTests -SkipBuild -MpvLibDir C:\vmax-native-libs\mpv
+          .\scripts\generate_update_manifest.ps1
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: false
+          files: |
+            dist/VMAXCut-v*-win64-setup.exe
+            dist/VMAXCut-v*-win64-portable.zip
+            dist/latest.json
+            dist/SHA256SUMS.txt

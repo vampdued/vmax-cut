@@ -210,6 +210,8 @@ pub fn show_unsaved_changes_dialog(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let save_lbl = if pending_action_label.contains("closing") {
                         "Save & close"
+                    } else if pending_action_label.contains("update") {
+                        "Save & update"
                     } else {
                         "Save & open"
                     };

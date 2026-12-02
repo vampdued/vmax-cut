@@ -8,12 +8,17 @@
 #>
 param(
     [switch]$Clean,
+    [switch]$SkipTests,
     [string]$MpvLibDir = "D:\libs\mpv",
     [string]$BinSourceDir = "bin"
 )
 
 $ErrorActionPreference = "Stop"
-$Version = "3.0.0"
+$CargoToml = Get-Content (Join-Path $PSScriptRoot "Cargo.toml") -Raw
+if ($CargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+    throw "Could not read package version from Cargo.toml"
+}
+$Version = $Matches[1]
 $DistRoot = Join-Path $PSScriptRoot "dist"
 $StageDir = Join-Path $DistRoot "VMAXCut-v$Version-portable"
 $ZipPath  = Join-Path $DistRoot "VMAXCut-v$Version-win64-portable.zip"
@@ -22,10 +27,12 @@ if ($Clean -and (Test-Path $DistRoot)) {
     Remove-Item -Recurse -Force $DistRoot
 }
 
-Write-Host "[1/4] Running unit tests..." -ForegroundColor Cyan
 $env:MPV_LIB_DIR = $MpvLibDir
-cargo test
-if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+if (-not $SkipTests) {
+    Write-Host "[1/4] Running unit tests..." -ForegroundColor Cyan
+    cargo test
+    if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+}
 
 Write-Host "[2/4] Building release binary..." -ForegroundColor Cyan
 cargo build --release
@@ -40,12 +47,18 @@ Copy-Item (Join-Path $PSScriptRoot "target\release\vmax-cut.exe") $StageDir -For
 Copy-Item (Join-Path $PSScriptRoot "assets\brand\*") (Join-Path $StageDir "assets\brand\") -Force
 Copy-Item (Join-Path $PSScriptRoot "README.md") $StageDir -Force
 
-# Copy libmpv-2.dll from MpvLibDir or BinSourceDir
+# Copy libmpv-2.dll from MpvLibDir (direct or nested) or BinSourceDir
 $mpvDll = Join-Path $MpvLibDir "libmpv-2.dll"
+if (-not (Test-Path $mpvDll) -and (Test-Path $MpvLibDir)) {
+    $found = Get-ChildItem -Path $MpvLibDir -Filter "libmpv-2.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $mpvDll = $found.FullName }
+}
 if (Test-Path $mpvDll) {
     Copy-Item $mpvDll $StageDir -Force
 } elseif (Test-Path (Join-Path $BinSourceDir "libmpv-2.dll")) {
     Copy-Item (Join-Path $BinSourceDir "libmpv-2.dll") $StageDir -Force
+} else {
+    throw "libmpv-2.dll not found in $MpvLibDir or $BinSourceDir"
 }
 
 Write-Host "[4/4] Packaging $ZipPath..." -ForegroundColor Cyan

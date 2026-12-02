@@ -9,6 +9,7 @@ pub mod export_plan;
 pub mod export_runner;
 pub mod probe;
 pub mod smart_cut;
+pub mod updater;
 pub mod waveform;
 
 use std::path::PathBuf;
