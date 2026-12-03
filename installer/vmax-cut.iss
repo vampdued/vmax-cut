@@ -72,8 +72,8 @@ Source: "{#StageDir}\assets\brand\*"; DestDir: "{app}\assets\brand"; Flags: igno
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\.vmaxcut"; ValueType: string; ValueName: ""; ValueData: "VMAXCut.Project"; Flags: uninsdeletevalue; Tasks: assocproject

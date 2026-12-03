@@ -61,7 +61,7 @@ pub fn show_preferences_dialog(
     let mut keep_open = state.open;
     let mut cancel_clicked = false;
 
-    const BODY_W: f32 = 612.0;
+    const BODY_W: f32 = 640.0;
     const BODY_H: f32 = 326.0;
 
     theme::modal_window(

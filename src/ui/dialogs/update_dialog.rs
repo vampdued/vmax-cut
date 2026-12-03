@@ -76,7 +76,7 @@ pub fn show_update_dialog(
         UpdatePhase::Checking | UpdatePhase::Downloading { .. }
     );
 
-    const BODY_W: f32 = 492.0;
+    const BODY_W: f32 = 520.0;
     const BODY_H: f32 = 270.0;
 
     theme::modal_window(

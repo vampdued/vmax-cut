@@ -502,7 +502,7 @@ pub fn show_top_bar(
                         None,
                     );
                 } else {
-                    let hint = "Ctrl+O · MP4, MKV, MOV, WebM or .json project";
+                    let hint = "Ctrl+O · MP4, MKV, MOV, WebM or .vmaxcut project";
                     let hint_w = ui.fonts(|f| {
                         f.layout_no_wrap(
                             hint.to_string(),

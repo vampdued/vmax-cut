@@ -1674,3 +1674,99 @@ fn test_crash_recovery_snapshot_and_window_title() {
         assert!(matches!(out, RecoveryOutcome::None));
     });
 }
+
+#[test]
+fn test_headless_modal_body_flush_with_window_edges() {
+    use vmax_cut::config::AppSettings;
+    use vmax_cut::ui::dialogs::{
+        PreferencesModalState, UpdateModalState, UpdatePhase, show_preferences_dialog,
+        show_update_dialog,
+    };
+
+    fn collect_panel_rects_from_shape(
+        shape: &egui::Shape,
+        win: egui::Rect,
+        out: &mut Vec<egui::Rect>,
+    ) {
+        match shape {
+            egui::Shape::Rect(r)
+                if r.fill != egui::Color32::TRANSPARENT
+                    && r.rect.width() < win.width() - 4.0
+                    && r.rect.height() >= 200.0 =>
+            {
+                out.push(r.rect);
+            }
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_panel_rects_from_shape(s, win, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let assert_symmetrical_margins = |c: &egui::Context,
+                                      id_salt: &str,
+                                      shapes: &[egui::epaint::ClippedShape],
+                                      label: &str| {
+        let win = c
+            .memory(|m| m.area_rect(egui::Id::new(id_salt)))
+            .unwrap_or_else(|| panic!("{label}: missing window area_rect"));
+        let mut body_rects = Vec::new();
+        for cs in shapes {
+            collect_panel_rects_from_shape(&cs.shape, win, &mut body_rects);
+        }
+        let body = body_rects
+            .into_iter()
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap_or_else(|| panic!("{label}: missing locked_panel body rect (win={win:?})"));
+        let left_margin = body.left() - win.left();
+        let right_margin = win.right() - body.right();
+        assert!(
+            (left_margin - right_margin).abs() <= 2.0,
+            "{label}: body panel not flush with modal edges (win={win:?}, body={body:?}, left_margin={left_margin}, right_margin={right_margin})"
+        );
+    };
+
+    let ctx = egui::Context::default();
+    vmax_cut::theme::apply_theme(&ctx);
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1280.0, 800.0),
+    ));
+
+    let mut upd = UpdateModalState {
+        open: true,
+        phase: UpdatePhase::UpToDate {
+            current: "3.0.0-alpha.0.0.15".to_string(),
+        },
+    };
+    let _ = ctx.run(raw.clone(), |c| {
+        let _ = show_update_dialog(c, &mut upd);
+    });
+    let upd_out = ctx.run(raw.clone(), |c| {
+        let _ = show_update_dialog(c, &mut upd);
+    });
+    assert_symmetrical_margins(
+        &ctx,
+        "vmax_update_modal",
+        &upd_out.shapes,
+        "Software updates modal",
+    );
+
+    let mut prefs = PreferencesModalState::new(&AppSettings::default());
+    prefs.open = true;
+    let _ = ctx.run(raw.clone(), |c| {
+        let _ = show_preferences_dialog(c, &mut prefs);
+    });
+    let prefs_out = ctx.run(raw, |c| {
+        let _ = show_preferences_dialog(c, &mut prefs);
+    });
+    assert_symmetrical_margins(
+        &ctx,
+        "vmax_settings_modal",
+        &prefs_out.shapes,
+        "Settings modal",
+    );
+}

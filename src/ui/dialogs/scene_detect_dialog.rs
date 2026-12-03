@@ -62,7 +62,7 @@ pub fn show_scene_detect_dialog(
         true,
         &mut keep_open,
         |ui| {
-            let body_w = MODAL_W - 28.0;
+            let body_w = MODAL_W;
             let body_h = MODAL_H - 102.0;
 
             egui::ScrollArea::vertical()

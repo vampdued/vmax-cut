@@ -440,7 +440,7 @@ pub fn show_export_dialog(
 
             // 3-Column Studio Layout: Pre-allocated exact body_rect partitioned into 3 flush Rects.
             // Derived strictly from modal_w / modal_h (never ui.available_width()) -> 0.0 px drift.
-            let inner_w = (modal_w - 28.0).max(820.0);
+            let inner_w = modal_w.max(820.0);
             let body_h = (modal_h - 122.0).max(400.0);
             let col_gap = 12.0_f32;
             let compact_modal = modal_w < 1040.0;
