@@ -221,6 +221,9 @@ pub struct MediaInfo {
     /// Container initial `start_time` in seconds (may be non-zero on TS/MKV streams).
     #[serde(default)]
     pub start_time_sec: f64,
+    /// True when the primary video stream reports B-frame reordering (`has_b_frames > 0`).
+    #[serde(default)]
+    pub video_has_b_frames: bool,
 }
 
 impl MediaInfo {

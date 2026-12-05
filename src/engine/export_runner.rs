@@ -18,6 +18,7 @@ use crossbeam_channel::Sender;
 use uuid::Uuid;
 
 use crate::core::models::{ExportJobConfig, ExportMode, TrackInfo, VideoEncoder};
+use crate::core::timecode::{SnapDirection, snap_to_nearest_keyframe};
 use crate::engine::WorkerMessage;
 use crate::engine::cli_tools::run_ffmpeg_with_progress;
 use crate::engine::export_plan::{
@@ -25,7 +26,7 @@ use crate::engine::export_plan::{
     resolve_selected_tracks,
 };
 use crate::engine::probe::{
-    CropRect, detect_black_bars_cancellable, find_preceding_keyframe_cancellable,
+    CropRect, detect_black_bars_cancellable, query_keyframes_near_cancellable,
 };
 use crate::engine::smart_cut::{run_smart_cut_job, validate_smart_cut};
 
@@ -171,16 +172,21 @@ pub fn run_export_job_headless(
     let mut effective_cfg = cfg.clone();
     if effective_cfg.video_mode == ExportMode::Copy
         && effective_cfg.snap_to_keyframes
+        && !effective_cfg.audio_only
         && effective_cfg.media.keyframes.is_empty()
     {
         for (s, _) in &mut effective_cfg.segments {
             if cancel.load(Ordering::Acquire) {
                 return Err("Export canceled.".to_string());
             }
-            if let Ok(Some(kf)) =
-                find_preceding_keyframe_cancellable(&effective_cfg.media.path, *s, cancel)
+            if let Ok(kfs) = query_keyframes_near_cancellable(
+                &effective_cfg.media.path,
+                (*s - 15.0).max(0.0),
+                *s + 0.5,
+                cancel,
+            ) && !kfs.is_empty()
             {
-                *s = kf;
+                *s = snap_to_nearest_keyframe(*s, &kfs, None, SnapDirection::Before);
             }
         }
     }
@@ -283,6 +289,68 @@ fn push_track_maps(
     }
 }
 
+fn is_matroska_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case("mkv")
+            || e.eq_ignore_ascii_case("webm")
+            || e.eq_ignore_ascii_case("mka")
+            || e.eq_ignore_ascii_case("mk3d")
+    })
+}
+
+/// Compute FFmpeg input `-ss` and `-t` for Lossless Copy so `avformat_seek_file` lands on
+/// the intended keyframe rather than jumping backward to the preceding GOP.
+fn copy_seek_and_duration(cfg: &ExportJobConfig, raw_s: f64, e: f64) -> (f64, f64) {
+    if raw_s <= 1e-4 {
+        return (0.0, e.max(0.01));
+    }
+    if cfg.audio_only {
+        return (raw_s, (e - raw_s).max(0.01));
+    }
+    // FFmpeg's Matroska demuxer exhibits a ~130 ms seek bias when B-frames are present
+    // (seeking to `-ss <keyframe_pts>` jumps backward to the previous keyframe unless nudged
+    // past ~130 ms). Other containers/streams only need a tiny positive nudge so float or
+    // 1 ms container rounding never lands slightly before the target keyframe.
+    let seek_nudge = if is_matroska_path(&cfg.media.path) && cfg.media.video_has_b_frames {
+        let kfs = &cfg.media.keyframes;
+        let next_pos = kfs.partition_point(|&kf| kf <= raw_s + 1e-4);
+        if let Some(&next_kf) = kfs.get(next_pos)
+            && next_kf - raw_s < 0.01
+        {
+            ((next_kf - raw_s) * 0.5).max(5e-4)
+        } else {
+            0.135
+        }
+    } else {
+        5e-4
+    };
+    let s = raw_s + seek_nudge;
+    let dur = (e - s).max(0.01);
+    (s, dur)
+}
+
+fn build_copy_segment_args(
+    cfg: &ExportJobConfig,
+    input_str: &str,
+    s: f64,
+    dur: f64,
+    selected_audio: &[&TrackInfo],
+    selected_subs: &[&TrackInfo],
+) -> Vec<String> {
+    let mut args = vec![
+        "-y".to_string(),
+        "-ss".to_string(),
+        format!("{s:.6}"),
+        "-i".to_string(),
+        input_str.to_string(),
+        "-t".to_string(),
+        format!("{dur:.6}"),
+    ];
+    push_track_maps(&mut args, cfg.audio_only, selected_audio, selected_subs);
+    args.extend(["-c".to_string(), "copy".to_string()]);
+    args
+}
+
 fn run_cli_copy_file(
     cfg: &ExportJobConfig,
     output_path: &Path,
@@ -297,19 +365,9 @@ fn run_cli_copy_file(
 
     if ranges.len() == 1 {
         let (raw_s, e) = ranges[0];
-        let s = if raw_s > 1e-4 { raw_s - 1e-6 } else { 0.0 };
-        let dur = (e - s).max(0.01);
-        let mut args = vec![
-            "-y".to_string(),
-            "-ss".to_string(),
-            format!("{s:.6}"),
-            "-i".to_string(),
-            input_str,
-            "-t".to_string(),
-            format!("{dur:.6}"),
-        ];
-        push_track_maps(&mut args, cfg.audio_only, selected_audio, selected_subs);
-        args.extend(["-c".to_string(), "copy".to_string()]);
+        let (s, dur) = copy_seek_and_duration(cfg, raw_s, e);
+        let mut args =
+            build_copy_segment_args(cfg, &input_str, s, dur, selected_audio, selected_subs);
         push_common_remux_flags(&mut args, cfg, is_mp4, true, None);
         args.push(output_path.to_string_lossy().into_owned());
         return run_ffmpeg_with_progress(&args, dur, cancel, &|f| {
@@ -331,20 +389,11 @@ fn run_cli_copy_file(
     let mut concat_list = String::new();
     let total_clips = ranges.len();
     let run_res = (|| -> Result<(), String> {
-        for (i, &(s, e)) in ranges.iter().enumerate() {
-            let dur = (e - s).max(0.01);
+        for (i, &(raw_s, e)) in ranges.iter().enumerate() {
+            let (s, dur) = copy_seek_and_duration(cfg, raw_s, e);
             let seg_path = tmp_dir.join(format!("seg_{i:03}.{ext}"));
-            let mut args = vec![
-                "-y".to_string(),
-                "-ss".to_string(),
-                format!("{s:.6}"),
-                "-i".to_string(),
-                input_str.clone(),
-                "-t".to_string(),
-                format!("{dur:.6}"),
-            ];
-            push_track_maps(&mut args, cfg.audio_only, selected_audio, selected_subs);
-            args.extend(["-c".to_string(), "copy".to_string()]);
+            let mut args =
+                build_copy_segment_args(cfg, &input_str, s, dur, selected_audio, selected_subs);
             if cfg.avoid_negative_ts != crate::core::models::AvoidNegativeTs::Disabled {
                 args.extend([
                     "-avoid_negative_ts".to_string(),

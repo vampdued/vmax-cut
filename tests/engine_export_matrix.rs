@@ -14,7 +14,7 @@ use vmax_cut::core::models::{
 };
 use vmax_cut::core::segment_store::SegmentStore;
 use vmax_cut::engine::export_runner::run_export_job_headless;
-use vmax_cut::engine::probe::probe_media_cancellable;
+use vmax_cut::engine::probe::{extract_single_frame_rgba_cancellable, probe_media_cancellable};
 
 use common::{
     FixtureSpec, OracleExpectation, TempTestDir, expected_luma_for_second,
@@ -274,6 +274,84 @@ fn test_ffv1_lossless_mkv_with_flac_audio() {
             .any(|t| t.codec_type == "audio" && t.codec_name == "flac"),
         "Expected FLAC audio stream in FFV1 MKV"
     );
+}
+
+#[test]
+fn test_copy_at_keyframe_with_bframes_mkv_does_not_jump_back_a_gop() {
+    let dir = TempTestDir::new("copy_mkv_bframe_kf");
+    let src = dir.join("bframe_source.mkv");
+    let spec = FixtureSpec {
+        width: 320,
+        height: 240,
+        fps: 24,
+        duration_secs: 8,
+        gop_size: 48,
+        video_encoder: "libx264",
+        extra_video_opts: vec![
+            ("preset", "ultrafast"),
+            ("crf", "20"),
+            ("keyint_min", "48"),
+            ("sc_threshold", "0"),
+            ("bf", "2"),
+        ],
+        letterbox_bar_px: 0,
+        audio_langs: vec!["eng"],
+    };
+    generate_synthetic_fixture(&src, &spec).unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let media = Arc::new(probe_media_cancellable(&src, &cancel).unwrap());
+    assert!(
+        media.video_has_b_frames,
+        "Expected ffprobe to detect B-frames on H.264 bf=2 MKV"
+    );
+
+    let (_, _, expected_4s) =
+        extract_single_frame_rgba_cancellable(&src, 4.0, 320, &cancel).unwrap();
+    let (_, _, wrong_2s) = extract_single_frame_rgba_cancellable(&src, 2.0, 320, &cancel).unwrap();
+
+    // Test both exact 4.0s and 3.99s (within KEYFRAME_HIT_TOLERANCE_SEC before the 4.0s keyframe)
+    for (label, start_t) in [("exact", 4.0), ("within_tol", 3.99)] {
+        let out_dir = dir.join(&format!("out_{label}"));
+        let cfg = build_cfg(
+            Arc::clone(&media),
+            vec![(start_t, 6.0)],
+            ExportMode::Copy,
+            out_dir,
+        );
+        let outputs = run_export_job_headless(&cfg, &cancel, &|_, _| {}).expect("Copy MKV export");
+        assert_eq!(outputs.len(), 1);
+
+        verify_media_output(
+            &outputs[0],
+            &OracleExpectation {
+                expected_duration_sec: 2.0,
+                duration_tolerance_sec: 0.45,
+                expected_audio_tracks: 1,
+                expected_video_codec: Some("h264"),
+                expected_dims: Some((320, 240)),
+                expected_first_y: None,
+                expected_last_y: None,
+            },
+        );
+
+        let (_, _, actual_first) =
+            extract_single_frame_rgba_cancellable(&outputs[0], 0.0, 320, &cancel).unwrap();
+        let diff_4s: u64 = actual_first
+            .iter()
+            .zip(expected_4s.iter())
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        let diff_2s: u64 = actual_first
+            .iter()
+            .zip(wrong_2s.iter())
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        assert!(
+            diff_4s < diff_2s / 4,
+            "{label}: Exported MKV first frame did not start at 4.0s keyframe (diff_4s={diff_4s}, diff_2s={diff_2s})"
+        );
+    }
 }
 
 #[test]

@@ -1429,16 +1429,26 @@ impl VmaxCutApp {
                     self.set_status_toast(format!("Could not read video header: {e}"));
                 }
                 CoordinatorEvent::KeyframeStepped(t) => {
-                    self.keyframe_index
-                        .replace(self.coordinator.cached_keyframes_snapshot());
+                    let local = self.coordinator.cached_keyframes_snapshot();
+                    let base = self
+                        .media
+                        .as_ref()
+                        .map(|m| m.keyframes.as_slice())
+                        .unwrap_or(&[]);
+                    self.keyframe_index.replace_merged(base, &local);
                     if let Some(mpv) = self.mpv.as_mut() {
                         mpv.seek_exact(t);
                     }
                     self.timeline.ensure_time_visible(t, self.duration());
                 }
                 CoordinatorEvent::KeyframeWindowLoaded => {
-                    self.keyframe_index
-                        .replace(self.coordinator.cached_keyframes_snapshot());
+                    let local = self.coordinator.cached_keyframes_snapshot();
+                    let base = self
+                        .media
+                        .as_ref()
+                        .map(|m| m.keyframes.as_slice())
+                        .unwrap_or(&[]);
+                    self.keyframe_index.replace_merged(base, &local);
                 }
                 CoordinatorEvent::FrameWindowLoaded(frames) => {
                     self.local_frames = frames;
@@ -1696,22 +1706,16 @@ impl VmaxCutApp {
             ShortcutAction::JumpEnd => self.seek_manual_exact(dur, true),
             ShortcutAction::PrevKeyframe => {
                 if let Some(path) = self.current_video_path.clone() {
-                    self.coordinator.request_keyframe_step(
-                        path,
-                        self.playback.time_pos,
-                        false,
-                        ctx.clone(),
-                    );
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    self.coordinator
+                        .request_keyframe_step(path, effective_t, false, ctx.clone());
                 }
             }
             ShortcutAction::NextKeyframe => {
                 if let Some(path) = self.current_video_path.clone() {
-                    self.coordinator.request_keyframe_step(
-                        path,
-                        self.playback.time_pos,
-                        true,
-                        ctx.clone(),
-                    );
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    self.coordinator
+                        .request_keyframe_step(path, effective_t, true, ctx.clone());
                 }
             }
             ShortcutAction::PrevBoundary => {
@@ -1725,11 +1729,13 @@ impl VmaxCutApp {
                 }
             }
             ShortcutAction::MarkIn => {
-                let snapped = self.snap_cut_start(self.playback.time_pos);
+                let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                let snapped = self.snap_cut_start(effective_t);
                 self.session.mark_in(snapped, dur, false, &[]);
             }
             ShortcutAction::MarkOut => {
-                if let Err(err) = self.session.mark_out(self.playback.time_pos, dur) {
+                let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                if let Err(err) = self.session.mark_out(effective_t, dur) {
                     self.set_status_toast(err);
                 }
             }
@@ -1834,15 +1840,15 @@ impl VmaxCutApp {
             }
             ShortcutAction::PinInToPlayhead => {
                 if let Some(uid) = self.session.first_selected_uid().map(str::to_string) {
-                    let t = self.snap_cut_start(self.playback.time_pos);
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    let t = self.snap_cut_start(effective_t);
                     let _ = self.session.pin_start_to_playhead(&uid, t);
                 }
             }
             ShortcutAction::PinOutToPlayhead => {
                 if let Some(uid) = self.session.first_selected_uid().map(str::to_string) {
-                    let _ = self
-                        .session
-                        .pin_end_to_playhead(&uid, self.playback.time_pos, dur);
+                    let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                    let _ = self.session.pin_end_to_playhead(&uid, effective_t, dur);
                 }
             }
             ShortcutAction::RenameSelected => {
@@ -2004,13 +2010,15 @@ impl VmaxCutApp {
                 }
             }
             SegmentContextAction::PinStartToPlayhead(uid) => {
-                let t = self.snap_cut_start(self.playback.time_pos);
+                let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                let t = self.snap_cut_start(effective_t);
                 let _ = self.session.pin_start_to_playhead(&uid, t);
             }
             SegmentContextAction::PinEndToPlayhead(uid) => {
-                let _ =
-                    self.session
-                        .pin_end_to_playhead(&uid, self.playback.time_pos, self.duration());
+                let effective_t = self.timeline.effective_time(self.playback.time_pos);
+                let _ = self
+                    .session
+                    .pin_end_to_playhead(&uid, effective_t, self.duration());
             }
             SegmentContextAction::SplitAtPlayhead => {
                 self.handle_shortcut(ctx, ShortcutAction::SplitAtPlayhead);
@@ -2959,13 +2967,17 @@ impl eframe::App for VmaxCutApp {
                                 }
                             }
                             SidebarAction::PinStartToPlayhead(uid) => {
-                                let t = self.snap_cut_start(self.playback.time_pos);
+                                let effective_t =
+                                    self.timeline.effective_time(self.playback.time_pos);
+                                let t = self.snap_cut_start(effective_t);
                                 let _ = self.session.pin_start_to_playhead(&uid, t);
                             }
                             SidebarAction::PinEndToPlayhead(uid) => {
+                                let effective_t =
+                                    self.timeline.effective_time(self.playback.time_pos);
                                 let _ = self.session.pin_end_to_playhead(
                                     &uid,
-                                    self.playback.time_pos,
+                                    effective_t,
                                     self.duration(),
                                 );
                             }

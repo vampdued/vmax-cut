@@ -73,6 +73,7 @@ fn sample_dual_audio_media() -> MediaInfo {
         avg_fps_num: 24,
         avg_fps_den: 1,
         start_time_sec: 0.0,
+        video_has_b_frames: false,
     }
 }
 

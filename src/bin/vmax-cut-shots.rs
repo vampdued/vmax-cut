@@ -201,6 +201,7 @@ fn build_demo_media() -> (Arc<MediaInfo>, Vec<Segment>, Vec<f32>) {
         avg_fps_num: 60000,
         avg_fps_den: 1001,
         start_time_sec: 0.0,
+        video_has_b_frames: false,
     });
 
     let segments = vec![

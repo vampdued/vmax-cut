@@ -458,11 +458,12 @@ pub fn plan_export_jobs(cfg: &ExportJobConfig) -> Result<(PathBuf, Vec<PlannedOu
         .segments
         .iter()
         .map(|&(s, e)| {
-            let start = if cfg.snap_to_keyframes && cfg.video_mode == ExportMode::Copy {
-                snap_to_nearest_keyframe(s, &cfg.media.keyframes, None, SnapDirection::Before)
-            } else {
-                s
-            };
+            let start =
+                if cfg.snap_to_keyframes && cfg.video_mode == ExportMode::Copy && !cfg.audio_only {
+                    snap_to_nearest_keyframe(s, &cfg.media.keyframes, None, SnapDirection::Before)
+                } else {
+                    s
+                };
             (start, e.max(start + 0.01))
         })
         .collect();
@@ -878,6 +879,7 @@ mod tests {
             avg_fps_num: 24,
             avg_fps_den: 1,
             start_time_sec: 0.0,
+            video_has_b_frames: false,
         })
     }
 

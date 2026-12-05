@@ -53,6 +53,7 @@ fn test_media_info_smart_cut_vp9_profile_guard() {
         avg_fps_num: 30,
         avg_fps_den: 1,
         start_time_sec: 0.0,
+        video_has_b_frames: false,
     };
     assert!(base.smart_cut_supported());
 
@@ -115,6 +116,7 @@ fn test_export_modal_defaults_key_tracks_by_stream_index() {
         avg_fps_num: 24,
         avg_fps_den: 1,
         start_time_sec: 0.0,
+        video_has_b_frames: false,
     };
 
     let state = ExportModalState::from_defaults(&AppSettings::default(), Some(&media));
@@ -569,6 +571,7 @@ fn test_plan_export_jobs_deduplicates_intra_batch_filename_collisions() {
         avg_fps_num: 30,
         avg_fps_den: 1,
         start_time_sec: 0.0,
+        video_has_b_frames: false,
     };
     let cfg = vmax_cut::core::models::ExportJobConfig {
         media: std::sync::Arc::new(media),

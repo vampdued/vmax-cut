@@ -63,6 +63,7 @@ struct FfprobeStream {
     r_frame_rate: Option<String>,
     duration: Option<String>,
     start_time: Option<String>,
+    has_b_frames: Option<i64>,
     #[serde(default)]
     tags: HashMap<String, String>,
     #[serde(default)]
@@ -163,6 +164,7 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         .unwrap_or(0.0);
     let mut video_codec = String::new();
     let mut video_profile = String::new();
+    let mut video_has_b_frames = false;
     let mut has_video = false;
     let mut tracks = Vec::new();
     let mut type_counts: HashMap<String, usize> = HashMap::new();
@@ -198,6 +200,7 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
             }
             video_codec = codec_name.clone();
             video_profile = profile.clone();
+            video_has_b_frames = st.has_b_frames.unwrap_or(0) > 0;
             if duration <= 0.0
                 && let Some(st_dur) = st.duration.as_deref().and_then(|s| s.parse::<f64>().ok())
                 && st_dur.is_finite()
@@ -285,6 +288,7 @@ pub fn probe_media_cancellable(path: &Path, cancel: &AtomicBool) -> Result<Media
         avg_fps_num,
         avg_fps_den,
         start_time_sec,
+        video_has_b_frames,
     })
 }
 

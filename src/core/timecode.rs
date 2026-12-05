@@ -56,6 +56,12 @@ impl KeyframeIndex {
         }
     }
 
+    /// Merge full-file `base` keyframes with on-demand `local` keyframes, preferring `local`
+    /// timestamps whenever both represent the same keyframe (within 5 ms).
+    pub fn replace_merged(&mut self, base: &[f64], local: &[f64]) {
+        self.cached = merge_keyframe_lists(base, local);
+    }
+
     /// Keyframe Snap applies strictly when enabled in Settings and Export Tier is Lossless Copy.
     pub fn is_snap_active(snap_enabled: bool, mode: ExportMode) -> bool {
         snap_enabled && mode == ExportMode::Copy
@@ -280,8 +286,10 @@ pub fn snap_to_nearest_keyframe(
 
     match direction {
         SnapDirection::Before => {
-            if pos < keyframes.len() && (keyframes[pos] - seconds).abs() < 1e-6 {
-                return keyframes[pos];
+            if pos < keyframes.len()
+                && (keyframes[pos] - seconds).abs() <= KEYFRAME_HIT_TOLERANCE_SEC
+            {
+                candidates.push(keyframes[pos]);
             }
             if pos > 0 {
                 candidates.push(keyframes[pos - 1]);
@@ -315,6 +323,34 @@ pub fn snap_to_nearest_keyframe(
         return seconds;
     }
     best
+}
+
+/// Merge full-file container keyframes (`base`) with `ffprobe` local keyframes (`local`),
+/// preferring `local` timestamps when a `base` entry sits within 5 ms of a `local` entry.
+pub fn merge_keyframe_lists(base: &[f64], local: &[f64]) -> Vec<f64> {
+    if local.is_empty() {
+        return base.to_vec();
+    }
+    if base.is_empty() {
+        return local.to_vec();
+    }
+    let mut local_sorted: Vec<f64> = local.iter().copied().filter(|t| t.is_finite()).collect();
+    local_sorted.sort_by(|a, b| a.total_cmp(b));
+    let mut out = local_sorted.clone();
+    for &b in base {
+        if !b.is_finite() {
+            continue;
+        }
+        let pos = local_sorted.partition_point(|&l| l < b);
+        let near_prev = pos > 0 && (b - local_sorted[pos - 1]).abs() <= 0.005;
+        let near_next = pos < local_sorted.len() && (local_sorted[pos] - b).abs() <= 0.005;
+        if !near_prev && !near_next {
+            out.push(b);
+        }
+    }
+    out.sort_by(|a, b| a.total_cmp(b));
+    out.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    out
 }
 
 #[cfg(test)]
@@ -385,6 +421,28 @@ mod tests {
             snap_to_nearest_keyframe(3.7, &kfs, Some(0.1), SnapDirection::Nearest),
             3.7
         );
+        // Within KEYFRAME_HIT_TOLERANCE_SEC (25 ms) before a keyframe stays on that keyframe
+        assert_eq!(
+            snap_to_nearest_keyframe(3.99, &kfs, None, SnapDirection::Before),
+            4.0
+        );
+        assert_eq!(
+            snap_to_nearest_keyframe(3.999990, &kfs, None, SnapDirection::Before),
+            4.0
+        );
+        // Close keyframes pick the closer candidate
+        assert_eq!(
+            snap_to_nearest_keyframe(2.002, &[0.0, 2.0, 2.01, 4.0], None, SnapDirection::Before),
+            2.0
+        );
+    }
+
+    #[test]
+    fn test_merge_keyframe_lists_prefers_local_and_keeps_full_range() {
+        let base = [0.0, 2.0, 4.004, 10.0];
+        let local = [2.001, 4.0045];
+        let merged = merge_keyframe_lists(&base, &local);
+        assert_eq!(merged, vec![0.0, 2.001, 4.0045, 10.0]);
     }
 
     #[test]
